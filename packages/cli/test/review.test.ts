@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -139,6 +140,32 @@ describe("review server", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe("files for highlighting", () => {
+  it("reads the base side where the diff was taken from, and refuses one too large", async () => {
+    const repo = createCliRepo();
+    const at = (ref: string) => execFileSync("git", ["rev-parse", ref], { cwd: repo.dir, encoding: "utf8" }).trim();
+    repo.commitFile("a.py", "def f():\n    pass\n", "first");
+    execFileSync("git", ["checkout", "-q", "-b", "feature"], { cwd: repo.dir });
+    repo.commitFile("a.py", "def f():\n    return 1\n", "feature");
+    const head = at("HEAD");
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: repo.dir });
+    repo.commitFile("a.py", "# moved on\ndef f():\n    pass\n", "main moves on");
+    const service = new ReviewService(await createPile(repo.dir), null);
+    // The base's tip has moved on; the merge base is what the diff compares with.
+    expect((await service.file(at("main"), "a.py", { maxBytes: 10_000, mergeBaseWith: head })).lines).toEqual(["def f():", "    pass"]);
+    await expect(service.file(head, "a.py", { maxBytes: 5 })).rejects.toMatchObject({ status: 413 });
+    await expect(service.file(head, "missing.py", { maxBytes: 10_000 })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("keeps a file's blank last line (only the final newline ends a line)", async () => {
+    const repo = createCliRepo();
+    repo.commitFile("b.txt", "a\nb\n\n", "blank last line");
+    const service = new ReviewService(await createPile(repo.dir), null);
+    expect((await service.file("HEAD", "b.txt")).lines).toEqual(["a", "b", ""]);
+    expect((await service.file("HEAD", "b.txt", { maxBytes: 100 })).lines).toEqual(["a", "b", ""]);
   });
 });
 

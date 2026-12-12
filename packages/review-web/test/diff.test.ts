@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gapLines, gaps, languageFor, parsePatch, toSplitRows, treeOrder, wordDiff } from "../src/lib/diff";
+import { agreesWithPatch, gapLines, gaps, languageFor, parsePatch, toSplitRows, treeOrder, wordDiff } from "../src/lib/diff";
 
 const PATCH = `@@ -3,5 +3,6 @@ export function a() {
  const x = 1;
@@ -87,5 +87,17 @@ describe("languageFor", () => {
     expect(languageFor("src/App.tsx")).toBe("tsx");
     expect(languageFor("Dockerfile")).toBe("dockerfile");
     expect(languageFor("notes.unknown")).toBeNull();
+  });
+});
+
+describe("agreesWithPatch", () => {
+  const [hunk] = parsePatch("@@ -2,3 +2,3 @@\n a\n-b\n+B\n c");
+  it("accepts a file whose lines are the patch's on that side", () => {
+    expect(agreesWithPatch([hunk], ["x", "a", "b", "c"], "old")).toBe(true);
+    expect(agreesWithPatch([hunk], ["x", "a", "B", "c"], "new")).toBe(true);
+  });
+  it("refuses one that moved on (the base changed since the diff)", () => {
+    expect(agreesWithPatch([hunk], ["a", "b", "c"], "old")).toBe(false);
+    expect(agreesWithPatch([hunk], ["x", "a", "b", "c"], "new")).toBe(false);
   });
 });

@@ -193,3 +193,15 @@ export function treeOrder(a: string, b: string): number {
   }
   return pa.length - pb.length;
 }
+
+/** Whether a file's lines are the ones the patch shows on that side (same numbers, same text). */
+export function agreesWithPatch(hunks: Hunk[], lines: string[], side: "old" | "new"): boolean {
+  return hunks.every((h) =>
+    h.lines.every((l) => {
+      if (l.kind === (side === "old" ? "add" : "del")) return true;
+      const number = side === "old" ? l.oldNumber : l.newNumber;
+      // (A CRLF file's last line has no "\r" once read; the patch's does.)
+      return number != null && lines[number - 1]?.replace(/\r$/, "") === l.text.replace(/\r$/, "");
+    }),
+  );
+}

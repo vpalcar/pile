@@ -227,7 +227,38 @@ export const files = [
   },
 ];
 
-export const fileContents = { "src/api/limit.ts": SOURCE };
+// A Python file whose hunk starts inside a docstring: on its own, the hunk would read the
+// closing quotes as opening one and color the code after them as a string.
+const REPORT_HEAD = [
+  "def total(rows):",
+  '    """Sum the rows\' amounts.',
+  "",
+  "    Rows without an amount are skipped, so a partial",
+  "    export still adds up to something useful rather",
+  "    than failing halfway through the report.",
+  "    See also average().",
+  '    """',
+  "    rows = list(rows)",
+  "    return sum(r.amount for r in rows if r.amount)",
+  "",
+  "",
+  "def average(rows):",
+  "    return total(rows) / len(rows)",
+];
+const REPORT_BASE = REPORT_HEAD.map((l, i) => (i === 9 ? "    return sum(r.amount for r in rows)" : l));
+export const reportFile = {
+  path: "scripts/report.py",
+  previousPath: null,
+  status: "modified",
+  additions: 1,
+  deletions: 1,
+  patch: ["@@ -7,7 +7,7 @@ def total(rows):", ...[6, 7, 8].map((i) => ` ${REPORT_HEAD[i]}`), `-${REPORT_BASE[9]}`, `+${REPORT_HEAD[9]}`, ...[10, 11, 12].map((i) => ` ${REPORT_HEAD[i]}`)].join("\n"),
+  sha: "report-v2",
+  binary: false,
+};
+
+/** File contents by path, or by "ref:path" where a revision differs. */
+export const fileContents = { "src/api/limit.ts": SOURCE, "scripts/report.py": REPORT_HEAD, "base113:scripts/report.py": REPORT_BASE };
 
 // -----------------------------------------------------------------------------
 // Details
@@ -411,7 +442,7 @@ function buildDetail(number) {
     ];
     return { ...base, checks: many, checksSummary: { state: "failure", total: 47, passed: 18, failed: 1, pending: 2 } };
   }
-  if (number === 113) return { ...base, bodyHtml: "<p>Mechanical upgrade.</p>", files: [files[5], files[6]] };
+  if (number === 113) return { ...base, bodyHtml: "<p>Mechanical upgrade.</p>", files: [files[5], files[6], reportFile] };
   return base;
 }
 

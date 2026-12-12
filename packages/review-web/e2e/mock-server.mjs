@@ -313,7 +313,7 @@ export function startMockServer(port = 0) {
       }
       if (api === "/file" && state.fileDown) return json(res, 500, { error: "git show failed", code: "ERROR" });
       if (api === "/file") {
-        const lines = fileContents[url.searchParams.get("path")];
+        const lines = fileContents[`${url.searchParams.get("ref")}:${url.searchParams.get("path")}`] ?? fileContents[url.searchParams.get("path")];
         return lines ? json(res, 200, { path: url.searchParams.get("path"), ref: url.searchParams.get("ref"), lines }) : json(res, 404, { error: "Not found", code: "FILE_NOT_FOUND" });
       }
       if (req.method === "POST" && (m = api.match(/^\/pr\/(\d+)\/comments$/))) {

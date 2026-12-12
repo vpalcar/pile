@@ -792,15 +792,27 @@ await check("added and removed files offer no context to expand", async () => {
   }
 });
 await check("a failed expand says why instead of doing nothing", async () => {
+  // (The page is loaded with the file unavailable: once read for highlighting, an
+  // expand reuses it and can't fail.)
   await setState("fileDown=true");
-  const file = page.locator('.file[data-path="src/api/limit.ts"]');
-  await file.scrollIntoViewIfNeeded();
-  await file.getByRole("button", { name: /Show 19 more lines/ }).click();
-  await toast("Couldn't load more of src/api/limit.ts");
-  await setState("fileDown=false");
+  try {
+    await page.reload();
+    await detailReady();
+    const file = page.locator('.file[data-path="src/api/limit.ts"]');
+    await file.scrollIntoViewIfNeeded();
+    await file.getByRole("button", { name: /Show 19 more lines/ }).click();
+    await toast("Couldn't load more of src/api/limit.ts");
+  } finally {
+    await setState("fileDown=false");
+    await page.reload();
+    await detailReady();
+  }
 });
 await check("expanding context reveals hidden lines", async () => {
   const file = page.locator('.file[data-path="src/api/limit.ts"]');
+  // (Rendered once near the viewport: wait for it before counting.)
+  await file.scrollIntoViewIfNeeded();
+  await file.getByRole("button", { name: /Show 19 more lines/ }).waitFor();
   const before = await file.locator("tr:not(.hunk):not(.thread)").count();
   await file.getByRole("button", { name: /Show 19 more lines/ }).click();
   await file.getByText("rule3 = limit", { exact: false }).first().waitFor();
@@ -1022,6 +1034,24 @@ await check("approved PR with unpushed local commits and a huge diff", async () 
   expect((await text("[data-page=detail]")).includes("2 local commits not pushed"), "banner");
   expect((await text("[data-page=detail] header")).includes("Approved"), "badge");
   await shot("approved unpushed");
+});
+await check("a hunk that starts inside a docstring highlights the code after it as code", async () => {
+  await page.goto(`${server.url}/#/pr/113`);
+  await detailReady();
+  const report = page.locator("[data-path='scripts/report.py']");
+  await report.scrollIntoViewIfNeeded();
+  // `def` gets its own (keyword) color, not the docstring's: read with the whole file.
+  await page.waitForFunction(() => [...document.querySelectorAll("[data-path='scripts/report.py'] span")].some((s) => s.textContent === "def"), null, { timeout: 5000 });
+  const colors = await report.evaluate((el) => {
+    const spans = [...el.querySelectorAll("span")];
+    const color = (text) => spans.find((s) => s.textContent?.trim() === text)?.style.getPropertyValue("--shiki-dark");
+    // (Split view: the context line is on both sides, the base file's and the head's.)
+    const defs = spans.filter((s) => s.textContent?.trim() === "def").map((s) => s.style.getPropertyValue("--shiki-dark"));
+    return { def: color("def"), quotes: color('"""'), defs };
+  });
+  expect(colors.def && colors.def !== colors.quotes, `def colored as code (${colors.def} vs ${colors.quotes})`);
+  expect(colors.defs.length >= 2 && colors.defs.every((c) => c === colors.def), `both sides colored as code (${colors.defs.join(", ")})`);
+  await shot("docstring hunk");
 });
 await check("PR with nothing filled in", async () => {
   await page.goto(`${server.url}/#/pr/110`);

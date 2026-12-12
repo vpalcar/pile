@@ -1203,15 +1203,50 @@ export class ReviewService {
   // ---------------------------------------------------------------------------
   // Files and actions
 
-  /** File contents at a commit, for expanding diff context. Local git first, then GitHub. */
-  async file(ref: string, path: string): Promise<FileContent> {
-    const text = await this.pile.git.run(["show", `${ref}:${path}`]).catch(async () => {
-      if (!this.octokit || !this.repo) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available at ${ref}`);
-      const { data } = await this.octokit.repos.getContent({ ...this.repo, path, ref, mediaType: { format: "raw" } });
-      return String(data);
-    });
-    // A final newline ends the last line rather than starting another.
-    return { path, ref, lines: text.replace(/\r?\n$/, "").split("\n") };
+  /** Merge bases asked for highlighting, by commit pair (one per page, not per file). */
+  private mergeBases = new Map<string, Promise<string | null>>();
+  private mergeBaseOf(a: string, b: string): Promise<string | null> {
+    const key = `${a}..${b}`;
+    let base = this.mergeBases.get(key);
+    if (!base) {
+      base = this.pile.git.getMergeBase(a, b).catch(() => null);
+      // (Commits only: a branch name moves. Not found isn't kept: they may be fetched.)
+      if ([a, b].every((r) => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(r))) {
+        this.mergeBases.set(key, base);
+        void base.then((found) => !found && this.mergeBases.get(key) === base && this.mergeBases.delete(key));
+      }
+      if (this.mergeBases.size > 200) this.mergeBases.delete(this.mergeBases.keys().next().value!);
+    }
+    return base;
+  }
+
+  /**
+   * A file at a commit, for expanding diff context: local git first, then GitHub. For
+   * highlighting (`forHighlight`), only from the local repo (no
+   * GitHub reads: it's optional) and only up to `maxBytes`; `mergeBaseWith` reads it
+   * where the diff was taken from (the merge base with that head), not the base's tip.
+   */
+  async file(ref: string, path: string, forHighlight?: { maxBytes: number; mergeBaseWith?: string }): Promise<FileContent> {
+    if (forHighlight) {
+      // (No merge base, the head not fetched yet say: not the base's tip instead, which
+      // the diff wasn't taken from. Asked again later.)
+      const at = forHighlight.mergeBaseWith ? await this.mergeBaseOf(ref, forHighlight.mergeBaseWith) : ref;
+      if (!at) throw new ReviewError(404, "FILE_NOT_FOUND", `No merge base of ${ref} and ${forHighlight.mergeBaseWith} here`);
+      const size = Number(await this.pile.git.run(["cat-file", "-s", `${at}:${path}`]).catch(() => NaN));
+      if (!Number.isFinite(size)) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available locally at ${at}`);
+      if (size > forHighlight.maxBytes) throw new ReviewError(413, "FILE_TOO_LARGE", `${path} is too large to highlight whole`);
+      // (Empty: no lines; just a newline: one blank line, though git's output is "" for both.)
+      return { path, ref: at, lines: size === 0 ? [] : (await this.pile.git.run(["show", `${at}:${path}`])).replace(/\r$/, "").split("\n") };
+    }
+    const text = await this.pile.git
+      .run(["show", `${ref}:${path}`])
+      .then((t) => ({ t, git: true }))
+      .catch(async () => {
+        if (!this.octokit || !this.repo) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available at ${ref}`);
+        const { data } = await this.octokit.repos.getContent({ ...this.repo, path, ref, mediaType: { format: "raw" } });
+        return { t: String(data), git: false };
+      });
+    return { path, ref, lines: linesOf(text.t, text.git) };
   }
 
   async comment(number: number, body: string, attachments: string[] = []): Promise<void> {
@@ -1719,3 +1754,9 @@ function ancestors(stack: StackEntry[]): StackEntry[] {
 function changesRequested(reviews: Array<{ user: { login: string } | null; state: string; submitted_at?: string | null }>): boolean {
   return [...latestReviews(reviews as Parameters<typeof latestReviews>[0]).values()].some((r) => r.state === "CHANGES_REQUESTED");
 }
+
+/**
+ * A file's lines. A final newline ends the last line rather than starting another; git's
+ * output has had it taken off already (a blank last line is still a line).
+ */
+const linesOf = (text: string, fromGit: boolean) => (text === "" ? [] : (fromGit ? text.replace(/\r$/, "") : text.replace(/\r?\n$/, "")).split("\n"));
