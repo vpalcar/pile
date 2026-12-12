@@ -13,13 +13,17 @@
 //  - An inbox row's checks judged by name, kept a minute per head commit (namedChecks):
 //    used when GitHub's merge state for the PR doesn't settle it (blocked, a draft, or not
 //    computed yet); when it says every required check passed, the row says so directly.
-//    What GitHub's merge state said is kept as well, so a later build can't go back.
+//    What GitHub's merge state said is kept as well, so a later build where it says
+//    nothing (a draft, not worked out) can't go back. (Once it says blocked, a re-run say,
+//    the checks are read by name again; re-runs aren't modelled: checks only pass.)
 //  - An inbox row reused while unchanged (enriched, the REST inbox): its checks read again
 //    at most every KEPT while they run, never once they've finished.
 //
 // Time moves in ticks (about 20s). GitHub's state at each tick is kept as a list, so every
 // value shown can be traced to the tick GitHub had it ("as of"). Checks only ever go from
-// running to passed (one head commit), and a read of them is current; their counts move
+// running to passed (one head commit), and a read of them is current. A read is asked and
+// answered in the same tick (the code dates its earliest moment by when it was asked, and
+// how late it may be by when it answered); their counts move
 // whenever a check finishes. Someone may change the PR at any tick; so may we.
 //
 // Spec, for each page (the inbox, the PR's page):

@@ -96,7 +96,9 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
       // read what GitHub has now, here and on the stack's other pages.
       void queryClient.invalidateQueries({ queryKey: key }).then(() => {
         // (Only if it failed: not if it was cancelled, by another edit say.)
-        if (lost && queryClient.getQueryState(key)?.status === "error") queryClient.setQueryData(key, context?.previous);
+        // (Failed with no answer: out of reach. One the server answered, a 502 say, isn't.)
+        const state = queryClient.getQueryState(key);
+        if (lost && state?.status === "error" && !(state.error instanceof RequestError)) queryClient.setQueryData(key, context?.previous);
       });
       void invalidateStackPages(detail.ref);
       toast(<span className="text-bad">{error.message}</span>, { key: "update" });

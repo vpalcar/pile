@@ -952,6 +952,25 @@ describe("auto-merge", () => {
     expect((await service.search("PR 1")).find((i) => i.ref.kind === "pr" && i.ref.number === 1)?.autoMerge).toBe(true);
   });
 
+  it("dates a page read over REST from after the GraphQL attempt that failed", async () => {
+    const { service } = await setup();
+    const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;
+    const real = octokit.graphql as (q: string, v: Record<string, unknown>) => Promise<unknown>;
+    let failedAt = 0;
+    octokit.graphql = Object.assign(async (q: string, v: Record<string, unknown>) => {
+      if (!q.includes("query PilePR")) return real(q, v);
+      later(8_000); // (a slow failure)
+      failedAt = Date.now();
+      throw Object.assign(new Error("timeout"), { status: 502 });
+    }, real);
+    const page = await service.detail({ kind: "pr", number: 4 });
+    void page;
+    const internals = service as unknown as { memo: Map<string, { value: Promise<object> }>; autoMergeReads: WeakMap<object, { at: { asked: number } }> };
+    const read = internals.autoMergeReads.get(await internals.memo.get("pr/4")!.value);
+    expect(failedAt).toBeGreaterThan(0);
+    expect(read!.at.asked).toBeGreaterThanOrEqual(failedAt);
+  });
+
   it("is off once our PR is a draft again, even while reads still have it on", async () => {
     const { fake, service, inboxItem } = await setup();
     await service.setAutoMerge(4, true);
@@ -1530,6 +1549,18 @@ describe("required checks (as GitHub merges)", () => {
     // so the row is judged by name again: not by the names read while it ran.
     await fake.setDraft(1, true);
     expect((await checks())?.required?.waiting).toEqual([]);
+  });
+
+  it("reads an inbox row's checks by name again once GitHub's merge state says a required one waits (a re-run)", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["test"] });
+    withChecks(fake, 1, [["build", "success"], ["test", "success"]]);
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const checks = async () => (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!.checks;
+    await service.inbox();
+    expect((await checks())?.required).toEqual({ failing: [], waiting: [] });
+    // Re-run on github.com, same head: GitHub says blocked.
+    withChecks(fake, 1, [["build", "success"], ["test", null]]);
+    expect((await checks())?.required?.waiting).toEqual(["test"]);
   });
 
   it("doesn't take a checks read that failed for 'none reported' on the page", async () => {

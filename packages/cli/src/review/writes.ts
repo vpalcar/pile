@@ -151,28 +151,31 @@ export class AutoMergeSeen<A extends object> {
 
   /** Our own change, as GitHub answered it (null: off; true: on, how not known). */
   ours(number: number, autoMerge: A | true | null): void {
-    this.remember(number, autoMerge, Date.now());
+    // (Only "on", where on is known with its details: those stand.)
+    const known = this.known.get(number);
+    this.remember(number, autoMerge === true && known?.autoMerge ? known.autoMerge : autoMerge, Date.now());
   }
 
   /**
-   * What a read made at `readAt` (when it was asked: ms), trailing GitHub by up to `lag`,
-   * says, as it is now. Only reads go in, never what this returned: an answer read back
-   * would keep itself alive.
+   * What a read says, as it is now: asked for at `at.asked` and answered by `at.answered`
+   * (ms), so from some moment between `asked - lag` and `answered`. Only reads go in, never
+   * what this returned: an answer read back would keep itself alive.
    */
-  apply(number: number, read: A | true | null, readAt: number, lag = READ_LAG_MS): A | true | null {
+  apply(number: number, read: A | true | null, at: { asked: number; answered: number }, lag = READ_LAG_MS): A | true | null {
     const known = this.known.get(number);
+    const readAt = at.answered;
     // Agrees: seen so up to when it was made (updated in place: agreeing reads, a whole
     // inbox of them each time it's served, don't push out what changed). It keeps its own
     // details, who turned it on and how, unless it's from before what's known.
     if (known && !!known.autoMerge === !!read) {
       // (Details where only "on" was known are new, however old the read.)
-      const newer = readAt >= known.seen || known.autoMerge === true;
+      const newer = at.asked >= known.seen || known.autoMerge === true;
       if (read !== true && newer) known.autoMerge = read;
       known.seen = Math.max(known.seen, readAt);
       return newer || read === true ? read : known.autoMerge;
     }
     // From after what's known, even if it trails as far as it may: a change since.
-    if (!known || readAt - lag >= known.seen) {
+    if (!known || at.asked - lag >= known.seen) {
       this.remember(number, read, readAt);
       return read;
     }
