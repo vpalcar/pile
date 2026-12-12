@@ -257,6 +257,52 @@ describe("notes for the agent", () => {
   });
 });
 
+describe("notes about the whole PR", () => {
+  it("edits a note's text and refuses to empty it", async () => {
+    const repo = createCliRepo();
+    repo.chain(["feature"]);
+    repo.commitFile("feature.txt", "one\n", "one line");
+    const service = new ReviewService(await createPile(repo.dir), null);
+    const ref = { kind: "branch" as const, name: "feature" };
+    const note = await service.addNote({ ref, body: "Cover the empty case." });
+    expect(note).toMatchObject({ path: null, line: null, side: null });
+    expect(service.updateNote(note.id, { body: "  Cover the empty and the huge case.  " })).toMatchObject({ body: "Cover the empty and the huge case.", done: false });
+    expect(() => service.updateNote(note.id, { body: "  " })).toThrow(expect.objectContaining({ code: "EMPTY_NOTE", status: 400 }));
+    expect(service.notes("feature")[0].body).toBe("Cover the empty and the huge case.");
+    // Rewording a note the agent finished asks for more work, as a reply does.
+    service.updateNote(note.id, { done: true });
+    expect(service.updateNote(note.id, { body: "Cover the empty case again." }).done).toBe(false);
+  });
+
+  it("creates, edits and deletes one over HTTP with path null", async () => {
+    const repo = createCliRepo();
+    repo.chain(["feature"]);
+    repo.commitFile("feature.txt", "one\n", "one line");
+    const service = new ReviewService(await createPile(repo.dir), null);
+    const server = await startReviewServer({ service, initial: null, token: "secret", webRoot: webRoot() });
+    const call = (path: string, method: string, body?: unknown) =>
+      get(server.port, `/api${path}`, { "x-pile-token": "secret", "content-type": "application/json" }, method, body === undefined ? undefined : JSON.stringify(body));
+    try {
+      const created = await call("/notes", "POST", { ref: { kind: "branch", name: "feature" }, path: null, body: "Whole-PR note" });
+      expect(created.status).toBe(201);
+      const { id } = JSON.parse(created.body);
+      expect(JSON.parse(created.body)).toMatchObject({ path: null, line: null, side: null, branch: "feature" });
+
+      const edited = await call(`/notes/${id}`, "PATCH", { body: "Edited" });
+      expect(edited.status).toBe(200);
+      expect(JSON.parse((await call("/notes?branch=feature", "GET")).body)).toMatchObject([{ id, path: null, body: "Edited" }]);
+      expect((await call(`/notes/${id}`, "PATCH", { body: "" })).status).toBe(400);
+      expect((await call(`/notes/${id}`, "PATCH", { body: 5 })).status).toBe(400);
+
+      expect((await call(`/notes/${id}`, "DELETE")).status).toBe(200);
+      expect(JSON.parse((await call("/notes?branch=feature", "GET")).body)).toEqual([]);
+      expect((await call(`/notes/${id}`, "PATCH", { body: "Late" })).status).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe("detail cache", () => {
   it("never lets a refresh that started before a change overwrite what came after", async () => {
     const pile = await createPile(createCliRepo().dir);

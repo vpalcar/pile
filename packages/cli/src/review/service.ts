@@ -1663,8 +1663,12 @@ export class ReviewService {
   }
 
   updateNote(id: string, change: { done?: boolean; body?: string }): AgentNote {
+    // An edit can't empty a note out, same as adding one.
+    if (change.body !== undefined && typeof change.body !== "string") throw new ReviewError(400, "BAD_REQUEST", "A note's text must be a string");
+    const body = change.body?.trim();
+    if (change.body !== undefined && !body) throw new ReviewError(400, "EMPTY_NOTE", "A note needs some text");
     try {
-      return this.pile.notes.update(id, { ...(change.done !== undefined && { done: !!change.done }), ...(change.body && { body: change.body }) });
+      return this.pile.notes.update(id, { ...(body && { body, done: false }), ...(change.done !== undefined && { done: !!change.done }) });
     } catch (error) {
       throw new ReviewError(404, "NOTE_NOT_FOUND", (error as Error).message);
     }

@@ -1654,13 +1654,12 @@ await check("notes: on someone else's PR, a review comment by default; switch to
 await check("notes: on a local branch, every comment is a note, and the branch takes general notes", async () => {
   await open("#/branch/spike%2Fparser-errors");
   await detailReady();
-  const section = page.locator("[data-notes-section]");
-  expect((await section.innerText()).includes("Comment on lines in the diff"), "explains itself when empty");
-  await section.locator("textarea").click();
+  const top = page.locator("[data-pr-notes]");
+  await top.getByRole("button", { name: "Add a note" }).click();
   await page.keyboard.type("Add a test for the empty input.");
   await page.keyboard.press("Meta+Enter");
   await toast("Note saved for your agent");
-  await section.getByText("whole branch").waitFor();
+  await top.locator("[data-note]", { hasText: "Add a test for the empty input." }).waitFor();
   const file = page.locator(".file").first();
   const row = file.locator("tr", { has: page.locator("td.code") }).first();
   await row.locator("td.code").last().hover();
@@ -1669,7 +1668,67 @@ await check("notes: on a local branch, every comment is a note, and the branch t
   expect((await composer.getByRole("radio").count()) === 0 && (await composer.innerText()).includes("Note for your agent"), "no GitHub option on a local branch");
   await page.keyboard.type("Split this function.");
   await page.keyboard.press("Meta+Enter");
-  await page.waitForFunction(() => document.querySelectorAll("[data-notes-section] [data-note]").length === 2);
+  await page.waitForFunction(() => document.querySelectorAll("[data-notes-section] [data-note]").length === 1 && document.querySelectorAll("[data-pr-notes] [data-note]").length === 1);
+  await setState("reset=1");
+});
+await check("notes: a PR-level note from the top: add, list, edit, delete, keyboard save and cancel", async () => {
+  await open("#/pr/110");
+  await detailReady();
+  const top = page.locator("[data-pr-notes]");
+  // It is the first thing under the header, above the description.
+  const order = await page.evaluate(() => {
+    const y = (sel) => document.querySelector(sel)?.getBoundingClientRect().top ?? Infinity;
+    return { notes: y("[data-pr-notes]"), header: y("header"), description: [...document.querySelectorAll("h2, h3")].find((h) => h.textContent.trim() === "Description")?.getBoundingClientRect().top ?? Infinity };
+  });
+  expect(order.notes > order.header && order.notes < order.description, JSON.stringify(order));
+  await top.getByRole("button", { name: "Add a note" }).click();
+  // Esc cancels back to the one-line affordance.
+  await page.keyboard.type("Never mind");
+  await page.keyboard.press("Escape");
+  await top.getByRole("button", { name: "Add a note" }).waitFor();
+  expect((await calls()).every((c) => c.type !== "note"), "cancel saves nothing");
+  await top.getByRole("button", { name: "Add a note" }).click();
+  await page.keyboard.type("Check the migration order.");
+  await shot("pr note composer");
+  await page.keyboard.press("Meta+Enter");
+  await toast("Note saved for your agent");
+  const call = (await calls()).filter((c) => c.type === "note").at(-1);
+  expect(call.ref.number === 110 && !call.path && call.body === "Check the migration order.", JSON.stringify(call));
+  await top.locator("[data-note]", { hasText: "Check the migration order." }).waitFor();
+  expect((await count("[data-notes-section]")) === 0, "no line notes, so no section below");
+  await shot("pr note listed");
+  // Edit.
+  await top.getByRole("button", { name: "Edit note" }).click();
+  expect((await top.locator("textarea").inputValue()) === "Check the migration order.", "starts with the note's text");
+  await top.locator("textarea").fill("Check the migration order, and the rollback.");
+  await page.keyboard.press("Meta+Enter");
+  await top.locator("textarea").waitFor({ state: "detached" });
+  await top.locator("[data-note]", { hasText: "and the rollback." }).waitFor();
+  expect((await calls()).some((c) => c.type === "note-edit" && c.body === "Check the migration order, and the rollback."), "edit sent");
+  // Esc leaves an edit without saving.
+  await top.getByRole("button", { name: "Edit note" }).click();
+  await top.locator("textarea").fill("Lost");
+  await page.keyboard.press("Escape");
+  expect(!(await top.innerText()).includes("Lost"), "cancelled edit not shown");
+  // A line note adds a count at the top that jumps to the notes on lines.
+  const file = page.locator(".file").first();
+  await file.scrollIntoViewIfNeeded();
+  const row = file.locator("tr", { has: page.locator("td.code") }).first();
+  await row.locator("td.code").last().hover();
+  await row.locator("button.add-comment:visible").click();
+  await page.keyboard.type("A line note.");
+  await file.locator("tr.thread").getByRole("button", { name: /Save note/ }).click();
+  await file.locator("[data-note]").waitFor();
+  await page.evaluate(() => document.querySelector("main")?.scrollTo(0, 0));
+  await top.scrollIntoViewIfNeeded();
+  await top.getByRole("button", { name: "1 line note" }).click();
+  await page.waitForTimeout(600);
+  expect(await page.locator("[data-notes-section]").evaluate((el) => el.getBoundingClientRect().top < innerHeight), "scrolled to the line notes");
+  expect((await top.locator("[data-note]").count()) === 1, "line notes are not listed at the top");
+  // Delete.
+  await top.scrollIntoViewIfNeeded();
+  await top.getByRole("button", { name: "Delete note" }).click();
+  await page.waitForFunction(() => document.querySelectorAll("[data-pr-notes] [data-note]").length === 0);
   await setState("reset=1");
 });
 await check("local branches have nothing to edit", async () => {
