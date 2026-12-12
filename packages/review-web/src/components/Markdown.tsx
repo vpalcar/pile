@@ -267,13 +267,13 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
       const code = copy.parentElement?.querySelector("pre")?.textContent ?? "";
       void copyText(code.replace(/\n$/, "")).then((ok) => {
         copy.textContent = ok ? "Copied" : "Couldn't copy";
-        setTimeout(() => (copy.textContent = "Copy"), 1200);
+        clearTimeout(Number(copy.dataset.reset));
+        copy.dataset.reset = String(setTimeout(() => (copy.textContent = "Copy"), 1200));
       });
       return;
     }
     const link = target.closest<HTMLAnchorElement>("a[href^='#']");
     if (!link || !root.current) return;
-    event.preventDefault();
     const raw = link.getAttribute("href")!.slice(1);
     let id = raw;
     try {
@@ -283,7 +283,9 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
     }
     // (GitHub prefixes ids with user-content-; a hand-written link may not.)
     const to = root.current.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"], [id="${CSS.escape(`user-content-${id}`)}"]`);
+    // (Nowhere on the page to go: left to the browser.)
     if (!to) return;
+    event.preventDefault();
     to.scrollIntoView({ block: "center", behavior: "smooth" });
     to.classList.add("md-flash");
     setTimeout(() => to.classList.remove("md-flash"), 1500);
