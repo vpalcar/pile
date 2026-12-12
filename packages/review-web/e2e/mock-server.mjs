@@ -152,7 +152,7 @@ export function startMockServer(port = 0) {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
       // (revoke: every signature handed out so far runs out, now.)
       if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "" });
       return json(res, 200, { ok: true });
     }
 
@@ -398,11 +398,12 @@ export function startMockServer(port = 0) {
     let file = join(dist, normalize(path).replace(/^\/+/, ""));
     if (!existsSync(file) || !extname(file)) file = join(dist, "index.html");
     res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream" });
-    // Like pile's server: the saved theme is written into the page.
+    // Like pile's server: the saved theme is written into the page, and so is
+    // /__state?inboxVariant=NAME (the server's PILE_INBOX_VARIANT).
     const theme = state.preferences.theme;
     // (Its media is signed as GitHub's is: the page is told so.)
     if (file.endsWith("index.html")) {
-      const attributes = `data-signed-hosts="${req.headers.host}"${theme === "light" || theme === "dark" ? ` data-theme="${theme}"` : ""}`;
+      const attributes = `data-signed-hosts="${req.headers.host}"${theme === "light" || theme === "dark" ? ` data-theme="${theme}"` : ""}${state.inboxVariant ? ` data-inbox-variant="${state.inboxVariant}"` : ""}`;
       return res.end(readFileSync(file, "utf8").replace("<html", `<html ${attributes}`));
     }
     res.end(readFileSync(file));

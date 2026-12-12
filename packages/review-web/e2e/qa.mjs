@@ -1824,6 +1824,121 @@ await check("local branches have nothing to edit", async () => {
 });
 
 // =============================================================================
+// The inbox designs being tried (src/components/inbox-variants). Each is reached with
+// ?inbox=<name>; the current inbox stays the default. Delete a design's name here
+// when you delete its folder.
+section = "inbox variant";
+log("\nInbox variants");
+const VARIANTS = ["table", "focus", "kanban", "chains", "feed", "split", "composite"];
+const variantUrl = (name, hash = "#/") => `${server.url}/?inbox=${name}${hash}`;
+const variantReady = async (name) => {
+  await page.goto(variantUrl(name));
+  await page.waitForSelector(`[data-page=inbox][data-variant=${name}]:not([data-partial])`, { timeout: 10_000 });
+  await page.waitForSelector(`[data-variant=${name}] [data-row]`);
+  await page.waitForLoadState("networkidle");
+};
+await setState("reset=1");
+await page.evaluate(() => localStorage.clear());
+await page.emulateMedia({ colorScheme: "dark" });
+await check("default: the current inbox, no switcher", async () => {
+  await page.goto(`${server.url}/#/`);
+  await page.waitForSelector("[data-page=inbox]:not([data-partial])");
+  expect((await count("[data-variant]")) === 0 && (await count("[data-inbox-switcher]")) === 0, "variant or switcher shown by default");
+});
+await check("the server's flag picks a design, the URL overrides it, an unknown name falls back", async () => {
+  await setState("inboxVariant=table");
+  await load("#/");
+  await page.waitForSelector("[data-variant=table]");
+  expect((await count("[data-inbox-switcher]")) === 1, "switcher shows while the flag is set");
+  await page.goto(`${server.url}/?inbox=kanban#/`);
+  await page.waitForSelector("[data-variant=kanban]");
+  await page.goto(`${server.url}/?inbox=default#/`);
+  await page.waitForSelector("[data-page=inbox]:not([data-variant])");
+  await page.goto(`${server.url}/?inbox=no-such-design#/`);
+  await page.waitForSelector("[data-variant=table]");
+  await setState("inboxVariant=nope");
+  await load("#/");
+  await page.waitForSelector("[data-page=inbox]:not([data-variant])");
+  await setState("reset=1");
+});
+await check("the switcher flips between designs and the current inbox", async () => {
+  await variantReady("table");
+  await page.click("[data-variant-option=kanban]");
+  await page.waitForSelector("[data-variant=kanban]");
+  expect(page.url().includes("inbox=kanban"), page.url());
+  await page.click("[data-variant-option=default]");
+  await page.waitForSelector("[data-page=inbox]:not([data-variant])");
+  await page.click("[data-variant-option=feed]");
+  await page.waitForSelector("[data-variant=feed]");
+});
+for (const name of VARIANTS) {
+  await check(`${name}: rows for the PRs, click or Enter opens one, screenshots`, async () => {
+    await page.evaluate(() => localStorage.clear());
+    await variantReady(name);
+    // The fixture's three review requests are in every design, wherever it puts them.
+    for (const id of ["pr-101", "pr-102", "pr-103"]) expect((await count(`[data-variant=${name}] [data-row="${id}"]`)) === 1, `${id} missing or twice`);
+    expect(await noHorizontalScroll(), "scrolls sideways");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot(`${name} light`);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await shot(name);
+    // Clicking: opens the PR (the split designs select it for the preview first).
+    const row = page.locator(`[data-variant=${name}] [data-row="pr-101"]`);
+    await row.click();
+    if (name === "split" || name === "composite") {
+      await page.waitForSelector('[data-preview="pr-101"]');
+      expect(!page.url().includes("/pr/101"), "a click only selects in the split designs");
+      await page.keyboard.press("Enter");
+    }
+    await page.waitForURL(/#\/pr\/101$/);
+    await detailReady();
+    // Keyboard: j moves, Enter opens whatever is under the cursor.
+    await variantReady(name);
+    await page.keyboard.press("j");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/#\/(pr|branch)\//);
+    await detailReady();
+  });
+}
+await check("split: the preview follows j / k and shows the PR's checks", async () => {
+  await variantReady("split");
+  const before = await page.locator("[data-preview]").getAttribute("data-preview");
+  await page.keyboard.press("j");
+  await page.waitForFunction((b) => document.querySelector("[data-preview]")?.getAttribute("data-preview") !== b, before);
+  await page.locator("[data-preview] h3", { hasText: "Checks" }).first().waitFor({ timeout: 5000 });
+});
+await check("table: a header sorts, and again flips it", async () => {
+  await variantReady("table");
+  const first = () => page.locator("[data-variant=table] [data-row]").first().getAttribute("data-row");
+  const initial = await first();
+  await page.click("[role=columnheader]:has-text('Updated')");
+  await page.waitForSelector("[aria-sort=descending]");
+  const newest = await first();
+  await page.click("[role=columnheader]:has-text('Updated')");
+  await page.waitForSelector("[aria-sort=ascending]");
+  expect((await first()) !== newest, "flipping the sort changes the first row");
+  expect(typeof initial === "string", "rows before sorting");
+});
+await check("kanban: each PR sits in the column of who has the move", async () => {
+  await variantReady("kanban");
+  expect((await count('[data-column=review] [data-row="pr-101"]')) === 1, "#101 waits for your review");
+  expect((await count('[data-column=draft] [data-row="pr-112"]')) === 1, "#112 is a draft");
+});
+await check("chains: a stack is drawn as one chain, in order", async () => {
+  await variantReady("chains");
+  expect((await count("[data-stack]")) >= 2, "stacks listed");
+  const longest = page.locator("[data-stack='8']");
+  expect((await longest.locator("[data-row]").count()) === 8, "all eight PRs of the billing stack");
+});
+await check("focus: cards for what needs you, the rest folded away", async () => {
+  await variantReady("focus");
+  expect((await count('[data-row="pr-112"]')) === 0, "a draft isn't a card");
+  await page.click("[data-more]");
+  await page.waitForSelector('[data-row="pr-112"]');
+});
+await page.evaluate(() => localStorage.clear());
+
+// =============================================================================
 section = "layout";
 log("\nThemes and widths");
 for (const scheme of ["light", "dark"]) {
