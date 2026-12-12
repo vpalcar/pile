@@ -1,3 +1,4 @@
+import { pipeline } from "node:stream";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
@@ -106,6 +107,13 @@ export async function startReviewServer(options: {
       });
     });
 
+  /** Streams a file; a read error or a client that goes away ends both sides and closes the file. */
+  const pipe = (file: string, res: ServerResponse, range?: { start: number; end: number }) => {
+    pipeline(createReadStream(file, range), res, () => {
+      if (!res.writableEnded) res.destroy();
+    });
+  };
+
   /** A draft's image or video, with byte ranges so a video can seek. Sandboxed: an SVG's scripts don't run. */
   const sendAsset = (req: IncomingMessage, res: ServerResponse, file: string) => {
     const size = statSync(file).size;
@@ -125,11 +133,11 @@ export async function startReviewServer(options: {
         return;
       }
       res.writeHead(206, { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
-      createReadStream(file, { start, end }).pipe(res);
+      pipe(file, res, { start, end });
       return;
     }
     res.writeHead(200, { ...headers, "content-length": size });
-    createReadStream(file).pipe(res);
+    pipe(file, res);
   };
 
   const api = async (req: IncomingMessage, res: ServerResponse, url: URL) => {

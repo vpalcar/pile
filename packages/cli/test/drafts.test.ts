@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { createPile } from "@pile/core";
 import { startReviewServer } from "../src/review/server.js";
@@ -82,6 +82,26 @@ describe("DraftStore", () => {
     expect(drafts.get("a").assets).toEqual([]);
   });
 
+  it("keeps .pile out of git, like the notes do, so `git add -A` can't commit a draft", async () => {
+    const repo = createCliRepo();
+    const drafts = new DraftStore(repo.dir);
+    await drafts.addAsset("a", "clip.mp4", upload(10));
+    drafts.save("a", { title: "t", body: "b" });
+    expect(repo.git("status", "--porcelain")).toBe("");
+    expect(readFileSync(join(repo.dir, ".git", "info", "exclude"), "utf8").match(/^\/\.pile\/$/gm)).toHaveLength(1);
+  });
+
+  it("leaves no partial file when an upload is cut off, and skips a file that vanishes", async () => {
+    const drafts = store();
+    const cut = new PassThrough();
+    const pending = drafts.addAsset("a", "cut.png", cut as never);
+    cut.write(Buffer.alloc(10));
+    cut.destroy(new Error("socket hang up"));
+    await expect(pending).rejects.toThrow();
+    expect(drafts.get("a").assets).toEqual([]);
+    expect(readdirSync(join(drafts.folder("a"), "assets"))).toEqual([]);
+  });
+
   it("is gone with remove", async () => {
     const drafts = store();
     drafts.save("a", { title: "t", body: "b" });
@@ -101,19 +121,24 @@ describe("what a new PR says (chooseContent)", () => {
   const base = { template: "## Template", fallbackTitle: "add a" };
 
   it("takes the draft over the defaults", () => {
-    expect(chooseContent({ ...base, draft: draft({ title: "Add a", body: "From the draft" }) })).toEqual({ title: "Add a", body: "From the draft", fromDraft: true });
+    expect(chooseContent({ ...base, draft: draft({ title: "Add a", body: "From the draft" }) })).toEqual({ title: "Add a", body: "From the draft", bodyFrom: "draft" });
   });
 
   it("falls back to the template and the branch's title without a draft, or with a blank one", () => {
-    expect(chooseContent({ ...base, draft: null })).toEqual({ title: "add a", body: "## Template", fromDraft: false });
-    expect(chooseContent({ ...base, draft: draft({ title: "  ", body: "\n" }) })).toEqual({ title: "add a", body: "## Template", fromDraft: false });
+    expect(chooseContent({ ...base, draft: null })).toEqual({ title: "add a", body: "## Template", bodyFrom: "template" });
+    expect(chooseContent({ ...base, draft: draft({ title: "  ", body: "\n" }) })).toEqual({ title: "add a", body: "## Template", bodyFrom: "template" });
     // A title alone is still used.
-    expect(chooseContent({ ...base, draft: draft({ title: "Only a title" }) })).toEqual({ title: "Only a title", body: "## Template", fromDraft: false });
+    expect(chooseContent({ ...base, draft: draft({ title: "Only a title" }) })).toEqual({ title: "Only a title", body: "## Template", bodyFrom: "template" });
   });
 
-  it("lets --title and --body win, and says the draft's body wasn't used", () => {
+  it("says where a draft with a title but no body left the body", () => {
+    expect(chooseContent({ ...base, draft: draft({ title: "T" }) }).bodyFrom).toBe("template");
+    expect(chooseContent({ ...base, draft: null, bodyFlag: "x" }).bodyFrom).toBe("flag");
+  });
+
+  it("lets --title and --body win, and says where the body came from", () => {
     const d = draft({ title: "Add a", body: "From the draft" });
-    expect(chooseContent({ ...base, draft: d, titleFlag: "Flag title", bodyFlag: "Flag body" })).toEqual({ title: "Flag title", body: "Flag body", fromDraft: false });
+    expect(chooseContent({ ...base, draft: d, titleFlag: "Flag title", bodyFlag: "Flag body" })).toEqual({ title: "Flag title", body: "Flag body", bodyFrom: "flag" });
     // An empty --body is still a choice.
     expect(chooseContent({ ...base, draft: d, bodyFlag: "" }).body).toBe("");
   });
@@ -288,6 +313,33 @@ describe("draft endpoints", () => {
       expect(removed.status).toBe(200);
       expect(json(removed).assets).toEqual([]);
       expect((await http(server.port, "GET", url)).status).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("survives a client that goes away mid-file, and a file that has gone", async () => {
+    const { repo, server, q } = await setup();
+    try {
+      const big = Buffer.alloc(8 * 1024 * 1024, 1);
+      const asset = json(await http(server.port, "POST", `/api/draft/assets${q()}`, { headers: { "x-file-name": "big.mp4" }, body: big }));
+      const url = `/api/draft/assets/${encodeURIComponent(asset.name)}${q()}`;
+      await new Promise<void>((resolve) => {
+        const req = request({ host: "127.0.0.1", port: server.port, path: url, headers: { host: `127.0.0.1:${server.port}`, "x-pile-token": "secret" } }, (res) => {
+          res.once("data", () => {
+            req.destroy();
+            setTimeout(resolve, 100);
+          });
+        });
+        req.on("error", () => {});
+        req.end();
+      });
+      expect((await http(server.port, "GET", url, { headers: { range: "bytes=0-9" } })).status).toBe(206);
+      // Deleted behind the server's back: an error for that request, not a dead server.
+      const folder = join(repo.dir, ".pile", "drafts", readdirSync(join(repo.dir, ".pile", "drafts"))[0], "assets");
+      execFileSync("rm", [join(folder, asset.name)]);
+      expect((await http(server.port, "GET", url)).status).toBeGreaterThanOrEqual(400);
+      expect((await http(server.port, "GET", `/api/draft${q()}`)).status).toBe(200);
     } finally {
       await server.close();
     }

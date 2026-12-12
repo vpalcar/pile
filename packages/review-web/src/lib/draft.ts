@@ -44,7 +44,21 @@ export function assetReference(asset: { name: string; kind: "image" | "video" },
   return asset.kind === "video" ? `\n${ref}\n` : ref;
 }
 
-/** The body without the references to a file (when the file is removed from the draft). */
+/**
+ * The body without the references to a file (when the file is removed from the draft). A
+ * reference on a line of its own takes the line with it; one in a sentence leaves the
+ * sentence whole.
+ */
 export function withoutReference(body: string, name: string): string {
-  return body.replace(new RegExp(`\\n?!?\\[[^\\]]*\\]\\(\\./${escape(name)}\\)\\n?`, "g"), "\n").replace(/\n{3,}/g, "\n\n");
+  const ref = `!?\\[[^\\]]*\\]\\(\\./${escape(name)}\\)`;
+  // (Between two blank lines: one blank line is left, not two.)
+  return body
+    .replace(new RegExp(`\\n\\n[ \\t]*${ref}[ \\t]*\\n\\n`, "g"), "\n\n")
+    .replace(new RegExp(`(^|\\n)[ \\t]*${ref}[ \\t]*(?:\\n|$)`, "g"), "$1")
+    .replace(new RegExp(`[ \\t]?${ref}`, "g"), "");
+}
+
+/** What a body says while a file is still going up: the placeholder isn't part of the description. */
+export function withoutPlaceholders(body: string): string {
+  return body.replace(/!\[Uploading [^\]\n]*\]\(uploading-\d+\)\n?/g, "");
 }

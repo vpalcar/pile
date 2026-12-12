@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assetReference, localLinksToUrls, renderDraft, withoutReference } from "../src/lib/draft";
+import { assetReference, localLinksToUrls, renderDraft, withoutPlaceholders, withoutReference } from "../src/lib/draft";
 
 const urlFor = (name: string) => `/api/draft/assets/${name}?branch=b&token=t`;
 
@@ -42,5 +42,23 @@ describe("references", () => {
   it("go from the body with their file, without leaving a gap", () => {
     expect(withoutReference("one\n\n![shot](./a.png)\n\ntwo\n![x](./b.png)", "a.png")).toBe("one\n\ntwo\n![x](./b.png)");
     expect(withoutReference("![x](./a.png)", "b.png")).toBe("![x](./a.png)");
+    expect(withoutReference("![x](./a.png)\ntext", "a.png")).toBe("text");
+    expect(withoutReference("one\n\n![demo](./a.mp4)\n\ntwo", "a.mp4")).toBe("one\n\ntwo");
+  });
+
+  it("go from the middle of a sentence without splitting it", () => {
+    expect(withoutReference("See ![x](./a.png) for the error.", "a.png")).toBe("See for the error.");
+    expect(withoutReference("A\nB ![x](./a.png)\nC", "a.png")).toBe("A\nB\nC");
+  });
+
+  it("are the same however the file name is spelled in the regex", () => {
+    expect(withoutReference("![x](./a.b.png) ![y](./aXb.png)", "a.b.png")).toBe(" ![y](./aXb.png)");
+  });
+});
+
+describe("upload placeholders", () => {
+  it("aren't part of the saved description", () => {
+    expect(withoutPlaceholders("Intro\n![Uploading my $1 shot.png…](uploading-3)\nmore")).toBe("Intro\nmore");
+    expect(withoutPlaceholders("![a](./a.png) and ![Uploading x.png…](uploading-1)")).toBe("![a](./a.png) and ");
   });
 });

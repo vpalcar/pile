@@ -56,30 +56,37 @@ export function kindOfName(name: string): AttachmentKind | null {
   return TYPES[extname(name).toLowerCase()] ?? null;
 }
 
-/** Writes an upload to `path`, stopping at GitHub's size limit for its kind. */
+/** Writes an upload to `path`, stopping at GitHub's size limit for its kind. Whatever stops it, no partial file stays. */
 export function streamToFile(req: IncomingMessage, path: string, kind: AttachmentKind, fileName: string): Promise<number> {
   return new Promise<number>((resolve, reject) => {
     const out = createWriteStream(path);
     let bytes = 0;
-    let refused = false;
+    let failed = false;
+    // (The file is removed once the stream has closed: it may not even have opened yet.)
+    const fail = (error: Error) => {
+      if (failed) return;
+      failed = true;
+      req.unpipe(out);
+      req.resume();
+      out.once("close", () => {
+        rmSync(path, { force: true });
+        reject(error);
+      });
+      out.destroy();
+    };
     req.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
-      if (bytes > MAX_BYTES[kind] && !refused) {
-        refused = true;
-        req.unpipe(out);
-        req.resume();
-        // (The file is removed once it has closed: it may not even have opened yet.)
-        out.once("close", () => {
-          rmSync(path, { force: true });
-          reject(new ReviewError(413, "ATTACHMENT_TOO_LARGE", `${fileName} is too large: images can be up to 10 MB, videos up to 100 MB (10 MB on free plans)`));
-        });
-        out.destroy();
-      }
+      if (bytes > MAX_BYTES[kind]) fail(new ReviewError(413, "ATTACHMENT_TOO_LARGE", `${fileName} is too large: images can be up to 10 MB, videos up to 100 MB (10 MB on free plans)`));
     });
     req.pipe(out);
     out.on("finish", () => resolve(bytes));
-    out.on("error", reject);
-    req.on("error", reject);
+    out.on("error", fail);
+    req.on("error", fail);
+    // A connection cut mid-upload ends the request without "end" and without an error.
+    req.on("aborted", () => fail(new ReviewError(400, "UPLOAD_CUT_OFF", `${fileName} didn't arrive in full`)));
+    req.on("close", () => {
+      if (req.complete === false) fail(new ReviewError(400, "UPLOAD_CUT_OFF", `${fileName} didn't arrive in full`));
+    });
   });
 }
 

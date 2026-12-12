@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Film, X } from "lucide-react";
 import type { Draft, DraftAsset } from "../api";
 import { api } from "../lib/client";
-import { assetReference, renderDraft, withoutReference } from "../lib/draft";
+import { assetReference, renderDraft, withoutPlaceholders, withoutReference } from "../lib/draft";
 import { AttachButton, ACCEPT } from "./Attachments";
 import { Markdown } from "./Markdown";
 import { cx, useToast } from "./ui";
@@ -60,16 +60,23 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
     };
   }, [branch]);
 
+  const wanted = () => ({ title: latest.current.title, body: withoutPlaceholders(latest.current.body) });
+  /** Browsers refuse a keepalive request with more than 64 KiB in flight; a bigger one goes out as a normal request. */
+  const KEEPALIVE_MAX = 60_000;
   const flush = useCallback(
     (keepalive = false): Promise<void> => {
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
       if (busy.current) return busy.current.then(() => flush(keepalive));
-      const next = latest.current;
-      if (next.title === saved.current.title && next.body === saved.current.body && !failed.current) return Promise.resolve();
+      // (What's sent has no "Uploading…" placeholder: that's for this page only.)
+      const next = wanted();
+      if (next.title === saved.current.title && next.body === saved.current.body && !failed.current) {
+        stateRef.current("saved");
+        return Promise.resolve();
+      }
       stateRef.current("saving");
       busy.current = api
-        .saveDraft(branch, next, keepalive)
+        .saveDraft(branch, next, keepalive && new Blob([JSON.stringify(next)]).size < KEEPALIVE_MAX)
         .then(() => {
           saved.current = next;
           failed.current = false;
@@ -85,7 +92,8 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
       return busy.current.then(() => {
         if (failed.current) return;
         // Typed meanwhile: the next save follows.
-        if (latest.current.title !== saved.current.title || latest.current.body !== saved.current.body) return flush(keepalive);
+        const now = wanted();
+        if (now.title !== saved.current.title || now.body !== saved.current.body) return flush(keepalive);
         stateRef.current("saved");
       });
     },
@@ -107,11 +115,11 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
 
   // The last edit goes out when the page closes or another branch opens.
   useEffect(() => {
-    const leave = () => void flush(true);
-    window.addEventListener("pagehide", leave);
+    const closing = () => void flush(true);
+    window.addEventListener("pagehide", closing);
     return () => {
-      window.removeEventListener("pagehide", leave);
-      leave();
+      window.removeEventListener("pagehide", closing);
+      void flush();
     };
   }, [flush]);
 
@@ -136,7 +144,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           .addDraftAsset(branch, file)
           .then((asset) => {
             setAssets((all) => [...all, asset]);
-            setBody((body) => body.replace(mark, assetReference(asset, file.name.replace(/\.[^.]+$/, ""))));
+            setBody((body) => body.replace(mark, () => assetReference(asset, file.name.replace(/\.[^.]+$/, ""))));
           })
           .catch((error: Error) => {
             setBody((body) => body.replace(`${mark}\n`, "").replace(mark, ""));

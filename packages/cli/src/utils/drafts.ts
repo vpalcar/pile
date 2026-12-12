@@ -1,3 +1,4 @@
+import { ignorePileDir } from "@pile/core";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
@@ -35,8 +36,14 @@ const ASSET_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,120}$/;
 export class DraftStore {
   readonly dir: string;
 
-  constructor(repoRoot: string) {
+  constructor(private readonly repoRoot: string) {
     this.dir = join(repoRoot, ".pile", "drafts");
+  }
+
+  /** Makes a folder under .pile/drafts; the first one also keeps .pile out of `git add -A` (a draft can hold a 100 MB video). */
+  private make(folder: string): void {
+    if (!existsSync(this.dir)) ignorePileDir(this.repoRoot);
+    mkdirSync(folder, { recursive: true });
   }
 
   /** The draft's folder. The hash keeps `a/b` and `a-b` apart; branch names never reach the path as typed. */
@@ -78,7 +85,7 @@ export class DraftStore {
     }
     if (change.title.length > 1000 || change.body.length > 1_000_000) throw new ReviewError(413, "DRAFT_TOO_LARGE", "The draft is too long");
     const folder = this.folder(branch);
-    mkdirSync(folder, { recursive: true });
+    this.make(folder);
     const file = join(folder, "draft.json");
     const temp = `${file}.${process.pid}.tmp`;
     writeFileSync(temp, `${JSON.stringify({ branch, title: change.title, body: change.body, updatedAt: new Date().toISOString() }, null, 2)}\n`);
@@ -91,7 +98,7 @@ export class DraftStore {
     const { kind, name } = attachmentName(fileName, req);
     const stored = `${name.stem}-${randomBytes(3).toString("hex")}${name.ext}`;
     const dir = this.assetsDir(branch);
-    mkdirSync(dir, { recursive: true });
+    this.make(dir);
     const size = await streamToFile(req, join(dir, stored), kind, fileName);
     return { name: stored, kind, size };
   }
@@ -125,8 +132,13 @@ export class DraftStore {
     }
     return names.flatMap((name) => {
       const kind = kindOfName(name);
-      const stat = kind && ASSET_NAME.test(name) ? statSync(join(this.assetsDir(branch), name)) : null;
-      return kind && stat?.isFile() ? [{ name, kind, size: stat.size }] : [];
+      if (!kind || !ASSET_NAME.test(name)) return [];
+      try {
+        const stat = statSync(join(this.assetsDir(branch), name));
+        return stat.isFile() ? [{ name, kind, size: stat.size }] : [];
+      } catch {
+        return []; // gone since the listing
+      }
     });
   }
 }

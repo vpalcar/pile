@@ -122,27 +122,27 @@ export class NotesStore {
   private write(notes: Note[]): void {
     if (!existsSync(this.dir)) {
       mkdirSync(this.dir, { recursive: true });
-      this.ignore();
+      ignorePileDir(this.repoRoot);
     }
     const temp = `${this.file}.${process.pid}.tmp`;
     writeFileSync(temp, `${JSON.stringify({ version: 1, notes }, null, 2)}\n`);
     renameSync(temp, this.file);
     writeFileSync(join(this.dir, "notes.md"), formatNotes(notes.filter((n) => !n.done)));
   }
+}
 
-  /** Keeps `.pile/` out of `git status` through .git/info/exclude, without touching .gitignore. */
-  private ignore(): void {
-    try {
-      const gitDir = runGitSync(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: this.repoRoot });
-      const exclude = join(gitDir, "info", "exclude");
-      const current = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-      if (!current.split("\n").some((l) => l.trim() === "/.pile/")) {
-        mkdirSync(join(gitDir, "info"), { recursive: true });
-        appendFileSync(exclude, `${current && !current.endsWith("\n") ? "\n" : ""}/.pile/\n`);
-      }
-    } catch {
-      // Not fatal: the notes still work, they just show up as untracked.
+/** Keeps `.pile/` out of `git status` through .git/info/exclude, without touching .gitignore. */
+export function ignorePileDir(repoRoot: string): void {
+  try {
+    const gitDir = runGitSync(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: repoRoot });
+    const exclude = join(gitDir, "info", "exclude");
+    const current = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+    if (!current.split("\n").some((l) => l.trim() === "/.pile/")) {
+      mkdirSync(join(gitDir, "info"), { recursive: true });
+      appendFileSync(exclude, `${current && !current.endsWith("\n") ? "\n" : ""}/.pile/\n`);
     }
+  } catch {
+    // Not fatal: what's kept there still works, it just shows up as untracked.
   }
 }
 

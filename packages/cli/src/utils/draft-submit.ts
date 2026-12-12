@@ -7,8 +7,8 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export interface PRContent {
   title: string;
   body: string;
-  /** The draft's body is what the PR got: only then is the draft spent. */
-  fromDraft: boolean;
+  /** Where the body came from: --body, the draft, or the template (a draft with no body of its own). */
+  bodyFrom: "flag" | "draft" | "template";
 }
 
 /**
@@ -19,9 +19,9 @@ export interface PRContent {
 export function chooseContent(options: { draft: Draft | null; titleFlag?: string; bodyFlag?: string; template: string; fallbackTitle: string }): PRContent {
   const { draft, titleFlag, bodyFlag, template, fallbackTitle } = options;
   const title = titleFlag ?? (draft?.title.trim() || fallbackTitle);
-  if (bodyFlag !== undefined) return { title, body: bodyFlag, fromDraft: false };
-  if (draft?.body.trim()) return { title, body: draft.body, fromDraft: true };
-  return { title, body: template, fromDraft: false };
+  if (bodyFlag !== undefined) return { title, body: bodyFlag, bodyFrom: "flag" };
+  if (draft?.body.trim()) return { title, body: draft.body, bodyFrom: "draft" };
+  return { title, body: template, bodyFrom: "template" };
 }
 
 const reference = (name: string) => `(./${name})`;
