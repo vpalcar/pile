@@ -23,7 +23,7 @@ export interface FakePR {
   reviewRequired?: boolean;
   draft?: boolean;
   /** GitHub's merge state when it isn't the one derived from reviews and required checks. */
-  mergeState?: "BLOCKED" | "BEHIND" | "CLEAN" | "UNSTABLE" | "HAS_HOOKS" | "DIRTY";
+  mergeState?: "BLOCKED" | "BEHIND" | "CLEAN" | "UNSTABLE" | "HAS_HOOKS" | "DIRTY" | "DRAFT" | "UNKNOWN";
   /** GitHub won't take auto-merge from the viewer (no permission, say), whatever the state. */
   autoMergeDenied?: boolean;
   /** Merged (on github.com, say): GraphQL says MERGED for it. */

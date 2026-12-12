@@ -512,7 +512,7 @@ describe("auto-merge", () => {
   it("says when the repository doesn't allow auto-merge", async () => {
     const error = await enableAutoMerge(octokitAnswering(["Pull request Auto merge is not allowed for this repository"]), "PR_1", "merge").catch((e) => e);
     expect(error).toBeInstanceOf(PileGitHubError);
-    expect(error).toMatchObject({ code: "AUTO_MERGE_NOT_ALLOWED", message: "Auto-merge isn't allowed in this repository (Settings → Allow auto-merge)" });
+    expect(error).toMatchObject({ code: "AUTO_MERGE_NOT_ALLOWED", message: "Merge when ready is off for this repository (Settings → General → Allow auto-merge)" });
   });
 
   it("says when the PR can be merged right now", async () => {

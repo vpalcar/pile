@@ -359,7 +359,7 @@ export function startMockServer(port = 0) {
         state.calls.push({ type: "auto-merge", pr: Number(m[1]), ...body });
         const detail = withEdits(detailFor(Number(m[1])));
         // /__state?autoMergeRefused=true: GitHub refuses (the repository doesn't allow it).
-        if (state.autoMergeRefused && body.enabled) return json(res, 422, { error: "Auto-merge isn't allowed in this repository (Settings → Allow auto-merge)", code: "AUTO_MERGE_NOT_ALLOWED" });
+        if (state.autoMergeRefused && body.enabled) return json(res, 422, { error: "Merge when ready is off for this repository (Settings → General → Allow auto-merge)", code: "AUTO_MERGE_NOT_ALLOWED" });
         if (body.enabled && !detail.merge?.auto.possible) return json(res, 409, { error: detail.merge?.auto.reason ?? "Auto-merge isn't possible", code: "AUTO_MERGE_UNAVAILABLE" });
         const autoMerge = body.enabled ? { method: detail.merge.method, enabledBy: "you", enabledAt: new Date().toISOString() } : null;
         (state.edits[detail.number] ??= {}).autoMerge = autoMerge;

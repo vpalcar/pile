@@ -30,16 +30,16 @@ function autoMergeError(error: unknown): unknown {
   if (error instanceof PileGitHubError) return error;
   const message = graphqlMessage(error);
   if (/auto.?merge is not allowed/i.test(message)) {
-    return new PileGitHubError("AUTO_MERGE_NOT_ALLOWED", "Auto-merge isn't allowed in this repository (Settings → Allow auto-merge)", undefined, { cause: error });
+    return new PileGitHubError("AUTO_MERGE_NOT_ALLOWED", "Merge when ready is off for this repository (Settings → General → Allow auto-merge)", undefined, { cause: error });
   }
   // GitHub refuses when nothing is left to wait for (clean, or only non-required checks failing).
   if (/(clean|unstable|has.?hooks) status/i.test(message)) {
     return new PileGitHubError("ALREADY_CLEAN", "It can be merged now", undefined, { cause: error });
   }
-  // Seen when the last required check had just passed (GitHub was merging it already); it
-  // may also have been turned off elsewhere.
-  if (/can't disable auto-merge/i.test(message)) {
-    return new PileGitHubError("CANT_DISABLE", "GitHub wouldn't turn it off: it may be off already, or merging right now", undefined, { cause: error });
+  // Seen when the last required check had just passed: GitHub was merging it already.
+  // (Turning off what's already off isn't refused: GitHub answers with it off.)
+  if (/can.?t disable auto.?merge/i.test(message)) {
+    return new PileGitHubError("CANT_DISABLE", "GitHub wouldn't turn it off: it's likely merging the PR right now", undefined, { cause: error });
   }
   if ((error as { errors?: unknown }).errors) return new PileGitHubError("AUTO_MERGE_FAILED", message, undefined, { cause: error });
   return error;

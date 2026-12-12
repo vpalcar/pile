@@ -724,13 +724,13 @@ describe("auto-merge", () => {
       octokit.graphql = Object.assign((q: string, v: Record<string, unknown>) => (q.includes("PullRequestAutoMerge") ? Promise.reject(Object.assign(new Error(message), { errors: [{ message }] })) : real(q, v)), real);
     };
     refuse("Pull request Auto merge is not allowed for this repository");
-    await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "AUTO_MERGE_NOT_ALLOWED", message: "Auto-merge isn't allowed in this repository (Settings → Allow auto-merge)" });
+    await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "AUTO_MERGE_NOT_ALLOWED", message: "Merge when ready is off for this repository (Settings → General → Allow auto-merge)" });
     refuse("Pull request is in clean status");
     await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "ALREADY_CLEAN", message: "It can be merged now" });
     refuse("Pull request is in unstable status");
     await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "ALREADY_CLEAN", message: "It can be merged now" });
-    refuse("Can't disable auto-merge for this pull request.");
-    await expect(service.setAutoMerge(4, false)).rejects.toMatchObject({ code: "CANT_DISABLE", message: "GitHub wouldn't turn it off: it may be off already, or merging right now" });
+    refuse("Can’t disable auto-merge for this pull request.");
+    await expect(service.setAutoMerge(4, false)).rejects.toMatchObject({ code: "CANT_DISABLE", message: "GitHub wouldn't turn it off: it's likely merging the PR right now" });
     refuse("Something odd");
     await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "AUTO_MERGE_FAILED", message: "Something odd" });
     expect(fake.prs[3].autoMerge).toBeUndefined();
@@ -859,7 +859,7 @@ describe("auto-merge", () => {
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });
 
-  it("keeps its own cancel when GitHub says it can't turn off what's already off", async () => {
+  it("keeps its own cancel when a later cancel is refused", async () => {
     const { fake, service } = await setup();
     await service.setAutoMerge(4, true);
     await service.setAutoMerge(4, false);
@@ -881,7 +881,20 @@ describe("auto-merge", () => {
   it("doesn't take GitHub's no while it's still working out the merge state", async () => {
     const { fake, service } = await setup();
     fake.prs[3].autoMergeDenied = true;
-    fake.prs[3].mergeState = "UNKNOWN" as never;
+    fake.prs[3].mergeState = "UNKNOWN";
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: true });
+  });
+
+  it("is offered right after the PR is marked ready, while reads still see a draft", async () => {
+    const { fake, service } = await setup();
+    await fake.setDraft(4, true);
+    fake.prs[3].mergeState = "DRAFT";
+    service.invalidate({ kind: "pr", number: 4 });
+    await service.detail({ kind: "pr", number: 4 });
+    // Reads trail from here: GitHub's last word is still "a draft" (so it says no to auto-merge).
+    fake.freezeSearch({ reads: true });
+    await service.update(4, { draft: false });
+    service.invalidate({ kind: "pr", number: 4 });
     expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: true });
   });
 

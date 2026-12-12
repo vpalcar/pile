@@ -1509,8 +1509,9 @@ export class ReviewService {
     if (!this.graphql()) return { possible: false, reason: "Merge when ready needs GitHub's GraphQL API, which isn't answering right now", explain: true };
     // (GitHub says no while it's already on: that's not a refusal, and the read may be one
     // from before our own cancel.)
-    // (Nor while GitHub is still working out the merge state: it may say no only for now.)
-    if (!pr.auto_merge && state !== "unknown" && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub doesn't allow it for this PR" };
+    // (Nor while GitHub is still working out the merge state, or the read is one from before
+    // the PR was marked ready (a draft to GitHub): it may say no only for now.)
+    if (!pr.auto_merge && state !== "unknown" && state !== "draft" && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub doesn't allow it for this PR" };
     return { possible: true };
   }
 
@@ -1562,7 +1563,7 @@ export class ReviewService {
     } catch (error) {
       // GitHub knew better than our read (it can be merged now, say): the page reads it anew.
       // Where its refusal contradicts our own earlier change (it won't turn off what we
-      // turned on: it's merging, or someone else turned it off), that no longer overrides reads.
+      // turned on: it's merging), that no longer overrides reads.
       if (error instanceof PileGitHubError && error.code === "CANT_DISABLE" && this.autoMerges.get(number)?.autoMerge) this.autoMerges.delete(number);
       this.invalidate({ kind: "pr", number });
       throw cleanGitHubError(error);
