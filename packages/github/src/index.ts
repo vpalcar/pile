@@ -38,7 +38,7 @@ export {
 export { PROperations, createPROperations, type AsyncMergeOptions, type DraftState, type NativeStack } from "./pr.js";
 
 // Auto-merge
-export { enableAutoMerge, disableAutoMerge, type AutoMergeMethod, type AutoMergeRequest } from "./auto-merge.js";
+export { AUTO_MERGE_OFF, enableAutoMerge, disableAutoMerge, type AutoMergeMethod, type AutoMergeRequest } from "./auto-merge.js";
 
 // Native GitHub stacks
 export { syncStack, type StackLink, type StackSyncResult } from "./stacks.js";
