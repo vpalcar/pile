@@ -71,16 +71,28 @@ const fetchDetail = (ref: ItemRef) => {
   const key = keys.detail(ref);
   // While this page's own change is on its way, a poll keeps what's shown: the server's
   // answer would be from before the change. (Polling itself carries on.)
+  // (Unless it was invalidated: then what GitHub has is wanted, after an error, say.)
   const current = queryClient.getQueryData<Detail>(key);
-  if (current && queryClient.isMutating({ mutationKey: ["update", refKey(ref)] }) > 0) return Promise.resolve(current);
+  if (current && !invalidated(key) && queryClient.isMutating({ mutationKey: ["update", refKey(ref)] }) > 0) return Promise.resolve(current);
+  // The one re-read after the page opened goes past the server's cache (see useDetail).
+  const opened = openedPages.get(refKey(ref));
+  const reread = !!opened && !opened.reread && Date.now() - opened.at >= 15_000;
+  if (reread) opened.reread = true;
   // While checks run, poll past the server's cache so progress shows up live.
-  return api.detail(ref, invalidated(key) || checksRunning(queryClient.getQueryData(key)));
+  return api.detail(ref, reread || invalidated(key) || checksRunning(current));
 };
+
+/** When each page was opened, and whether its one re-read has gone (see useDetail). */
+const openedPages = new Map<string, { at: number; reread: boolean }>();
 
 export function useDetail(ref: ItemRef | null) {
   // When this page was opened: it's read once more 16s later (see below).
   const id = ref && refKey(ref);
-  const openedAt = useMemo(() => (id ? Date.now() : 0), [id]);
+  const openedAt = useMemo(() => {
+    const at = Date.now();
+    if (id) openedPages.set(id, { at, reread: false });
+    return at;
+  }, [id]);
   return useQuery({
     queryKey: ref ? keys.detail(ref) : ["detail", null],
     enabled: !!ref,

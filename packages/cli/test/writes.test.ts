@@ -71,7 +71,7 @@ describe("Writes", () => {
   it("dates a corrected read as the state it now shows", () => {
     const w = new Writes();
     w.draft(1, false, "2026-12-12T10:05:00Z");
-    expect(w.apply(pr()).updated_at).toBe("2026-12-12T10:05:00.000Z");
+    expect(w.apply(pr()).updated_at).toBe("2026-12-12T10:05:00Z");
   });
 
   it("keeps our own change ours when a newer read agrees with it", () => {
@@ -94,7 +94,7 @@ describe("Writes", () => {
   it("gives a read without a time the known time when it's the known state", () => {
     const w = new Writes();
     w.draft(1, false, "2026-12-12T10:05:00Z");
-    expect(w.timeOf({ number: 1, state: "open", draft: false })).toBe("2026-12-12T10:05:00.000Z");
+    expect(w.timeOf({ number: 1, state: "open", draft: false })).toBe("2026-12-12T10:05:00Z");
     expect(w.timeOf({ number: 1, state: "open", draft: true })).toBeUndefined();
   });
 

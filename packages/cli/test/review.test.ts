@@ -294,6 +294,28 @@ describe("refreshing in the background", () => {
     expect(await fresh).toEqual({ name: "full", groups: [] });
   });
 
+  it("shares a read that's still on its way instead of starting another", async () => {
+    let loads = 0;
+    let land!: (v: unknown) => void;
+    const { service, memo } = await stub([
+      () => {
+        loads++;
+        return new Promise((r) => (land = r));
+      },
+      async () => {
+        loads++;
+        return { v: "second" };
+      },
+    ]);
+    const ref = { kind: "pr" as const, number: 1 };
+    const first = service.detail(ref);
+    memo.get("pr/1")!.at -= 20_000; // slower than the fresh window
+    const second = service.detail(ref);
+    land({ v: "first" });
+    expect([await first, await second]).toEqual([{ v: "first" }, { v: "first" }]);
+    expect(loads).toBe(1);
+  });
+
   it("never flags branch pages (they're re-read every few seconds anyway)", async () => {
     const service = new ReviewService(await createPile(createCliRepo().dir), null);
     let n = 0;

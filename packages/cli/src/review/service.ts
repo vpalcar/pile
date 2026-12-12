@@ -111,7 +111,7 @@ export class ReviewService {
   private trunkReview = false;
   /** The nodes behind those: reviews and check counts for others' stack entries. */
   private stackNodes = new Map<number, InboxNode>();
-  private memo = new Map<string, { at: number; value: Promise<unknown> }>();
+  private memo = new Map<string, { at: number; value: Promise<unknown>; pending?: boolean }>();
   /** The newest state seen per PR, laid over reads that lag behind it (see writes.ts). */
   private writes = new Writes();
   /** Keys whose stale value was served while a refresh runs (one refresh at a time). */
@@ -198,7 +198,11 @@ export class ReviewService {
       }
       this.reviewRequested = requested;
       if (viewer) this.graphqlViewer = viewer as { login: string; avatar_url: string };
-      this.inboxNodes = new Map(nodes.map((n) => [n.number, n]));
+      // A PR already known in a newer version (read since this query started) keeps it.
+      this.inboxNodes = new Map(nodes.map((n) => {
+        const known = this.inboxNodes.get(n.number);
+        return [n.number, known && known.updatedAt > n.updatedAt ? known : n];
+      }));
       const listed = nodes.map((n) => listedFromNode(n, defaultBranch) as unknown as ListedPR);
       // PR pages share this list (their stacks) instead of asking again, unless something
       // changed while it was read (then it's from before the change).
@@ -293,16 +297,21 @@ export class ReviewService {
     const failedAt = this.refreshFailed.get(key);
     if (failedAt !== undefined && Date.now() - failedAt >= RETRY_FAILED_MS) this.refreshFailed.delete(key);
     const waiting = this.refreshing.has(key) || this.refreshFailed.has(key);
-    if (hit && (age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
+    // (A read still on its way counts as fresh: one read at a time.)
+    if (hit && (hit.pending || age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
     const next = load();
-    const entry = { at: Date.now(), value: next };
+    const entry: { at: number; value: Promise<unknown>; pending?: boolean } = { at: Date.now(), value: next, pending: true };
     // Its age counts from when it was read, not when reading started (a slow read is fresh).
     next.then(
       () => {
         entry.at = Date.now();
+        entry.pending = false;
         this.refreshFailed.delete(key);
       },
-      () => this.memo.get(key) === entry && this.forget(key),
+      () => {
+        entry.pending = false;
+        if (this.memo.get(key) === entry) this.forget(key);
+      },
     );
     if (hit && age < staleMs) {
       // Stale but recent: answer now, swap in the new value when it lands, unless the
@@ -450,7 +459,10 @@ export class ReviewService {
     const full = this.memo.get("inbox");
     if (!full) {
       // Asked for fresh: wait for the full one rather than answer with the quick list.
-      if (fresh) return (await this.refreshInbox()) ?? this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
+      if (fresh) {
+        if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
+        return (await this.refreshInbox()) ?? this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
+      }
       if (Date.now() - this.inboxFailedAt > RETRY_FAILED_MS) this.refreshInbox();
       return this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
     }

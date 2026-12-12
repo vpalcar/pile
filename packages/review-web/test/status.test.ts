@@ -15,6 +15,12 @@ describe("entryReadiness", () => {
     expect(entryReadiness(entry({ state: "open", ...later }), [item({ state: "draft", checks: failing, updatedAt: "2026-12-12T10:00:00Z" })]).label).toBe("Checks failing");
   });
 
+  it("takes a newer inbox state even for an entry with its own checks (keeping those checks)", () => {
+    const passing = { state: "success", total: 1, failed: 0, pending: 0 } as InboxItem["checks"];
+    const e = entry({ state: "open", checks: passing, updatedAt: "2026-12-12T10:00:00Z" });
+    expect(entryReadiness(e, [item({ state: "draft", updatedAt: "2026-12-12T10:05:00Z" })]).label).toBe("Draft");
+  });
+
   it("takes the inbox row's word when the entry's time isn't known", () => {
     expect(entryReadiness(entry({ state: "open" }), [item({ state: "draft", updatedAt: "2026-12-12T10:00:00Z" })]).label).toBe("Draft");
   });

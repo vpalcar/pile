@@ -65,12 +65,13 @@ export function entryReadiness(entry: StackEntry, items: InboxItem[]): Readiness
   const item = items.find((i) =>
     entry.ref.kind === "pr" ? i.ref.kind === "pr" && i.ref.number === entry.ref.number : i.ref.kind === "branch" && i.ref.name === entry.ref.name,
   );
-  if (entry.checks !== undefined) {
-    return readiness({ state: entry.state, decision: entry.reviewDecision, checks: entry.checks, unpushed: item?.local?.unpushed });
+  // The state is the inbox row's when that's newer (the page was read a while ago) or the
+  // entry's time isn't known; the entry's otherwise. (Changes made in the app reach both
+  // at once: see share.ts.) Checks are the entry's own when it has them.
+  const inboxNewer = !!item && (!entry.updatedAt || (!!item.updatedAt && Date.parse(item.updatedAt) > Date.parse(entry.updatedAt)));
+  const state = inboxNewer ? item!.state : entry.state;
+  if (entry.checks !== undefined || !item) {
+    return readiness({ state, decision: entry.reviewDecision, checks: entry.checks ?? null, unpushed: item?.local?.unpushed });
   }
-  if (!item) return readiness({ state: entry.state, decision: entry.reviewDecision, checks: null });
-  // The inbox row is newer (the page was read a while ago), or the entry's time isn't
-  // known: the inbox's word. (Changes made in the app reach both at once: see share.ts.)
-  if (!entry.updatedAt || (item.updatedAt && Date.parse(item.updatedAt) > Date.parse(entry.updatedAt))) return itemReadiness(item);
-  return itemReadiness({ ...item, state: entry.state, reviewDecision: entry.reviewDecision ?? item.reviewDecision });
+  return itemReadiness({ ...item, state, reviewDecision: entry.reviewDecision ?? item.reviewDecision });
 }
