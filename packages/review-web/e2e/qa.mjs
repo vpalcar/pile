@@ -1102,6 +1102,89 @@ await check("local branch without changes", async () => {
   await detailReady();
   await page.getByText("No changes in this branch.").waitFor();
 });
+// A 1x1 PNG: the preview must really load what the draft keeps.
+const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+await check("draft: a local branch gets a description editor; a PR doesn't", async () => {
+  await setState("reset=1");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await detailReady();
+  await page.waitForSelector("[data-draft-editor]");
+  expect((await text("[data-page=detail]")).includes("Description"), "Description section");
+  expect((await page.locator("[data-draft-title]").getAttribute("placeholder")) === "Better parser errors", "title placeholder is the branch's title");
+  await shot("draft empty");
+  await page.goto(`${server.url}/#/pr/101`);
+  await detailReady();
+  expect((await count("[data-draft-editor]")) === 0, "a PR has no draft editor");
+});
+await check("draft: typing autosaves, preview renders the markdown", async () => {
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await page.waitForSelector("[data-draft-editor]");
+  await page.fill("[data-draft-title]", "Explain parse failures");
+  await page.fill("[data-draft-body]", "Parser errors now say **why** it failed.\n\n- one\n- two");
+  await page.waitForSelector("[data-draft-state=unsaved], [data-draft-state=saving], [data-draft-state=saved]");
+  await page.waitForSelector("[data-draft-state=saved]");
+  const saved = (await calls()).filter((c) => c.type === "draft").at(-1);
+  expect(saved?.title === "Explain parse failures" && saved.body.includes("**why**") && saved.branch === "spike/parser-errors", JSON.stringify(saved));
+  await page.click("[data-draft-preview-toggle]");
+  await page.waitForSelector("[data-draft-preview]");
+  expect((await text("[data-draft-preview] h3")) === "Explain parse failures", "title in preview");
+  expect((await text("[data-draft-preview] strong")) === "why", "bold rendered");
+  expect((await count("[data-draft-preview] li")) === 2, "list rendered");
+  expect((await count("[data-draft-body]")) === 0, "editor hidden while previewing");
+  await shot("draft preview");
+  await page.click("[data-draft-preview-toggle]");
+  await page.waitForSelector("[data-draft-body]");
+});
+await check("draft: attach a file (button, then paste), see it in the preview, and refuse what gh can't attach", async () => {
+  const editor = page.locator("[data-draft-editor]");
+  await editor.locator("[data-attach-input]").setInputFiles([{ name: "error shot.png", mimeType: "image/png", buffer: PIXEL }]);
+  await editor.locator("[data-attachment]").waitFor();
+  const body = await page.locator("[data-draft-body]").inputValue();
+  expect(/!\[error shot\]\(\.\/error-shot-1\.png\)/.test(body), body);
+  // Pasting a file attaches it too.
+  await page.locator("[data-draft-body]").focus();
+  await page.evaluate((b64) => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "pasted.png", { type: "image/png" }));
+    document.querySelector("[data-draft-body]").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, PIXEL.toString("base64"));
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 2);
+  expect((await page.locator("[data-draft-body]").inputValue()).includes("(./pasted-2.png)"), "pasted file referenced");
+  await editor.locator("[data-attach-input]").setInputFiles([{ name: "notes.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(8) }]);
+  await toast("can't be attached");
+  await page.waitForSelector("[data-draft-state=saved]");
+  await page.click("[data-draft-preview-toggle]");
+  await page.waitForSelector("[data-draft-preview] img");
+  await page.waitForFunction(() => [...document.querySelectorAll("[data-draft-preview] img")].length === 2 && [...document.querySelectorAll("[data-draft-preview] img")].every((i) => i.complete && i.naturalWidth > 0));
+  await shot("draft attachments in preview");
+  await page.click("[data-draft-preview-toggle]");
+});
+await check("draft: survives a reload, with its files; removing a file takes its reference out", async () => {
+  await page.waitForSelector("[data-draft-state=saved]");
+  await page.reload();
+  await detailReady();
+  await page.waitForSelector("[data-draft-editor]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "Explain parse failures", "title persisted");
+  const body = await page.locator("[data-draft-body]").inputValue();
+  expect(body.includes("**why**") && body.includes("(./error-shot-1.png)"), body);
+  expect((await count("[data-draft-editor] [data-attachment]")) === 2, "files persisted");
+  await shot("draft after reload");
+  const chip = page.locator("[data-attachment='error-shot-1.png']");
+  await chip.hover();
+  await chip.getByRole("button", { name: /Remove/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 1);
+  expect(!(await page.locator("[data-draft-body]").inputValue()).includes("error-shot-1"), "reference removed");
+  await page.waitForSelector("[data-draft-state=saved]");
+  const last = (await calls()).filter((c) => c.type === "draft").at(-1);
+  expect(!last.body.includes("error-shot-1") && last.body.includes("pasted-2"), last.body);
+});
+await check("draft: another branch has its own", async () => {
+  await page.goto(`${server.url}/#/branch/spike%2Fparser`);
+  await detailReady();
+  await page.waitForSelector("[data-draft-editor]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "" && (await page.locator("[data-draft-body]").inputValue()) === "", "empty draft");
+  await setState("reset=1");
+});
 await check("missing PR shows an error and a way back", async () => {
   await page.goto(`${server.url}/#/pr/999`);
   await page.getByText("Couldn't load this").waitFor();
@@ -1660,6 +1743,8 @@ await check("notes: on a local branch, every comment is a note, and the branch t
   await page.keyboard.press("Meta+Enter");
   await toast("Note saved for your agent");
   await top.locator("[data-note]", { hasText: "Add a test for the empty input." }).waitFor();
+  // (The diff renders once it's near the screen; the draft editor above it pushes it further down.)
+  await filesSection.scrollIntoViewIfNeeded();
   const file = page.locator(".file").first();
   const row = file.locator("tr", { has: page.locator("td.code") }).first();
   await row.locator("td.code").last().hover();

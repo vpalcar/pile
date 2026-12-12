@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type { Octokit } from "@octokit/rest";
 import { mapLimit, type PileInstance } from "@pile/core";
 import { blockingReasons, disableAutoMerge, enableAutoMerge, fetchRequiredChecks, mergeWarnings, PileGitHubError, type GitHubInstance, type MergeSignals } from "@pile/github";
@@ -57,6 +58,8 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
 import { ReviewError } from "./errors.js";
 import { Writes } from "./writes.js";
 import { AttachmentStore, ghWithAttachments, videosAsPlayers, type Attachment } from "./attachments.js";
+import { videoLabels } from "../utils/draft-submit.js";
+import { DraftStore, type Draft, type DraftAsset } from "../utils/drafts.js";
 export { ReviewError };
 
 /** Requests budget knobs: see test/rate-budget.test.ts for what they cost. */
@@ -1625,6 +1628,45 @@ export class ReviewService {
   }
 
   // ---------------------------------------------------------------------------
+  // Drafts: a PR's title, description and files, prepared before it exists (.pile/drafts)
+
+  private draftStore: DraftStore | null = null;
+
+  /** The draft's store, once `branch` is known to be a local branch (the folder name comes from it). */
+  private async drafts(branch: string): Promise<DraftStore> {
+    if (!branch || !(await this.pile.git.branchExists(branch))) throw new ReviewError(404, "BRANCH_NOT_FOUND", `Branch ${branch || "(none)"} doesn't exist locally`);
+    // (.pile sits at the repository root, where the notes are.)
+    return (this.draftStore ??= new DraftStore(dirname(this.pile.notes.dir)));
+  }
+
+  async draft(branch: string): Promise<Draft> {
+    return (await this.drafts(branch)).get(branch);
+  }
+
+  async saveDraft(branch: string, change: { title?: unknown; body?: unknown }): Promise<Draft> {
+    return (await this.drafts(branch)).save(branch, { title: change.title, body: change.body });
+  }
+
+  async addDraftAsset(branch: string, fileName: string, req: import("node:http").IncomingMessage): Promise<DraftAsset> {
+    const store = await this.drafts(branch).catch((error) => {
+      req.resume();
+      throw error;
+    });
+    return store.addAsset(branch, fileName, req);
+  }
+
+  async removeDraftAsset(branch: string, name: string): Promise<Draft> {
+    const store = await this.drafts(branch);
+    store.removeAsset(branch, name);
+    return store.get(branch);
+  }
+
+  /** The path of one of the draft's files, for the server to send. */
+  async draftAssetPath(branch: string, name: string): Promise<string> {
+    return (await this.drafts(branch)).assetPath(branch, name);
+  }
+
+  // ---------------------------------------------------------------------------
   // Notes for the agent (.pile/notes.json, read with `pile notes`)
 
   notes(branch: string | null): AgentNote[] {
@@ -1727,7 +1769,7 @@ export class ReviewService {
     const files = (this.attachmentStore ??= new AttachmentStore()).get(ids);
     const url = await ghWithAttachments({ repo: `${this.repo!.owner}/${this.repo!.repo}`, command, body, files });
     // Videos: gh leaves a link; GitHub plays only a bare URL. Fix the saved body up.
-    const labels = files.filter((f) => f.kind === "video").flatMap((f) => [...body.matchAll(new RegExp(`!\\[([^\\]]*)\\]\\(\\./${f.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`, "g"))].map((m) => m[1]));
+    const labels = videoLabels(body, files.filter((f) => f.kind === "video").map((f) => f.name));
     if (labels.length === 0) return;
     const repo = this.repo!;
     if (command[1] === "comment") {

@@ -5,7 +5,7 @@ import { api } from "../lib/client";
 import { Button, useToast } from "./ui";
 
 /** What GitHub (through gh) accepts; anything else is refused before uploading. */
-const ACCEPT = ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm";
+export const ACCEPT = ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm";
 
 type Item = Attachment & { preview: string; label: string };
 
@@ -103,7 +103,7 @@ export function useAttachments(input: RefObject<HTMLTextAreaElement | null>, set
 export type Attachments = ReturnType<typeof useAttachments>;
 
 /** A paperclip that picks files. */
-export function AttachButton({ attachments }: { attachments: Attachments }) {
+export function AttachButton({ attachments }: { attachments: Pick<Attachments, "add"> }) {
   const picker = useRef<HTMLInputElement>(null);
   return (
     <>

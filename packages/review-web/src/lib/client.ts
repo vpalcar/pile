@@ -1,4 +1,4 @@
-import type { AgentNote, AutoMerge, ApiError, Attachment, Detail, FileContent, Inbox, InboxItem, ItemRef, MergeRequest, MergeResult, NewNoteRequest, PRUpdate, Preferences, RepoOptions, RerunRequest, ReviewRequest, Session } from "../api";
+import type { AgentNote, AutoMerge, ApiError, Attachment, Detail, Draft, DraftAsset, FileContent, Inbox, InboxItem, ItemRef, MergeRequest, MergeResult, NewNoteRequest, PRUpdate, Preferences, RepoOptions, RerunRequest, ReviewRequest, Session } from "../api";
 
 /**
  * The server prints a URL with `#token=…`. The token moves to sessionStorage and the
@@ -39,9 +39,10 @@ export class RequestError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, keepalive = false): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
+    keepalive,
     headers: { "x-pile-token": token, ...(body ? { "content-type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -81,6 +82,23 @@ export const api = {
     if (!response.ok) throw new RequestError(response.status, data as ApiError);
     return data as Attachment;
   },
+  /** The draft for a local branch: title, description and files, kept on this machine. */
+  draft: (branch: string) => request<Draft>("GET", `/draft?branch=${encodeURIComponent(branch)}`),
+  /** (Keepalive lets the last edit out when the page is closing.) */
+  saveDraft: (branch: string, draft: { title: string; body: string }, keepalive = false) => request<Draft>("PUT", `/draft?branch=${encodeURIComponent(branch)}`, draft, keepalive),
+  addDraftAsset: async (branch: string, file: File) => {
+    const response = await fetch(`/api/draft/assets?branch=${encodeURIComponent(branch)}`, {
+      method: "POST",
+      headers: { "x-pile-token": token, "x-file-name": encodeURIComponent(file.name), "content-type": file.type || "application/octet-stream" },
+      body: file,
+    });
+    const data = await response.json().catch(() => ({ error: response.statusText, code: "ERROR" }));
+    if (!response.ok) throw new RequestError(response.status, data as ApiError);
+    return data as DraftAsset;
+  },
+  removeDraftAsset: (branch: string, name: string) => request<Draft>("DELETE", `/draft/assets/${encodeURIComponent(name)}?branch=${encodeURIComponent(branch)}`),
+  /** Where a draft's file is served (<img> and <video> can't send the token header, so it goes in the query). */
+  draftAssetUrl: (branch: string, name: string) => `/api/draft/assets/${encodeURIComponent(name)}?branch=${encodeURIComponent(branch)}&token=${encodeURIComponent(token)}`,
   review: (number: number, review: ReviewRequest) => request<{ ok: true }>("POST", `/pr/${number}/reviews`, review),
   options: () => request<RepoOptions>("GET", "/options"),
   search: (q: string) => request<InboxItem[]>("GET", `/search?q=${encodeURIComponent(q)}`),

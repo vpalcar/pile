@@ -355,3 +355,19 @@ export interface Attachment {
   size: number;
 }
 
+
+/** A file in a branch's draft (an image or video its description shows). */
+export interface DraftAsset {
+  /** What the markdown refers to, as `./name`. */
+  name: string;
+  kind: "image" | "video";
+  size: number;
+}
+
+/** A pull request prepared before it exists, kept in `.pile/drafts` and used by `pile submit`. */
+export interface Draft {
+  title: string;
+  body: string;
+  assets: DraftAsset[];
+  updatedAt: string | null;
+}

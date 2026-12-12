@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from "react";
 import { Box, Text } from "ink";
 import { createPile } from "@pile/core";
-import { createGitHub, syncStack, type StackSyncResult } from "@pile/github";
+import { createGitHub, syncStack, type GitHubInstance, type StackSyncResult } from "@pile/github";
 import { stackChain, type KnownPR } from "../utils/stack-chain.js";
 import { readPRTemplate } from "../utils/pr-template.js";
+import { DraftStore, type Draft } from "../utils/drafts.js";
+import { chooseContent, usedAssets, withoutAssets, type PRContent } from "../utils/draft-submit.js";
+import { uploadDraftAssets } from "../utils/draft-upload.js";
 import { Spinner } from "../components/Spinner.js";
 import { Link } from "../components/Link.js";
 import {
@@ -39,6 +42,8 @@ interface PRResult {
   prNumber: number;
   prUrl: string;
   created: boolean;
+  /** What happened to the branch's draft, when it had one: spent, or kept (and why). */
+  draft?: { used: boolean; kept?: string };
 }
 
 interface StackPR {
@@ -52,6 +57,8 @@ interface StackPR {
 interface QueuedResult {
   branch: string;
   operation: string;
+  /** Something to know about the queued PR (its draft's files won't be in it, say). */
+  note?: string;
 }
 
 type State =
@@ -78,6 +85,36 @@ function isNetworkError(err: unknown): boolean {
     message.includes("socket") ||
     message.includes("unable to resolve")
   );
+}
+
+/** Uploads a draft's files to its new PR and deletes the draft; keeps it, with the reason, if anything fails. */
+async function spendDraft(github: GitHubInstance, drafts: DraftStore, branch: string, draft: Draft, bodyFrom: PRContent["bodyFrom"], body: string, number: number): Promise<{ used: boolean; kept?: string }> {
+  if (bodyFrom === "flag") return { used: false, kept: "--body was given, so the draft's description wasn't used" };
+  if (bodyFrom === "template") {
+    // Nothing written: the title (if any) is spent, and the draft with it, unless it holds files.
+    if (draft.assets.length === 0) {
+      drafts.remove(branch);
+      return { used: true };
+    }
+    return { used: true, kept: `its description was empty, so its ${draft.assets.length} file${draft.assets.length === 1 ? " wasn't" : "s weren't"} added; the draft is kept in ${drafts.folder(branch)}` };
+  }
+  try {
+    await uploadDraftAssets({ drafts, branch, draft: { ...draft, body }, number, repo: `${github.client.repoOwner}/${github.client.repoName}`, prs: github.prs });
+    drafts.remove(branch);
+    return { used: true };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return { used: true, kept: `${why}. The PR was created; the draft is kept in ${drafts.folder(branch)}` };
+  }
+}
+
+/** What to tell about a draft whose PR is only queued (offline): its text is in the queue, its files aren't. */
+function queueDraft(drafts: DraftStore, branch: string, draft: Draft, bodyFrom: PRContent["bodyFrom"], body: string): string | undefined {
+  const files = bodyFrom === "draft" ? usedAssets(body, draft.assets).length : 0;
+  if (files > 0) return `the draft is kept in ${drafts.folder(branch)}: its ${files} file${files === 1 ? " isn't" : "s aren't"} in the queued PR, so add ${files === 1 ? "it" : "them"} to the description once the PR exists`;
+  if (bodyFrom === "flag" || draft.assets.length > 0) return `the draft is kept in ${drafts.folder(branch)}: the queued PR doesn't use all of it`;
+  drafts.remove(branch);
+  return undefined;
 }
 
 export function SubmitCommand({
@@ -258,12 +295,25 @@ export function SubmitCommand({
           return { branch, existingPR, baseBranch: parent ?? trunk };
         });
 
-        // New PRs start from --body (this branch) or the repository's PR template.
+        // A new PR says what the draft says (see chooseContent); one with a draft whose
+        // images aren't up yet is made without them, then edited once gh has uploaded them.
         const template = readPRTemplate(await pile.git.getRepoRoot()) ?? "";
-        const bodyFor = (branch: string) => (branch === current && body !== undefined ? body : template);
+        const drafts = new DraftStore(await pile.git.getRepoRoot());
+        const contentFor = (branch: string) => {
+          const draft = drafts.exists(branch) ? drafts.get(branch) : null;
+          const content = chooseContent({
+            draft,
+            titleFlag: title,
+            bodyFlag: branch === current ? body : undefined,
+            template,
+            fallbackTitle: pile.state.getTitle(branch) ?? branch,
+          });
+          const assets = content.bodyFrom === "draft" && draft ? usedAssets(draft.body, draft.assets) : [];
+          return { ...content, draft, createBody: withoutAssets(content.body, assets) };
+        };
         const outcomes = await Promise.all(
           plans.map(async ({ branch, existingPR, baseBranch }): Promise<PRResult | QueuedResult | null> => {
-            const prTitle = title ?? pile.state.getTitle(branch) ?? branch;
+            const { title: prTitle, createBody, draft: saved, bodyFrom, body: finalBody } = contentFor(branch);
             try {
               if (existingPR && !existingPR.merged) {
                 // An open PR keeps its body, unless --body was given for it.
@@ -290,7 +340,7 @@ export function SubmitCommand({
 
               const pr = await github.prs.create({
                 title: prTitle,
-                body: bodyFor(branch),
+                body: createBody,
                 head: branch,
                 base: baseBranch,
                 draft: draft ?? false,
@@ -302,7 +352,9 @@ export function SubmitCommand({
               if (shouldOpenPR) {
                 openUrl(pr.html_url);
               }
-              return { branch, prNumber: pr.number, prUrl: pr.html_url, created: true };
+              // The PR exists now: the draft has done its job, unless its files didn't go up.
+              const spent = saved ? await spendDraft(github, drafts, branch, saved, bodyFrom, finalBody, pr.number) : undefined;
+              return { branch, prNumber: pr.number, prUrl: pr.html_url, created: true, ...(spent ? { draft: spent } : {}) };
             } catch (prErr) {
               if (!isNetworkError(prErr)) throw prErr;
               pile.state.queueOperation({
@@ -312,13 +364,14 @@ export function SubmitCommand({
                   : {
                       branch,
                       title: prTitle,
-                      body: bodyFor(branch),
+                      body: createBody,
                       base: baseBranch,
                       draft: draft ?? false,
                       reviewers,
                     },
               });
-              return { branch, operation: existingPR ? "update_pr" : "create_pr" };
+              const note = !existingPR && saved ? queueDraft(drafts, branch, saved, bodyFrom, finalBody) : undefined;
+              return { branch, operation: existingPR ? "update_pr" : "create_pr", ...(note ? { note } : {}) };
             }
           })
         );
@@ -479,6 +532,7 @@ export function SubmitCommand({
             ))
           )}
           <StackSyncLine result={stackSync} />
+          {results.map((r) => r.draft?.kept && <WarningMessage key={`draft-${r.branch}`}>Draft for {r.branch} kept: {r.draft.kept}</WarningMessage>)}
           {queuedResults.length > 0 && (
             <Box flexDirection="column" marginTop={1}>
               <InfoMessage>Queued for later (offline):</InfoMessage>
@@ -486,6 +540,7 @@ export function SubmitCommand({
                 <Text key={q.branch} color="yellow">
                   {"  "}
                   {q.branch}
+                  {q.note ? ` (${q.note})` : ""}
                 </Text>
               ))}
               <Text color="gray">
@@ -502,7 +557,7 @@ export function SubmitCommand({
           {queuedResults.map((q) => (
             <Text key={q.branch} color="yellow">
               {"  "}
-              {q.branch} ({q.operation})
+              {q.branch} ({q.operation}){q.note ? `: ${q.note}` : ""}
             </Text>
           ))}
           <Text color="gray">
