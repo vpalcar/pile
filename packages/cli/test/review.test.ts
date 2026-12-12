@@ -504,6 +504,35 @@ describe("status after a change", () => {
     expect((await service.detail({ kind: "pr", number: 1 })).state).toBe("draft");
   });
 
+  it("records draft answers in the order they ran, even when another part of an edit is slow", async () => {
+    const { fake, service, entryState } = await setup();
+    await entryState(2, 1);
+    fake.freezeSearch();
+    fake.github.client.api.issues.setLabels = (async () => new Promise((r) => setTimeout(r, 60))) as never;
+    // Both changes land within the same second, as two quick clicks do on GitHub.
+    const second = "2026-12-01T12:00:05Z";
+    for (const name of ["markReadyForReview", "convertToDraft"] as const) {
+      const real = fake.github.prs[name].bind(fake.github.prs);
+      fake.github.prs[name] = async (n: number) => {
+        const answer = await real(n);
+        fake.prs[n - 1].updatedAt = second;
+        return { ...answer, updatedAt: second };
+      };
+    }
+    // Ready + a slow label, then straight back to draft.
+    await Promise.all([service.update(1, { draft: false, labels: ["x"] }), service.update(1, { draft: true })]);
+    expect(fake.prs[0].draft).toBe(true);
+    expect(await entryState(2, 1)).toBe("draft");
+  });
+
+  it("leaves merged PRs out when looking stack PRs up by number", async () => {
+    const fake = fakeGitHub({ prs: 12 });
+    fake.prs[4].merged = true;
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const found = await (service as unknown as { openPRsByNumber: (n: number[]) => Promise<Array<{ number: number }>> }).openPRsByNumber([4, 5]);
+    expect(found.map((p) => p.number)).toEqual([4]);
+  });
+
   it("re-reads one page without the cost of a change (inbox and PR list stay)", async () => {
     const { service } = await setup();
     await service.detail({ kind: "pr", number: 2 });

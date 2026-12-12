@@ -289,7 +289,9 @@ export class ReviewService {
     const hit = this.memo.get(key);
     const age = hit ? Date.now() - hit.at : Infinity;
     // Fresh, or stale with its refresh on the way (or failed moments ago): the value we have.
-    const waiting = this.refreshing.has(key) || Date.now() - (this.refreshFailed.get(key) ?? -Infinity) < RETRY_FAILED_MS;
+    const failedAt = this.refreshFailed.get(key);
+    if (failedAt !== undefined && Date.now() - failedAt >= RETRY_FAILED_MS) this.refreshFailed.delete(key);
+    const waiting = this.refreshing.has(key) || this.refreshFailed.has(key);
     if (hit && (age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
     const next = load();
     const entry = { at: Date.now(), value: next };
@@ -430,7 +432,7 @@ export class ReviewService {
   async inbox({ fresh = false } = {}): Promise<Inbox> {
     const full = this.memo.get("inbox");
     if (!full) {
-      this.refreshInbox();
+      if (Date.now() - this.inboxFailedAt > RETRY_FAILED_MS) this.refreshInbox();
       return this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
     }
     const stale = this.inboxBuiltFrom !== this.inboxVersion || Date.now() - full.at > (this.lowOnQuota() ? INBOX_FRESH_LOW_QUOTA_MS : INBOX_FRESH_MS);
@@ -1008,16 +1010,20 @@ export class ReviewService {
       for (const p of tree) if (p.number !== pr.number && !this.inboxNodes.has(p.number)) this.stackExtras.set(p.number, p as ListedPR);
     }
     if (tree.length < 2) return [];
-    return tree.map((p) => ({
-      ref: { kind: "pr" as const, number: p.number },
-      title: p.title,
-      branch: p.head.ref,
-      base: p.base.ref,
-      state: prState(this.writes.apply(p)),
-      updatedAt: p.updated_at,
-      reviewDecision: null,
-      isCurrent: p.number === pr.number,
-    }));
+    return tree.map((read) => {
+      // State and time from the same (newest known) read.
+      const p = this.writes.apply(read);
+      return {
+        ref: { kind: "pr" as const, number: p.number },
+        title: p.title,
+        branch: p.head.ref,
+        base: p.base.ref,
+        state: prState(p),
+        updatedAt: p.updated_at,
+        reviewDecision: null,
+        isCurrent: p.number === pr.number,
+      };
+    });
   }
 
   private async branchDetail(branch: string): Promise<Detail> {
@@ -1225,9 +1231,9 @@ export class ReviewService {
     } finally {
       this.openPRs = null;
       this.stackLinks.clear();
-      this.memo.clear();
-      this.refreshing.clear();
-      this.refreshFailed.clear();
+      // Everything read may have changed. The full inbox stays until its rebuild (the
+      // version bump below) is ready: without it the quick list would read "Open".
+      for (const key of [...this.memo.keys()]) if (key !== "inbox") this.forget(key);
       this.inboxVersion++;
     }
   }
@@ -1374,7 +1380,11 @@ export class ReviewService {
       const change = before
         .catch(() => {})
         .then(() => (draft ? this.github!.prs.convertToDraft(number) : this.github!.prs.markReadyForReview(number)))
-        .then((r) => (drafted = r));
+        .then((r) => {
+          // Recorded as soon as GitHub answers, in the order the changes ran.
+          drafted = r;
+          this.writes.draft(number, r.draft, r.updatedAt);
+        });
       this.draftChanges.set(number, change);
       change.finally(() => this.draftChanges.get(number) === change && this.draftChanges.delete(number)).catch(() => {});
       tasks.push(change);
@@ -1383,10 +1393,9 @@ export class ReviewService {
     // even when another part of the same edit (say, a label) was refused.
     const failed = (await Promise.allSettled(tasks)).find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (labels) this.forget("options");
+    // Every page whose stack shows this PR has its old state (noted above, against
+    // GitHub's time, as reads lag the change): forget them.
     if (drafted) {
-      // Every page whose stack shows this PR has its old state, and reads (search, even
-      // by number for a second or so) lag the change: note it against GitHub's time.
-      this.writes.draft(number, drafted.draft, drafted.updatedAt);
       this.changed(number);
     } else {
       this.invalidate({ kind: "pr", number });

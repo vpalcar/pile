@@ -22,6 +22,8 @@ export interface FakePR {
   /** Branch protection still wants an approving review (no conflicts, though). */
   reviewRequired?: boolean;
   draft?: boolean;
+  /** Merged (on github.com, say): GraphQL says MERGED for it. */
+  merged?: boolean;
   checks: Array<{ name: string; status: "completed" | "in_progress"; conclusion: string | null }>;
 }
 
@@ -118,6 +120,8 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     title: `PR ${p.number}`,
     url: `https://github.com/o/r/pull/${p.number}`,
     isDraft: !!p.draft,
+    state: p.merged ? "MERGED" : "OPEN",
+    mergedAt: p.merged ? p.updatedAt : null,
     createdAt: p.updatedAt,
     updatedAt: p.updatedAt,
     additions: 10,
