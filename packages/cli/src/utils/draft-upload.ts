@@ -108,6 +108,9 @@ export async function finishDraft(
     } else {
       try {
         await options.prs.update({ number, title: content.title });
+        // (Pile's own change: a later resume doesn't take it for one made on GitHub.)
+        const mark = drafts.submitted(branch);
+        if (mark?.pr === number) drafts.markSubmitted(branch, { ...mark, title: content.title });
       } catch (error) {
         return { used: true, kept: `${error instanceof Error ? error.message : String(error)}. The PR is open with the draft's earlier title; ${where}` };
       }
@@ -224,6 +227,9 @@ export async function resumeDraft(
     drafts.unmarkSubmitted(branch); // (said once: nothing a later submit can do about it)
     return { used: false, kept: `the draft's description was changed after its files went up to #${pr.number}, so the changes aren't on the PR; add them on GitHub. The draft is kept in ${drafts.folder(branch)}` };
   }
+  // (--title isn't applied to a PR being finished: the draft's own title counts.)
+  const own = options.content.titleFrom === "flag" ? chooseContent({ draft: options.seen, template: "", fallbackTitle: pr.title }) : null;
+  const content = own ? { ...options.content, title: own.title, titleFrom: own.titleFrom } : options.content;
   const resume = { uploaded, titleChanged: mark.title !== undefined && pr.title !== mark.title, openedWith: mark.body, openedTitle: mark.title };
-  return finishDraft({ ...options, posted: { title: pr.title, body: pr.body ?? "" }, number: pr.number, resume });
+  return finishDraft({ ...options, content, posted: { title: pr.title, body: pr.body ?? "" }, number: pr.number, resume });
 }

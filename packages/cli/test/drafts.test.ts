@@ -19,7 +19,7 @@ const store = () => new DraftStore(mkdtempSync(join(tmpdir(), "pile-drafts-")));
 describe("DraftStore", () => {
   it("keeps a title and body per branch, and nothing for a branch without a draft", () => {
     const drafts = store();
-    expect(drafts.get("feature/a")).toEqual({ title: "", body: "", assets: [], updatedAt: null, rev: "" });
+    expect(drafts.get("feature/a")).toEqual({ title: "", body: "", assets: [], updatedAt: null, rev: "", saveIds: [] });
     expect(drafts.exists("feature/a")).toBe(false);
 
     drafts.save("feature/a", { title: "Add a", body: "Does a.\n" });
@@ -119,6 +119,10 @@ describe("DraftStore", () => {
     expect(drafts.save("a", { title: "t", body: "from tab 2", base: first.rev }).body).toBe("from tab 2");
     const last = drafts.save("a", { title: "t", body: "anything" });
     expect(() => drafts.save("a", { title: "t", body: "x", base: 4 })).toThrow(/base/);
+    // A save's id is kept with its text (a tab closing tells from it whether its last save landed).
+    expect(drafts.save("a", { title: "t", body: "with id", id: "k3-abc_1" }).saveIds.at(-1)).toBe("k3-abc_1");
+    expect(drafts.save("a", { title: "t", body: "later", id: "k3-abc_2" }).saveIds.slice(-2)).toEqual(["k3-abc_1", "k3-abc_2"]);
+    expect(() => drafts.save("a", { title: "t", body: "x", id: "../x" })).toThrow(/id/);
     // A draft deleted since (its PR was opened) takes a late save: nothing is overwritten...
     drafts.remove("a");
     const late = drafts.save("a", { title: "t", body: "typed after submit, tab 1", base: last.rev });
@@ -177,7 +181,7 @@ describe("DraftStore", () => {
   });
 });
 
-const draft = (over: Partial<Draft> = {}): Draft => ({ title: "", body: "", assets: [], updatedAt: null, rev: "", ...over });
+const draft = (over: Partial<Draft> = {}): Draft => ({ title: "", body: "", assets: [], updatedAt: null, rev: "", saveIds: [], ...over });
 const shot = { name: "shot-a1b2c3.png", kind: "image" as const, size: 1 };
 const clip = { name: "demo-d4e5f6.mp4", kind: "video" as const, size: 1 };
 
@@ -540,6 +544,48 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
     expect(drafts.exists("a")).toBe(false);
   });
 
+  it("notes its own title change, so a later resume doesn't take it for one made on GitHub", async () => {
+    const drafts = store();
+    const shot = await drafts.addAsset("a", "shot.png", upload(2));
+    drafts.save("a", { title: "B", body: `Hi ![s](./${shot.name})` });
+    // Queued as "A"; the replay renames it "B", then gh fails.
+    const first = await finishQueuedDraft({
+      drafts, payload: { branch: "a", title: "A", body: "Hi ", fromDraft: { titleFrom: "draft", bodyFrom: "draft" } },
+      pr: { number: 5, title: "A", body: "Hi " }, repo: "o/r",
+      prs: { get: async () => ({ body: "Hi " }), update: async () => {} },
+      upload: async () => Promise.reject(new Error("gh failed")),
+    });
+    expect(first?.outcome.kept).toMatch(/gh failed/);
+    expect(drafts.submitted("a")?.title).toBe("B");
+    // Renamed again in the draft: the next submit puts "C" on the PR.
+    drafts.save("a", { title: "C", body: `Hi ![s](./${shot.name})` });
+    const seen = drafts.get("a");
+    const updates: unknown[] = [];
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen, content: chooseContent({ draft: seen, template: "", fallbackTitle: "a" }), pr: { number: 5, title: "B", body: "Hi " }, repo: "o/r",
+      prs: { get: async () => ({ body: "Hi ![s](https://github.com/user-attachments/assets/1)" }), update: async (c) => void updates.push(c) },
+      upload: async () => "",
+    });
+    expect(updates).toContainEqual({ number: 5, title: "C" });
+    expect(outcome).toEqual({ used: true });
+  });
+
+  it("finishes with the draft's own title when --title is given on a resume (it isn't applied there)", async () => {
+    const { drafts, seen } = await setup();
+    drafts.markSubmitted("a", { pr: 4, body: "Look ", title: "Old" });
+    drafts.save("a", { title: "New", body: seen.body });
+    const now = drafts.get("a");
+    const updates: unknown[] = [];
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen: now, content: chooseContent({ draft: now, titleFlag: "Flag", template: "", fallbackTitle: "a" }),
+      pr: { number: 4, title: "Old", body: "Look " }, repo: "o/r",
+      prs: { get: async () => ({ body: "Look ![s](https://github.com/user-attachments/assets/1)" }), update: async (c) => void updates.push(c) },
+      upload: async () => "",
+    });
+    expect(updates).toContainEqual({ number: 4, title: "New" });
+    expect(outcome).toEqual({ used: true });
+  });
+
   it("doesn't blame --title for a resumed PR (it isn't applied to it)", async () => {
     const { drafts, seen } = await setup();
     const content = chooseContent({ draft: seen, titleFlag: "Flag", template: "", fallbackTitle: "a" });
@@ -723,7 +769,7 @@ describe("draft endpoints", () => {
   it("saves and reads a draft in the repository's .pile/drafts", async () => {
     const { repo, server, q } = await setup();
     try {
-      expect(json(await http(server.port, "GET", `/api/draft${q()}`))).toEqual({ title: "", body: "", assets: [], updatedAt: null, rev: "" });
+      expect(json(await http(server.port, "GET", `/api/draft${q()}`))).toEqual({ title: "", body: "", assets: [], updatedAt: null, rev: "", saveIds: [] });
       const saved = await put(server.port, "feature/a", { title: "Add a", body: "Does a" });
       expect(saved.status).toBe(200);
       expect(json(await http(server.port, "GET", `/api/draft${q()}`))).toMatchObject({ title: "Add a", body: "Does a" });

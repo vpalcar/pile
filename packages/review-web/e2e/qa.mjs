@@ -1233,16 +1233,40 @@ await check("draft: two tabs on one draft: a tab coming back shows the other's t
   await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
   await page.waitForSelector("[data-draft-conflict]");
   expect((await page.locator("[data-draft-title]").inputValue()) === "Title from tab 1", "kept across branches");
+  // Typed on before deciding (the kept text and this tab's now differ).
+  await page.locator("[data-draft-title]").press("Meta+ArrowRight");
+  await page.keyboard.type(", more");
   // Keeping this tab's version saves it over the other, on purpose.
   await page.click("[data-draft-keep-mine]");
   await page.waitForSelector("[data-draft-state=saved]");
-  expect((await calls()).filter((c) => c.type === "draft").at(-1).title === "Title from tab 1", "kept mine");
+  { const t = (await calls()).filter((c) => c.type === "draft").at(-1).title; expect(t === "Title from tab 1, more", `kept mine: ${t} / ${await page.locator("[data-draft-title]").inputValue()}`); }
   expect(!(await asks()), "doesn't ask once saved");
+  // Settled: what was kept for this tab is gone, so a reload brings no conflict back.
+  await page.reload();
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(300);
+  expect((await count("[data-draft-conflict]")) === 0, "no stale conflict after settling");
   // The other tab, coming back, loads it.
   await other.bringToFront();
   await other.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await other.waitForFunction(() => document.querySelector("[data-draft-title]").value === "Title from tab 1");
+  await other.waitForFunction(() => document.querySelector("[data-draft-title]").value === "Title from tab 1, more");
   await other.close();
+  await page.bringToFront();
+  // Text kept on the way out whose keepalive save landed after all isn't offered again.
+  await page.evaluate(async (token) => {
+    const branch = "spike/parser-errors";
+    const now = await (await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { headers: { "x-pile-token": token } })).json();
+    await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { method: "PUT", headers: { "x-pile-token": token, "content-type": "application/json" }, body: JSON.stringify({ title: "Landed on the way out", body: now.body, base: now.rev, id: "landed-1" }) });
+    // Then another tab saved over it (it had loaded it first).
+    const after = await (await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { headers: { "x-pile-token": token } })).json();
+    await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { method: "PUT", headers: { "x-pile-token": token, "content-type": "application/json" }, body: JSON.stringify({ title: "Later, from another tab", body: after.body, base: after.rev, id: "other-1" }) });
+    localStorage.setItem(`pile-draft-unsaved:${branch}`, JSON.stringify({ title: "Landed on the way out", body: now.body, why: "unsaved", id: "landed-1" }));
+  }, TOKEN);
+  await page.reload();
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(300);
+  expect((await count("[data-draft-conflict]")) === 0 && (await page.locator("[data-draft-title]").inputValue()) === "Later, from another tab", "a landed save isn't brought back");
+
   await page.bringToFront();
 });
 await check("draft: another branch has its own", async () => {

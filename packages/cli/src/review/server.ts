@@ -190,7 +190,7 @@ export async function startReviewServer(options: {
       const branch = url.searchParams.get("branch") ?? "";
       if (!branch) return send(res, 400, { error: "Missing branch name", code: "BAD_REQUEST" });
       if (method === "GET" && path === "/draft") return send(res, 200, await service.draft(branch));
-      if (method === "PUT" && path === "/draft") return send(res, 200, await service.saveDraft(branch, (await readBody(req)) as { title?: unknown; body?: unknown; base?: unknown }));
+      if (method === "PUT" && path === "/draft") return send(res, 200, await service.saveDraft(branch, (await readBody(req)) as { title?: unknown; body?: unknown; base?: unknown; id?: unknown }));
       if (method === "POST" && path === "/draft/assets") {
         const name = decodeURIComponent(String(req.headers["x-file-name"] ?? ""));
         if (!name) return send(res, 400, { error: "Missing file name", code: "BAD_REQUEST" });

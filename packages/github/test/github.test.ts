@@ -623,3 +623,29 @@ describe("OfflineQueueProcessor: after an op goes through", () => {
     expect(result.processed).toBe(2);
   });
 });
+
+describe("OfflineQueueProcessor: reviewers", () => {
+  it("opens the PR (and goes through) when GitHub won't take a reviewer", async () => {
+    const prs = {
+      findByBranch: async () => null,
+      create: async () => ({ number: 9, title: "T", body: "B" }),
+      requestReviewers: async () => {
+        throw new Error("Reviews may only be requested from collaborators");
+      },
+    } as never;
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      const done: string[] = [];
+      const result = await new OfflineQueueProcessor({ prs, cache: { cachePR: () => {} } as never, maxRetries: 3 }).process(
+        { operations: [{ id: "1", type: "create_pr", payload: { branch: "a", title: "T", body: "B", base: "main", reviewers: ["nobody"] }, createdAt: "", retries: 0 }] } as never,
+        (id, ok) => void (ok && done.push(id)),
+        () => {},
+      );
+      expect(result.results[0]).toMatchObject({ success: true, pr: { number: 9 } });
+      expect(done).toEqual(["1"]);
+    } finally {
+      console.warn = warn;
+    }
+  });
+});

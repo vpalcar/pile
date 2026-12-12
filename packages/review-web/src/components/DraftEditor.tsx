@@ -52,26 +52,39 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   // Text this tab couldn't save (a conflict, a failed save) when it left the draft is kept
   // in the browser, and offered again the next time the draft opens here.
   const stashKey = `pile-draft-unsaved:${branch}`;
-  type Stash = { title: string; body: string; why: "changed" | "unsaved" };
+  type Stash = { title: string; body: string; why: "changed" | "unsaved"; id: string };
+  const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  /** The id the next save carries; kept with stashed text, so the next visit can tell whether that save landed. */
+  const nextId = useRef(newId());
+  /** The stash this tab brought back (its id): settled or saved, it goes, whatever was typed since. */
+  const restored = useRef<string | null>(null);
   const stash = () => {
     try {
-      localStorage.setItem(stashKey, JSON.stringify({ ...wanted(), why: conflicted.current ? "changed" : "unsaved" }));
+      localStorage.setItem(stashKey, JSON.stringify({ ...wanted(), why: conflicted.current ? "changed" : "unsaved", id: nextId.current }));
     } catch {
       // (Storage off: nothing more to do.)
     }
   };
   const stashed = (): Stash | null => {
     try {
-      const kept = JSON.parse(localStorage.getItem(stashKey) ?? "null") as { title?: unknown; body?: unknown; why?: unknown } | null;
-      return kept && typeof kept.title === "string" && typeof kept.body === "string" ? { title: kept.title, body: kept.body, why: kept.why === "unsaved" ? "unsaved" : "changed" } : null;
+      const kept = JSON.parse(localStorage.getItem(stashKey) ?? "null") as { title?: unknown; body?: unknown; why?: unknown; id?: unknown } | null;
+      return kept && typeof kept.title === "string" && typeof kept.body === "string"
+        ? { title: kept.title, body: kept.body, why: kept.why === "unsaved" ? "unsaved" : "changed", id: typeof kept.id === "string" ? kept.id : "" }
+        : null;
     } catch {
       return null;
     }
   };
-  /** Drops the kept text once `text` (saved, or chosen over it) is it: another tab's is left alone. */
-  const unstash = (text: { title: string; body: string }) => {
+  /**
+   * Drops the kept text once it's dealt with: `text` (saved, or chosen over it) is it, or it's
+   * the one this tab brought back. Another tab's is left alone.
+   */
+  const unstash = (text?: { title: string; body: string }) => {
     const kept = stashed();
-    if (!kept || kept.title !== text.title || kept.body !== text.body) return;
+    if (!kept) return;
+    const mine = restored.current !== null && kept.id === restored.current;
+    if (!mine && (!text || kept.title !== text.title || kept.body !== text.body)) return;
+    if (mine) restored.current = null;
     try {
       localStorage.removeItem(stashKey);
     } catch {
@@ -101,7 +114,10 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
         // Left unsaved here last time, and not what's saved: offered as this tab's version.
         const kept = stashed();
         adopt(draft);
-        if (kept && (kept.title !== draft.title || kept.body !== draft.body)) {
+        // (Its save landed after all, a keepalive on the way out: nothing to bring back.)
+        const landed = kept && kept.id !== "" && (draft.saveIds ?? []).includes(kept.id);
+        if (kept && !landed && (kept.title !== draft.title || kept.body !== draft.body)) {
+          restored.current = kept.id;
           latest.current = { title: kept.title, body: kept.body };
           setTitle(kept.title);
           setText(kept.body);
@@ -110,7 +126,10 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           conflictWhy.current = kept.why;
           setConflict(kept.why);
           stateRef.current(kept.why === "unsaved" ? "kept" : "conflict");
-        } else if (kept) unstash(kept);
+        } else if (kept) {
+          restored.current = kept.id;
+          unstash();
+        }
         setLoaded(true);
       })
       .catch((error: Error) => live && setLoadError(error.message));
@@ -137,13 +156,14 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
         return Promise.resolve();
       }
       stateRef.current("saving");
-      const sent = { ...next, base: rev.current };
+      const sent = { ...next, base: rev.current, id: nextId.current };
       busy.current = api
         .saveDraft(branch, sent, keepalive && new Blob([JSON.stringify(sent)]).size < KEEPALIVE_MAX)
         .then((draft) => {
           saved.current = next;
           rev.current = draft.rev;
           failed.current = false;
+          nextId.current = newId();
           unstash(next);
         })
         .catch((error: Error) => {

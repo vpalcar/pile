@@ -232,7 +232,7 @@ export function startMockServer(port = 0) {
       if (api.startsWith("/draft")) {
         const branch = url.searchParams.get("branch");
         const draft = (state.drafts[branch] ??= { title: "", body: "", assets: [], files: {}, updatedAt: null, rev: "" });
-        const view = () => ({ title: draft.title, body: draft.body, assets: draft.assets, updatedAt: draft.updatedAt, rev: draft.rev });
+        const view = () => ({ title: draft.title, body: draft.body, assets: draft.assets, updatedAt: draft.updatedAt, rev: draft.rev, saveIds: draft.saveIds ?? [] });
         let file;
         if (api === "/draft" && req.method === "GET") return json(res, 200, view());
         if (api === "/draft" && req.method === "PUT") {
@@ -242,7 +242,7 @@ export function startMockServer(port = 0) {
             state.calls.push({ type: "draft-conflict", branch, title: change.title, body: change.body });
             return json(res, 409, { error: "This draft was changed in another tab or window", code: "DRAFT_CHANGED" });
           }
-          Object.assign(draft, { title: change.title, body: change.body, updatedAt: new Date().toISOString(), rev: `r${++state.revs}` });
+          Object.assign(draft, { title: change.title, body: change.body, updatedAt: new Date().toISOString(), rev: `r${++state.revs}`, saveIds: [...(draft.saveIds ?? []), ...(typeof change.id === "string" ? [change.id] : [])].slice(-50) });
           state.calls.push({ type: "draft", branch, title: change.title, body: change.body });
           return json(res, 200, view());
         }

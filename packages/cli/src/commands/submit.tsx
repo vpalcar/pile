@@ -324,8 +324,12 @@ export function SubmitCommand({
         // Files go up with gh: without it, stop before opening a PR that would lack them.
         // (Not for a resume whose files are up already. A create after a lookup GitHub didn't
         // answer is checked too: GitHub may be back for it.)
+        const queuedFromDraft = (branch: string) =>
+          pile.state.getPendingOps().operations.some((op) => op.type === "create_pr" && (op.payload as { branch?: string; fromDraft?: unknown }).branch === branch && !!(op.payload as { fromDraft?: unknown }).fromDraft);
         const needGh = plans.filter(({ branch, existingPR }) =>
-          existingPR ? resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded && contentFor(branch).files > 0 : contentFor(branch).files > 0,
+          existingPR
+            ? ((resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded) || queuedFromDraft(branch)) && contentFor(branch).files > 0
+            : contentFor(branch).files > 0,
         );
         if (needGh.length > 0) {
           const problem = await ghAttachProblem();

@@ -34,6 +34,8 @@ export interface Draft {
    * started again, so a tab left open from before can't pass for one that's up to date.
    */
   rev: string;
+  /** The ids the editor gave the last saves (newest last): a tab that closed tells from them whether its last save landed. */
+  saveIds: string[];
 }
 
 /** Left in a draft's folder by `pile submit` while its files go up to a PR it just opened: a later submit picks up from there. */
@@ -48,6 +50,9 @@ export interface Submitted {
   /** The draft's description gh was given then (with the files). */
   sent?: string;
 }
+
+/** How many save ids a draft remembers (enough for the saves of a few tabs since one closed). */
+const SAVE_IDS = 50;
 
 /** A partial upload not written to for this long has stopped (its server went away). */
 const STALLED_UPLOAD_MS = 2 * 60_000;
@@ -80,7 +85,7 @@ export class DraftStore {
 
   /** The saved draft, or an empty one when the branch has none. */
   get(branch: string): Draft {
-    let saved: { title?: unknown; body?: unknown; updatedAt?: unknown; rev?: unknown } = {};
+    let saved: { title?: unknown; body?: unknown; updatedAt?: unknown; rev?: unknown; saveIds?: unknown } = {};
     try {
       saved = JSON.parse(readFileSync(join(this.folder(branch), "draft.json"), "utf8"));
     } catch {
@@ -92,6 +97,7 @@ export class DraftStore {
       assets: this.assets(branch),
       updatedAt: typeof saved.updatedAt === "string" ? saved.updatedAt : null,
       rev: typeof saved.rev === "string" ? saved.rev : "",
+      saveIds: Array.isArray(saved.saveIds) ? saved.saveIds.filter((id): id is string => typeof id === "string") : [],
     };
   }
 
@@ -106,12 +112,13 @@ export class DraftStore {
    * With `base` (the rev the editor last loaded or saved), a save over a version it hasn't
    * seen, from another tab say, is refused with a 409 rather than overwriting it.
    */
-  save(branch: string, change: { title: unknown; body: unknown; base?: unknown }): Draft {
+  save(branch: string, change: { title: unknown; body: unknown; base?: unknown; id?: unknown }): Draft {
     if (typeof change.title !== "string" || typeof change.body !== "string") {
       throw new ReviewError(400, "BAD_REQUEST", "A draft needs a title and a body, both text");
     }
     if (change.title.length > 1000 || change.body.length > 1_000_000) throw new ReviewError(413, "DRAFT_TOO_LARGE", "The draft is too long");
     if (change.base !== undefined && typeof change.base !== "string") throw new ReviewError(400, "BAD_REQUEST", "A draft's base is the rev it was loaded at");
+    if (change.id !== undefined && (typeof change.id !== "string" || !/^[\w-]{1,64}$/.test(change.id))) throw new ReviewError(400, "BAD_REQUEST", "A save's id is up to 64 letters, digits, - or _");
     const now = this.get(branch);
     // (A draft deleted since, because its PR was opened, takes the save: nothing is overwritten.)
     if (typeof change.base === "string" && change.base !== now.rev && now.rev !== "" && (now.title !== change.title || now.body !== change.body)) {
@@ -121,7 +128,7 @@ export class DraftStore {
     this.make(folder);
     const file = join(folder, "draft.json");
     const temp = `${file}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ branch, title: change.title, body: change.body, updatedAt: new Date().toISOString(), rev: `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}` }, null, 2)}\n`);
+    writeFileSync(temp, `${JSON.stringify({ branch, title: change.title, body: change.body, updatedAt: new Date().toISOString(), rev: `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`, saveIds: typeof change.id === "string" ? [...now.saveIds, change.id].slice(-SAVE_IDS) : now.saveIds }, null, 2)}\n`);
     renameSync(temp, file);
     return this.get(branch);
   }

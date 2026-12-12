@@ -127,9 +127,7 @@ export class OfflineQueueProcessor {
       // now). One an earlier try of this op opened (it says what the op does) still gets the
       // reviewers that try didn't get to.
       const ours = (open.title === payload.title && (open.body ?? "") === String(payload.body ?? "")) || !!this.ownsPR?.(payload.branch as string, open.number);
-      if (ours && Array.isArray(payload.reviewers) && payload.reviewers.length > 0) {
-        await this.prs.requestReviewers(open.number, payload.reviewers as string[]);
-      }
+      if (ours) await this.askReviewers(open.number, payload.reviewers);
       this.cache.cachePR(open);
       return { number: open.number, title: open.title, body: open.body, existed: true };
     }
@@ -143,10 +141,21 @@ export class OfflineQueueProcessor {
 
     this.cache.cachePR(pr);
 
-    if (payload.reviewers && Array.isArray(payload.reviewers)) {
-      await this.prs.requestReviewers(pr.number, payload.reviewers as string[]);
-    }
+    await this.askReviewers(pr.number, payload.reviewers);
     return { number: pr.number, title: pr.title, body: pr.body };
+  }
+
+  /**
+   * Asks the queued reviewers, best effort: the PR is open either way, and a reviewer GitHub
+   * won't take (not a collaborator, say) mustn't fail the op on every replay.
+   */
+  private async askReviewers(number: number, reviewers: unknown): Promise<void> {
+    if (!Array.isArray(reviewers) || reviewers.length === 0) return;
+    try {
+      await this.prs.requestReviewers(number, reviewers as string[]);
+    } catch (error) {
+      console.warn(`Couldn't request reviewers on #${number}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   private async processUpdatePR(payload: Record<string, unknown>): Promise<void> {
