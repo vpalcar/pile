@@ -20,7 +20,7 @@ const RATE = "rateLimit { cost remaining limit resetAt }";
  * reviews: about a second even on very large repos), then the same PRs with sizes and
  * check counts, which GitHub computes on the fly and are several times slower.
  */
-const PR_FAST = `number title url state isDraft mergedAt createdAt updatedAt totalCommentsCount reviewDecision
+const PR_FAST = `number title url state isDraft mergedAt isCrossRepository createdAt updatedAt totalCommentsCount reviewDecision
   headRefName headRefOid baseRefName baseRefOid
   author { ${USER} }
   ${REQUESTED}
@@ -30,7 +30,7 @@ const CHECK_COUNTS = `commits(last: 1) { nodes { commit { statusCheckRollup { co
     checkRunCountsByState { state count }
     statusContextCountsByState { state count }
   } } } } }`;
-const PR_SLOW = `number additions deletions ${CHECK_COUNTS}`;
+const PR_SLOW = `number additions deletions mergeStateStatus ${CHECK_COUNTS}`;
 
 const inboxQuery = (fields: string) => `query PileInbox($owner: String!, $name: String!, $mine: String!, $review: String!) {
   viewer { ${USER} }
@@ -62,7 +62,7 @@ const PR = `query PilePR($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 100) { nodes { path diffSide line originalLine isResolved
         comments(first: 50) { nodes { databaseId author { ${USER} } createdAt bodyHTML url replyTo { databaseId } pullRequestReview { databaseId } } }
       } }
-      lastCommit: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+      lastCommit: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
         __typename
         ... on CheckRun { databaseId name status conclusion startedAt completedAt detailsUrl url title checkSuite { app { slug } } }
         ... on StatusContext { context state description targetUrl }
@@ -80,6 +80,8 @@ export interface InboxNode {
   /** OPEN, CLOSED or MERGED (searches and stack links ask for open PRs only). */
   state?: string;
   mergedAt?: string | null;
+  /** From a fork: its head branch isn't this repo's. */
+  isCrossRepository?: boolean;
   number: number;
   title: string;
   url: string;
@@ -87,6 +89,8 @@ export interface InboxNode {
   createdAt: string;
   updatedAt: string;
   additions?: number;
+  /** GitHub's merge state against the PR's own base (the full pass only). */
+  mergeStateStatus?: string;
   deletions?: number;
   totalCommentsCount: number | null;
   /** GitHub's verdict under the base branch's rules; null where no review is required. */
@@ -107,7 +111,11 @@ const restUser = (u: User) => (u ? { login: u.login, avatar_url: u.avatarUrl ?? 
 
 /** GraphQL errors come back as data with `errors`; Octokit throws them as one error. */
 async function query<T>(octokit: Octokit, text: string, variables: Record<string, unknown>): Promise<T> {
-  const data = await octokit.graphql<T & { rateLimit?: { cost: number; remaining: number; limit: number; resetAt: string } }>(text, variables);
+  // (mergeStateStatus is still behind a preview on older GitHub Enterprise: asked for.)
+  const data = await octokit.graphql<T & { rateLimit?: { cost: number; remaining: number; limit: number; resetAt: string } }>(text, {
+    ...variables,
+    headers: { accept: "application/vnd.github.merge-info-preview+json" },
+  });
   recordGraphQL(octokit, data.rateLimit);
   return data;
 }
@@ -214,7 +222,7 @@ export function listedFromNode(node: InboxNode, defaultBranch: string) {
     draft: node.isDraft,
     merged_at: node.mergedAt ?? null,
     user: restUser(node.author),
-    head: { ref: node.headRefName, sha: node.headRefOid },
+    head: { ref: node.headRefName, sha: node.headRefOid, ...(node.isCrossRepository && { fork: true }) },
     base: { ref: node.baseRefName, sha: node.baseRefOid, repo: { default_branch: defaultBranch } },
     requested_reviewers: requestedUsers(node.reviewRequests),
     requested_teams: requestedTeams(node.reviewRequests),
@@ -302,6 +310,7 @@ type PRData = {
           commit: {
             statusCheckRollup: {
               contexts: {
+                pageInfo?: { hasNextPage: boolean };
                 nodes: Array<
                   | { __typename: "CheckRun"; databaseId: number; name: string; status: string; conclusion: string | null; startedAt: string | null; completedAt: string | null; detailsUrl: string | null; url: string | null; title: string | null; checkSuite: { app: { slug: string } | null } | null }
                   | { __typename: "StatusContext"; context: string; state: string; description: string | null; targetUrl: string | null }
@@ -410,5 +419,7 @@ export async function fetchPRGraphQL(octokit: Octokit, repo: Repo, number: numbe
       c.__typename === "StatusContext" ? [{ context: c.context, state: c.state.toLowerCase(), description: c.description, target_url: c.targetUrl }] : [],
     ),
   );
-  return { pr, reviews, comments, commits, inline, checks };
+  // (More than the first hundred: the caller reads them all over REST.)
+  const checksComplete = !p.lastCommit.nodes[0]?.commit.statusCheckRollup?.contexts.pageInfo?.hasNextPage;
+  return { pr, reviews, comments, commits, inline, checks, checksComplete };
 }

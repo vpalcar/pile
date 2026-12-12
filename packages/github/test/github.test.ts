@@ -3,7 +3,8 @@ import { Octokit } from "@octokit/rest";
 import { createGitHubClient, parseGitRemote } from "../src/client.js";
 import { PROperations } from "../src/pr.js";
 import { PileGitHubError, isGraphQLUnavailable, parsePRNumber } from "../src/errors.js";
-import { blockingReasons } from "../src/merge-rules.js";
+import { blockingReasons, mergeWarnings } from "../src/merge-rules.js";
+import { fetchRequiredChecks, requiredSummary } from "../src/required-checks.js";
 import { syncStack } from "../src/stacks.js";
 
 type Handler = (url: URL, init: RequestInit) => { status?: number; body: unknown } | undefined;
@@ -372,3 +373,100 @@ describe("syncStack (GitHub's native stacks)", () => {
   });
 });
 
+
+describe("required checks", () => {
+  const required = new Set(["build", "unit tests"]);
+  const signals = (checks: Array<{ name: string; state: "success" | "neutral" | "failure" | "pending" }>) => {
+    const failed = checks.filter((c) => c.state === "failure").length;
+    const pending = checks.filter((c) => c.state === "pending").length;
+    return {
+      draft: false,
+      changesRequested: false,
+      mergeable: true,
+      mergeableState: "unstable",
+      checks: { state: failed ? "failure" : pending ? "pending" : "success", total: checks.length, failed, pending, required: requiredSummary(checks, required) },
+    };
+  };
+
+  it("doesn't block on optional checks failing, and says so", () => {
+    const s = signals([
+      { name: "build", state: "success" },
+      { name: "unit tests", state: "success" },
+      { name: "lint", state: "failure" },
+      { name: "flaky e2e", state: "pending" },
+    ]);
+    expect(blockingReasons(s)).toEqual([]);
+    expect(mergeWarnings(s)).toEqual(["1 optional check failing (not required to merge)"]);
+  });
+
+  it("blocks on a required check failing, naming it", () => {
+    const s = signals([{ name: "build", state: "success" }, { name: "unit tests", state: "failure" }]);
+    expect(blockingReasons(s).map((r) => r.message)).toEqual(["Required check failing: unit tests"]);
+  });
+
+  it("waits for required checks that are running or haven't reported", () => {
+    expect(blockingReasons(signals([{ name: "build", state: "pending" }])).map((r) => r.message)).toEqual(["Waiting for required checks: build, unit tests"]);
+  });
+
+  it("counts skipped and neutral as passed, and a repeated name by its worst", () => {
+    expect(requiredSummary([{ name: "build", state: "neutral" }, { name: "unit tests", state: "success" }], required)).toEqual({ failing: [], waiting: [], optionalFailing: 0 });
+    expect(requiredSummary([{ name: "build", state: "success" }, { name: "build", state: "failure" }, { name: "unit tests", state: "success" }], required).failing).toEqual(["build"]);
+  });
+
+  it("warns rather than waits for required checks a PR off the trunk never ran", () => {
+    const s = requiredSummary([{ name: "build", state: "success" }], required, false);
+    expect(s).toEqual({ failing: [], waiting: [], unreported: ["unit tests"], optionalFailing: 0 });
+    const signal = { ...signals([{ name: "build", state: "success" }]), checks: { state: "success", total: 1, failed: 0, pending: 0, required: s } };
+    expect(blockingReasons(signal)).toEqual([]);
+    expect(mergeWarnings(signal)).toEqual(["Required check not run yet (they run once it's on the trunk): unit tests"]);
+    // Running or failing still blocks.
+    expect(requiredSummary([{ name: "unit tests", state: "pending" }], required, false)).toEqual({ failing: [], waiting: ["unit tests"], unreported: ["build"], optionalFailing: 0 });
+  });
+
+  it("counts optional failures by name, not by run", () => {
+    // build (required) fails in two workflows; lint (optional) fails twice too.
+    const s = requiredSummary([{ name: "build", state: "failure" }, { name: "build", state: "failure" }, { name: "lint", state: "failure" }, { name: "lint", state: "failure" }], required);
+    expect(s.optionalFailing).toBe(1);
+  });
+
+  it("falls back to every check counting when the required ones aren't known", () => {
+    const s = { ...signals([{ name: "lint", state: "failure" }]), checks: { state: "failure", total: 1, failed: 1, pending: 0 } };
+    expect(blockingReasons(s).map((r) => r.message)).toEqual(["CI checks failing (1/1 failed)"]);
+    expect(mergeWarnings(s)).toEqual([]);
+  });
+});
+
+describe("fetchRequiredChecks", () => {
+  const api = (branch: unknown, rules: unknown | number) =>
+    new Octokit({
+      request: {
+        fetch: async (url: string) => {
+          const path = new URL(url).pathname;
+          const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+          if (path.includes("/rules/branches/")) return typeof rules === "number" ? json({ message: "x" }, rules) : json(rules);
+          return json(branch);
+        },
+      },
+    });
+  const read = (branch: unknown, rules: unknown | number = []) => fetchRequiredChecks(api(branch, rules), "o", "r", "main").then((s) => (s ? [...s].sort() : s));
+
+  it("reads branch protection and rulesets together", async () => {
+    const protectedMain = { protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: "non_admins", contexts: ["build"] } } };
+    const rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "unit tests" }] } }, { type: "pull_request" }];
+    expect(await read(protectedMain, rules)).toEqual(["build", "unit tests"]);
+  });
+
+  it("requires nothing on an unprotected branch, or with required checks turned off", async () => {
+    expect(await read({ protected: false })).toEqual([]);
+    expect(await read({ protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: "off", contexts: [] } } })).toEqual([]);
+  });
+
+  it("doesn't know when the rules are hidden, or can't be read", async () => {
+    expect(await read({ protected: true })).toBeNull();
+    expect(await read({ protected: false }, 403)).toBeNull();
+  });
+
+  it("does without rulesets where GitHub has none (404)", async () => {
+    expect(await read({ protected: false }, 404)).toEqual([]);
+  });
+});

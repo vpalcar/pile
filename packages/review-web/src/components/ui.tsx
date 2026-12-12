@@ -143,14 +143,24 @@ export function CheckIcon({ state, size = 14 }: { state: CheckState; size?: numb
 }
 
 export function ChecksDot({ checks }: { checks: ChecksSummary | null }) {
-  if (!checks || checks.state === "none") return null;
+  if (!checks || (checks.state === "none" && !checks.required?.waiting.length)) return null;
+  // Failing checks that aren't required don't stop a merge: amber, not red; and a
+  // required one that hasn't reported yet pulses, whatever the others say.
+  const optionalOnly = checks.state === "failure" && !!checks.required && checks.required.failing.length === 0;
+  const requiredRunning = !!checks.required?.waiting.length;
+  // (Required ones all passed, only optional ones still running: as good as passed.)
+  const requiredDone = !!checks.required && !checks.required.failing.length && !requiredRunning && !checks.required.unreported?.length;
   const tip =
     checks.state === "success"
-      ? `${checks.passed} checks passed`
+      ? `${checks.passed} checks passed${requiredRunning ? "; required ones still to report" : ""}`
       : checks.state === "failure"
-        ? `${checks.failed} of ${checks.total} checks failed`
-        : `${checks.pending} of ${checks.total} checks running`;
-  const color = checks.state === "success" ? "bg-ok" : checks.state === "failure" ? "bg-bad" : "bg-warn animate-pulse-soft";
+        ? `${checks.failed} of ${checks.total} checks failed${optionalOnly ? (requiredRunning ? " (none required; required ones still running)" : " (none required to merge)") : ""}`
+        : checks.state === "none"
+          ? `Waiting for required checks: ${checks.required?.waiting.join(", ")}`
+          : requiredDone
+            ? `Required checks passed; ${checks.pending} optional still running`
+            : `${checks.pending} of ${checks.total} checks running`;
+  const color = requiredRunning && checks.state !== "failure" ? "bg-warn animate-pulse-soft" : checks.state === "pending" && requiredDone ? "bg-ok" : checks.state === "success" ? "bg-ok" : optionalOnly ? (requiredRunning ? "bg-warn animate-pulse-soft" : "bg-warn") : checks.state === "failure" ? "bg-bad" : "bg-warn animate-pulse-soft";
   return <span className={cx("inline-block size-[7px] shrink-0 rounded-full", color)} data-tip={tip} />;
 }
 

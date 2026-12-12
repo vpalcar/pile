@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InboxItem, StackEntry } from "../src/api";
-import { entryReadiness } from "../src/lib/status";
+import { entryReadiness, readiness } from "../src/lib/status";
 
 const entry = (over: Partial<StackEntry>): StackEntry => ({ ref: { kind: "pr", number: 2 }, title: "PR 2", branch: "b2", base: "main", state: "open", reviewDecision: null, isCurrent: false, ...over });
 const item = (over: Partial<InboxItem>): InboxItem =>
@@ -20,5 +20,29 @@ describe("entryReadiness", () => {
 
   it("prefers the entry's own checks when it has them", () => {
     expect(entryReadiness(entry({ checks: null, reviewDecision: "review_required" }), [item({ checks: { state: "failure", total: 1, failed: 1, pending: 0 } as InboxItem["checks"] })]).label).toBe("In review");
+  });
+});
+
+describe("readiness with required checks", () => {
+  const checks = (failed: number, required: { failing: string[]; waiting: string[] } | undefined) =>
+    ({ state: failed ? "failure" : "success", total: 3, passed: 3 - failed, failed, pending: 0, required }) as InboxItem["checks"];
+
+  it("isn't 'Checks failing' when only optional checks fail", () => {
+    const r = readiness({ state: "open", decision: "approved", checks: checks(1, { failing: [], waiting: [] }) });
+    expect(r.label).toBe("Ready to merge");
+    expect(r.detail).toBe("Approved and required checks pass; 1 optional check failing.");
+  });
+
+  it("is 'Checks failing' when a required one fails, naming it", () => {
+    const r = readiness({ state: "open", decision: "approved", checks: checks(1, { failing: ["test"], waiting: [] }) });
+    expect([r.label, r.detail]).toEqual(["Checks failing", "Required check failing: test."]);
+  });
+
+  it("waits for required checks still running", () => {
+    expect(readiness({ state: "open", decision: "approved", checks: checks(0, { failing: [], waiting: ["build"] }) }).label).toBe("Approved");
+  });
+
+  it("counts every check when the required ones aren't known", () => {
+    expect(readiness({ state: "open", decision: "approved", checks: checks(1, undefined) }).label).toBe("Checks failing");
   });
 });

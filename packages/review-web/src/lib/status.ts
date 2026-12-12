@@ -30,16 +30,35 @@ export function readiness({ state, decision, checks, unpushed }: Signals): Readi
     return { label: "Local", detail: "Only on this machine. Run `pile submit` to open a pull request.", tone: "amber", rank: 6 };
   }
   if (state === "draft") return { label: "Draft", detail: "Not ready for review yet.", tone: "gray", rank: 5 };
-  if (checks?.state === "failure") {
-    return { label: "Checks failing", detail: `${checks.failed} of ${checks.total} checks failed.`, tone: "red", rank: 1 };
+  const blocking = blockingChecks(checks);
+  if (blocking === "failure") {
+    const failing = checks?.required?.failing;
+    return {
+      label: "Checks failing",
+      detail: failing ? `Required ${failing.length === 1 ? "check" : "checks"} failing: ${failing.join(", ")}.` : `${checks!.failed} of ${checks!.total} checks failed.`,
+      tone: "red",
+      rank: 1,
+    };
   }
   if (decision === "changes_requested") return { label: "Changes requested", detail: "A reviewer asked for changes.", tone: "red", rank: 1 };
   if (decision === "approved") {
-    if (checks?.state === "pending") return { label: "Approved", detail: "Approved; checks are still running.", tone: "green", rank: 3 };
+    if (blocking === "pending") return { label: "Approved", detail: checks?.required ? "Approved; waiting for required checks." : "Approved; checks are still running.", tone: "green", rank: 3 };
     if (unpushed) return { label: "Approved", detail: "Approved, but local commits aren't pushed yet.", tone: "green", rank: 3 };
+    const optional = optionalFailing(checks);
     return {
       label: "Ready to merge",
-      detail: !checks || checks.state === "none" ? "Approved. No checks are configured." : "Approved and checks pass.",
+      detail:
+        !checks || checks.state === "none"
+          ? checks?.required?.unreported?.length
+            ? "Approved; required checks run once it's on the trunk."
+            : "Approved. No checks are configured."
+          : checks.required?.unreported?.length
+            ? "Approved; required checks run once it's on the trunk."
+            : optional
+            ? `Approved and required checks pass; ${optional} optional ${optional === 1 ? "check" : "checks"} failing.`
+            : checks.state === "pending"
+              ? "Approved and required checks pass; others are still running."
+              : "Approved and checks pass.",
       tone: "green",
       rank: 2,
     };
@@ -48,6 +67,20 @@ export function readiness({ state, decision, checks, unpushed }: Signals): Readi
   if (decision === "commented") return { label: "In review", detail: "Reviewers have commented; no approval yet.", tone: "blue", rank: 4 };
   return { label: "Open", detail: "No reviewers requested yet.", tone: "gray", rank: 5 };
 }
+
+/**
+ * How the checks stand for merging: by the required ones when they're known (GitHub
+ * merges once those pass, whatever optional ones say), else by all of them.
+ */
+export function blockingChecks(checks: ChecksSummary | null | undefined): ChecksSummary["state"] | undefined {
+  const required = checks?.required;
+  if (!required) return checks?.state;
+  return required.failing.length ? "failure" : required.waiting.length ? "pending" : checks!.state === "none" ? "none" : "success";
+}
+
+/** Failing checks that don't block a merge (known only when the required ones are). */
+export const optionalFailing = (checks: ChecksSummary | null | undefined) =>
+  checks?.required ? (checks.required.optionalFailing ?? Math.max(0, checks.failed - checks.required.failing.length)) : 0;
 
 export const itemReadiness = (item: InboxItem): Readiness =>
   readiness({ state: item.state, decision: item.reviewDecision, checks: item.checks, unpushed: item.local?.unpushed });

@@ -84,7 +84,8 @@ describe("GitHub request budget (60 open PRs)", () => {
   it("GraphQL: a few points per refresh, REST only for diffs", async () => {
     const m = await measure(true);
     console.log("graphql", JSON.stringify(m));
-    expect(m.startup.rest).toBeLessThanOrEqual(30);
+    // (Includes the rules of each branch your PRs land on: two reads each, kept 5 minutes.)
+    expect(m.startup.rest).toBeLessThanOrEqual(40);
     expect(m.idle10min.rest).toBeLessThanOrEqual(5);
     expect(m.idle10min.points).toBeLessThanOrEqual(30);
     // The PR page also asks GitHub for the rest of its stack, once a minute.
