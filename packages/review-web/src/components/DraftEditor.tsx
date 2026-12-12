@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Film, X } from "lucide-react";
 import type { Draft, DraftAsset } from "../api";
 import { api, RequestError } from "../lib/client";
-import { assetReference, movedCursor, renderDraft, withoutPlaceholders, withoutReference } from "../lib/draft";
+import { assetReference, movedCursor, placeholder, renderDraft, withoutPlaceholders, withoutReference } from "../lib/draft";
 import { AttachButton, ACCEPT } from "./Attachments";
 import { Markdown } from "./Markdown";
 import { Button, cx, useToast } from "./ui";
@@ -214,7 +214,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           continue;
         }
         // A placeholder at the cursor now, the real reference once the file is in.
-        const mark = `![Uploading ${file.name}…](uploading-${++seq.current})`;
+        const mark = placeholder(file.name, ++seq.current);
         const el = input.current;
         setBody((body) => {
           const at = el && document.activeElement === el ? el.selectionStart : body.length;

@@ -58,6 +58,15 @@ export function withoutReference(body: string, name: string): string {
     .replace(new RegExp(`[ \\t]?${ref}`, "g"), "");
 }
 
+/**
+ * What the body shows at the cursor while file number `n` goes up. The name loses its
+ * brackets and line breaks: a `]` in it would end the label early, and the placeholder
+ * would no longer be recognised (and so be saved into the draft).
+ */
+export function placeholder(fileName: string, n: number): string {
+  return `![Uploading ${fileName.replace(/[[\]\r\n]+/g, " ").trim()}…](uploading-${n})`;
+}
+
 /** What a body says while a file is still going up: the placeholder isn't part of the description. */
 export function withoutPlaceholders(body: string): string {
   return body.replace(/!\[Uploading [^\]\n]*\]\(uploading-\d+\)\n?/g, "");
