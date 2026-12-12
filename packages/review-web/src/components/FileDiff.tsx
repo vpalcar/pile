@@ -13,6 +13,10 @@ import { Markdown } from "./Markdown";
 
 /** Files longer than this are highlighted hunk by hunk (a whole one would be slow). */
 const WHOLE_FILE_MAX_LINES = 5000;
+const WHOLE_FILE_MAX_CHARS = 300_000;
+/** How long highlighting waits for the whole files before going hunk by hunk. */
+const WHOLE_FILE_WAIT_MS = 1500;
+const fitsWhole = (lines: string[]) => lines.length <= WHOLE_FILE_MAX_LINES && lines.reduce((n, l) => n + l.length + 1, 0) <= WHOLE_FILE_MAX_CHARS;
 
 
 export type Side = "LEFT" | "RIGHT";
@@ -230,35 +234,57 @@ function DiffBody(props: Props) {
   // The whole files, for highlighting with what's above each hunk (as GitHub's view does):
   // a hunk can start inside a string or comment opened above it (a docstring's closing
   // quotes), which on its own it would read as opening one, coloring the code after it.
-  // Used only where they agree with the patch (the base may have moved since the diff).
-  const [whole, setWhole] = useState<{ old: string[] | null; new: string[] | null } | null>(null);
+  // Used only where they agree with the patch (the base may have moved since the diff),
+  // and only for the patch they were checked against (a push brings another).
+  const [whole, setWhole] = useState<{ hunks: Hunk[]; old: string[] | null; new: string[] | null } | null>(null);
+  // (Highlighting waits for them a moment, so code isn't colored twice.)
+  const [waited, setWaited] = useState(false);
   useEffect(() => {
-    if (!lang) return;
+    setWaited(false);
+    if (!lang) return setWaited(true);
     let cancelled = false;
+    const timer = setTimeout(() => !cancelled && setWaited(true), WHOLE_FILE_WAIT_MS);
     const read = (sha: string, path: string, side: "old" | "new") =>
       api.file(sha, path).then(
-        ({ lines }) => (lines.length <= WHOLE_FILE_MAX_LINES && agreesWithPatch(hunks, lines, side) ? lines : null),
+        ({ lines }) => (fitsWhole(lines) && agreesWithPatch(hunks, lines, side) ? lines : null),
         () => null,
       );
+    // (An added file's patch is the whole file already; a removed one's, too.)
     void Promise.all([
       file.status === "added" ? null : read(props.baseSha, file.previousPath ?? file.path, "old"),
-      file.status === "removed" ? null : read(props.headSha, file.path, "new"),
-    ]).then(([oldLines, newLines]) => !cancelled && setWhole({ old: oldLines, new: newLines }));
+      file.status === "added" || file.status === "removed" ? null : read(props.headSha, file.path, "new"),
+    ]).then(([oldLines, newLines]) => {
+      if (cancelled) return;
+      setWhole({ hunks, old: oldLines, new: newLines });
+      setWaited(true);
+    });
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [hunks, lang, file.status, file.path, file.previousPath, props.baseSha, props.headSha]);
 
-  // Syntax tokens: from the whole file where there is one; else each hunk on its own (the
-  // lines between hunks aren't here, so a comment closed in a hidden gap mustn't color
-  // what follows).
+  // Context revealed after a push is the old head's: let go of it.
+  useEffect(() => {
+    setFileLines(null);
+    setRevealed({});
+  }, [props.headSha]);
+
+  // Syntax tokens: from the whole file where there is one (up to the last line the diff
+  // shows; all of it once context is revealed); else each hunk on its own (the lines
+  // between hunks aren't here, so a comment closed in a hidden gap mustn't color what
+  // follows).
   const [tokens, setTokens] = useState<{ old: Map<number, Token[]>; new: Map<number, Token[]> }>({ old: new Map(), new: new Map() });
   useEffect(() => {
+    if (!waited) return;
     let cancelled = false;
     const oldBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "add"));
     const newBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "del"));
-    const oldWhole = whole?.old ?? null;
-    const newWhole = fileLines ?? whole?.new ?? null;
+    const current = whole?.hunks === hunks ? whole : null;
+    const last = (side: "old" | "new") => Math.max(0, ...hunks.flatMap((h) => h.lines.map((l) => (side === "old" ? l.oldNumber : l.newNumber) ?? 0)));
+    const oldWhole = current?.old?.slice(0, last("old")) ?? null;
+    const revealedLines = fileLines && fitsWhole(fileLines) && agreesWithPatch(hunks, fileLines, "new") ? fileLines : null;
+    const newWhole = revealedLines ?? current?.new?.slice(0, last("new")) ?? null;
     Promise.all([
       oldWhole ? highlightLines(oldWhole, lang) : null,
       oldWhole ? null : highlightBlocks(oldBlocks.map((b) => b.map((l) => l.text)), lang),
@@ -277,10 +303,12 @@ function DiffBody(props: Props) {
     return () => {
       cancelled = true;
     };
-  }, [hunks, lang, fileLines, whole]);
+  }, [hunks, lang, fileLines, whole, waited]);
 
   const expand = async (key: string, gap: Gap, all: boolean) => {
-    let lines = fileLines;
+    // (The head file read for highlighting is the one wanted: no need to read it again.)
+    let lines = fileLines ?? (whole?.hunks === hunks ? whole.new : null);
+    if (lines && !fileLines) setFileLines(lines);
     if (!lines) {
       setLoadingGap(key);
       try {
