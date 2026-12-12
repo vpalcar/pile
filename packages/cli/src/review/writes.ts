@@ -30,13 +30,21 @@ interface Known {
 
 /** Forgotten after this long without a newer read: by then every read has caught up. */
 const KEEP_MS = 10 * 60_000;
+/**
+ * Reads without a time (GitHub's stack listing) can't be ordered: they get the known
+ * state only this soon after it was learned, the most GitHub's reads were seen to lag.
+ */
+const UNTIMED_MS = 20_000;
 
 export class Writes {
   private known = new Map<number, Known>();
 
-  /** A state GitHub reported at `updatedAt` (a mutation's answer, or any read). */
+  /**
+   * A draft/ready mutation's own answer. GitHub's times are to the second, so it also
+   * replaces what's known at the same second: two quick toggles, the second one wins.
+   */
   draft(number: number, draft: boolean, updatedAt: string): void {
-    this.learn(number, draft, Date.parse(updatedAt));
+    this.learn(number, draft, Date.parse(updatedAt), true);
   }
 
   /** A confirmed merge. */
@@ -44,10 +52,10 @@ export class Writes {
     this.known.set(number, { merged: true, version: Date.now(), at: Date.now() });
   }
 
-  private learn(number: number, draft: boolean, version: number): void {
+  private learn(number: number, draft: boolean, version: number, ours = false): void {
     if (!Number.isFinite(version)) return;
     const known = this.known.get(number);
-    if (known?.merged || (known && known.version >= version)) return;
+    if (known?.merged || (known && (ours ? known.version > version : known.version >= version))) return;
     this.known.set(number, { draft, version, at: Date.now() });
   }
 
@@ -62,8 +70,9 @@ export class Writes {
       return pr;
     }
     if (known.merged) return pr.merged_at ? pr : { ...pr, state: "closed", merged_at: new Date(known.version).toISOString() };
-    // A read without a time, or as new as what's known: GitHub's word.
-    if (!Number.isFinite(version) || version >= known.version) return pr;
+    // Newer than what's known: GitHub's word (learned above). The same second: what we
+    // know, which may be our own change made within that second.
+    if (Number.isFinite(version) ? version > known.version : Date.now() - known.at > UNTIMED_MS) return pr;
     return known.draft === undefined || pr.draft === known.draft ? pr : { ...pr, draft: known.draft };
   }
 

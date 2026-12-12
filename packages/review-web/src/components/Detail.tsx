@@ -72,12 +72,15 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
       const next = previous && optimistic(previous);
       queryClient.setQueryData<DetailData>(key, next);
       // The stack's other pages show this PR too: they change with it.
-      if (next) await shareDetail(next);
+      if (next) await shareDetail(next, { optimistic: true });
       return { previous };
     },
     onError: (error, _change, context) => {
       queryClient.setQueryData(key, context?.previous);
       if (context?.previous) void shareDetail(context.previous);
+      // Part of the change may have gone through (a draft change, with a label refused):
+      // read what GitHub has now.
+      void queryClient.invalidateQueries({ queryKey: key });
       toast(<span className="text-bad">{error.message}</span>, { key: "update" });
     },
     onSuccess: async (fresh, { done }) => {

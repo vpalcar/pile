@@ -69,12 +69,17 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: true, mergeable_state: "clean", stack: null } : {}),
   });
 
+  /** GitHub's search index trails writes: while set, searches answer from this snapshot. */
+  let searchIndex: FakePR[] | null = null;
+  /** Reads by number (and GitHub's stack listing) trail too, a replica a second behind, while set. */
+  let readsLag = false;
+  const stackView = () => (readsLag && searchIndex ? searchIndex : live);
   const stacks = () =>
     (options.nativeStacks ?? []).map((numbers, i) => ({
       number: 100 + i,
       open: true,
       base: { ref: trunk },
-      pull_requests: numbers.map((n) => ({ number: n, title: `PR ${n}`, state: "open", draft: false, merged_at: null, head: { ref: prs[n - 1].head } })),
+      pull_requests: numbers.map((n) => ({ number: n, title: `PR ${n}`, state: "open", draft: !!stackView()[n - 1].draft, merged_at: null, head: { ref: prs[n - 1].head } })),
     }));
   const routes: Array<[RegExp, (m: RegExpMatchArray, url: URL) => unknown]> = [
     [/^\/user$/, () => user(viewer)],
@@ -129,10 +134,7 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     latestOpinionatedReviews: { nodes: [] },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { checkRunCountsByState: counts(p), statusContextCountsByState: [] } } } }] },
   });
-  /** GitHub's search index trails writes: while set, searches answer from this snapshot. */
-  let searchIndex: FakePR[] | null = null;
-  /** Reads by number trail too (a replica a second behind), while set. */
-  let readsLag = false;
+
   const graphql = (query: string, variables: Record<string, unknown>) => {
     points--;
     const prs = searchIndex && (readsLag || query.includes("query PileInbox") || query.includes("query PileSearch")) ? searchIndex : live;

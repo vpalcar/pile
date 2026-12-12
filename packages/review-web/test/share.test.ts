@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import type { Detail, StackEntry } from "../src/api";
-import { shareDetail, soonIfStale } from "../src/lib/share";
+import { noteAnswer, shareDetail, staleDelay } from "../src/lib/share";
 
 const entry = (number: number, state: StackEntry["state"], isCurrent = false): StackEntry => ({
   ref: { kind: "pr", number },
@@ -24,6 +24,22 @@ describe("shareDetail", () => {
     await shareDetail(client, page(1, { 1: "open", 2: "draft", 3: "draft" }));
     expect([stateOf(client, 2, 1), stateOf(client, 3, 1)]).toEqual(["open", "open"]);
     expect(client.getQueryState(key(2))?.isInvalidated).toBe(true);
+  });
+
+  it("leaves pages whose stack doesn't list the PR alone", async () => {
+    const client = new QueryClient();
+    client.setQueryData(key(9), { ...page(9, { 1: "draft", 2: "draft", 3: "draft" }), stack: [] });
+    await shareDetail(client, page(1, { 1: "open", 2: "draft", 3: "draft" }));
+    expect(client.getQueryState(key(9))?.isInvalidated).toBe(false);
+  });
+
+  it("drops the draft blocker when sharing optimistically, keeping the rest", async () => {
+    const client = new QueryClient();
+    const before = page(2, { 1: "draft", 2: "draft", 3: "draft" });
+    before.stack[0].blockers = ["PR is still a draft", "CI checks failing (1/2 failed)"];
+    client.setQueryData(key(2), before);
+    await shareDetail(client, page(1, { 1: "open", 2: "draft", 3: "draft" }), { optimistic: true });
+    expect(client.getQueryData<Detail>(key(2))!.stack[0].blockers).toEqual(["CI checks failing (1/2 failed)"]);
   });
 
   it("updates the PR's inbox row", async () => {
@@ -54,14 +70,27 @@ describe("shareDetail", () => {
   });
 });
 
-describe("soonIfStale", () => {
+describe("staleDelay", () => {
   const now = Date.parse("2026-12-12T10:00:00Z");
-  it("asks again soon, a few times further apart, for an answer read from GitHub a while ago", () => {
+  it("asks again soon, a few times further apart, while the same old answer comes back", () => {
     const old = "2026-12-12T09:59:30Z";
-    expect([1, 2, 3, 4].map(() => soonIfStale(old, 15_000, now))).toEqual([2_000, 4_000, 8_000, null]);
+    const delays: Array<number | null> = [];
+    for (let i = 0; i < 4; i++) {
+      noteAnswer("pr/9", old);
+      // Asked any number of times between answers (renders, fetch start/end): the same.
+      expect(staleDelay("pr/9", old, 15_000, now)).toBe(staleDelay("pr/9", old, 15_000, now));
+      delays.push(staleDelay("pr/9", old, 15_000, now));
+    }
+    expect(delays).toEqual([2_000, 4_000, 8_000, null]);
+    // A newer answer starts over (and a recent one needs nothing).
+    noteAnswer("pr/9", "2026-12-12T09:59:59Z");
+    expect(staleDelay("pr/9", "2026-12-12T09:59:59Z", 15_000, now)).toBeNull();
   });
-  it("leaves recent answers to the normal polling", () => {
-    expect(soonIfStale("2026-12-12T09:59:55Z", 15_000, now)).toBeNull();
-    expect(soonIfStale(undefined, 15_000, now)).toBeNull();
+  it("keeps each page's count to itself", () => {
+    const old = "2026-12-12T09:59:00Z";
+    noteAnswer("pr/1", old);
+    noteAnswer("pr/1", old);
+    noteAnswer("pr/2", old);
+    expect([staleDelay("pr/1", old, 15_000, now), staleDelay("pr/2", old, 15_000, now)]).toEqual([4_000, 2_000]);
   });
 });

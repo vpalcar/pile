@@ -110,8 +110,10 @@ export class ReviewService {
   /** The nodes behind those: reviews and check counts for others' stack entries. */
   private stackNodes = new Map<number, InboxNode>();
   private memo = new Map<string, { at: number; value: Promise<unknown> }>();
-  /** Our own confirmed changes, laid over reads that lag behind them (see writes.ts). */
+  /** The newest state seen per PR, laid over reads that lag behind it (see writes.ts). */
   private writes = new Writes();
+  /** The PRs each cached page lists in its stack, so a change drops only those pages. */
+  private pagesShowing = new Map<number, Set<number>>();
 
   constructor(
     private readonly pile: PileInstance,
@@ -207,8 +209,10 @@ export class ReviewService {
     if (this.graphql()) {
       try {
         const [nodes, viewer] = await Promise.all([searchPRsGraphQL(this.octokit, this.repo, text), this.viewer()]);
-        return nodes.map((n) => {
-          const pr = listedFromNode(n, "main") as unknown as ListedPR;
+        // The search index trails changes most of all: merged PRs drop out, states are corrected.
+        const current = new Set(this.writes.open(nodes.map((n) => listedFromNode(n, "main") as unknown as ListedPR)).map((p) => p.number));
+        return nodes.filter((n) => current.has(n.number)).map((n) => {
+          const pr = this.writes.apply(listedFromNode(n, "main") as unknown as ListedPR);
           return { ...this.basicPRItem(pr), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
         });
       } catch (error) {
@@ -717,14 +721,17 @@ export class ReviewService {
       context: Promise<[Awaited<ReturnType<ReviewService["viewer"]>>, Awaited<ReturnType<PileInstance["git"]["getRefs"]>>, string]>;
     },
   ): Promise<Detail> {
+    // The PR's own read can lag a draft/ready change for a moment: everything below
+    // (state, merge blockers, what you can do) works from the newest state known.
+    pr = this.writes.apply(pr);
     const { files, reviews, inline, checks } = got;
     const [stack, [viewer, refs, currentBranch]] = await Promise.all([this.prStack(pr), got.context]);
+    this.pagesShowing.set(number, new Set(stack.flatMap((e) => (e.ref.kind === "pr" ? [e.ref.number] : []))));
     const [timeline, local] = await Promise.all([
       fetchTimeline(got.parts, reviews, inline),
       localState(this.pile, pr.head.ref, refs, currentBranch),
     ]);
-    // The PR's own read lags a draft/ready change for a moment too.
-    const state = prState(this.writes.apply(pr));
+    const state = prState(pr);
 
     return {
       ref: { kind: "pr", number },
@@ -1309,12 +1316,9 @@ export class ReviewService {
     if (draft !== undefined) {
       tasks.push((draft ? this.github!.prs.convertToDraft(number) : this.github!.prs.markReadyForReview(number)).then((r) => (drafted = r)));
     }
-    try {
-      await Promise.all(tasks);
-    } catch (error) {
-      this.invalidate({ kind: "pr", number });
-      throw cleanGitHubError(error);
-    }
+    // Every change is let finish: a draft/ready change that went through is recorded
+    // even when another part of the same edit (say, a label) was refused.
+    const failed = (await Promise.allSettled(tasks)).find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (labels) this.memo.delete("options");
     if (drafted) {
       // Every page whose stack shows this PR has its old state, and reads (search, even
@@ -1324,13 +1328,15 @@ export class ReviewService {
     } else {
       this.invalidate({ kind: "pr", number });
     }
+    if (failed) throw cleanGitHubError(failed.reason);
     return this.detail({ kind: "pr", number });
   }
 
-  /** A change to one PR that other pages show too (stack entries): forget them all. */
+  /** A change to one PR that other pages show too (stack entries): forget those pages. */
   private changed(number: number): void {
     this.invalidate({ kind: "pr", number });
-    for (const key of [...this.memo.keys()]) if (key.startsWith("pr/") || key.startsWith("prs/")) this.memo.delete(key);
+    for (const [page, shown] of this.pagesShowing) if (shown.has(number)) this.memo.delete(`pr/${page}`);
+    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") && key.slice(4).split(",").includes(String(number))) this.memo.delete(key);
   }
 
   /** Re-runs one GitHub Actions job, or every failed job on the PR's head commit. */

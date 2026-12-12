@@ -390,9 +390,43 @@ describe("status after a change", () => {
     const { fake, service } = await setup();
     await service.detail({ kind: "pr", number: 1 });
     fake.freezeSearch({ reads: true });
-    expect((await service.update(1, { draft: false })).state).toBe("open");
+    const detail = await service.update(1, { draft: false });
+    expect(detail.state).toBe("open");
+    // The merge panel agrees with the state: no draft blocker from the lagging read.
+    expect(detail.merge!.single.blockers).not.toContain("PR is still a draft");
     service.invalidate({ kind: "pr", number: 1 });
     expect((await service.detail({ kind: "pr", number: 1 })).state).toBe("open");
+  });
+
+  it("corrects a GitHub stack's listing, which has no update time, right after a change", async () => {
+    const fake = fakeGitHub({ prs: 12, nativeStacks: [[1, 2, 3]] });
+    for (const p of fake.prs.slice(0, 3)) Object.assign(p, { author: "me", draft: true });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const entry = async (page: number) => (await service.detail({ kind: "pr", number: page })).stack.find((e) => (e.ref as { number: number }).number === 1)!;
+    expect((await entry(2)).state).toBe("draft");
+    fake.freezeSearch({ reads: true });
+    await service.update(1, { draft: false });
+    const after = await entry(2);
+    expect(after.state).toBe("open");
+    expect(after.blockers ?? []).not.toContain("PR is still a draft");
+  });
+
+  it("corrects search results too", async () => {
+    const { fake, service } = await setup();
+    fake.freezeSearch();
+    await service.update(1, { draft: false });
+    expect((await service.search("#1")).find((i) => i.ref.kind === "pr" && i.ref.number === 1)?.state).toBe("open");
+  });
+
+  it("records a draft change that went through even when another part of the edit was refused", async () => {
+    const { fake, service, entryState } = await setup();
+    await entryState(2, 1);
+    fake.freezeSearch();
+    fake.github.client.api.issues.setLabels = (async () => {
+      throw Object.assign(new Error("Validation Failed"), { status: 422 });
+    }) as never;
+    await expect(service.update(1, { draft: false, labels: ["x"] })).rejects.toThrow();
+    expect(await entryState(2, 1)).toBe("open");
   });
 
   it("still shows changes made elsewhere after its own", async () => {
