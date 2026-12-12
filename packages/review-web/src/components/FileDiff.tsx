@@ -23,9 +23,14 @@ function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promi
   let read = wholeFiles.get(key);
   if (!read) {
     // Read locally only, and only when small enough (see the server's file()).
+    // (Too large stays so; any other failure is let go, to try again: a commit fetched
+    // since, say.)
     read = api.file(sha, path, { maxBytes: WHOLE_FILE_MAX_CHARS, mergeBaseWith }).then(
       ({ lines }) => lines,
-      () => null,
+      (error: { status?: number }) => {
+        if (error.status !== 413) wholeFiles.delete(key);
+        return null;
+      },
     );
     wholeFiles.set(key, read);
     if (wholeFiles.size > 200) wholeFiles.delete(wholeFiles.keys().next().value!);
@@ -255,10 +260,12 @@ function DiffBody(props: Props) {
   const [whole, setWhole] = useState<{ hunks: Hunk[]; baseSha: string; headSha: string; old: string[] | null; new: string[] | null } | null>(null);
   const wholeNow = whole && whole.hunks === hunks && whole.baseSha === props.baseSha && whole.headSha === props.headSha ? whole : null;
   // (Highlighting waits for them a moment, so code isn't colored twice.)
-  const [waited, setWaited] = useState(false);
+  // (The hunks it has waited for: a new patch waits again.)
+  const [waited, setWaitedFor] = useState<Hunk[] | null>(null);
+  const setWaited = (done: boolean) => setWaitedFor(done ? hunks : null);
   useEffect(() => {
     // (Nothing above the only hunk, or the patch is the whole file: hunks are enough.)
-    const needless = file.status === "added" || file.status === "removed" || (hunks.length === 1 && hunks[0].oldStart <= 1 && hunks[0].newStart <= 1);
+    const needless = file.status === "added" || file.status === "removed" || hunks.length === 0 || (hunks.length === 1 && hunks[0].oldStart <= 1 && hunks[0].newStart <= 1);
     setWaited(false);
     if (!lang || needless) return setWaited(true);
     let cancelled = false;
@@ -290,7 +297,7 @@ function DiffBody(props: Props) {
   // follows).
   const [tokens, setTokens] = useState<{ old: Map<number, Token[]>; new: Map<number, Token[]> }>({ old: new Map(), new: new Map() });
   useEffect(() => {
-    if (!waited) return;
+    if (waited !== hunks) return;
     let cancelled = false;
     const oldBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "add"));
     const newBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "del"));
@@ -344,6 +351,8 @@ function DiffBody(props: Props) {
         setFileLines(lines);
       } catch (error) {
         setLoadingGap(null);
+        // (After a push it was the old head's context: nothing to say.)
+        if (props.headSha !== headShaRef.current) return;
         toast(`Couldn't load more of ${file.path}: ${(error as Error).message}`, { key: "expand" });
         return;
       }
@@ -654,7 +663,8 @@ function DiffBody(props: Props) {
 function Code({ text, tokens, range, kind }: { text: string; tokens: Token[] | null; range: [number, number] | null; kind: DiffLine["kind"] }) {
   if (text === "") return <>{"​"}</>;
   // (Tokens of another text, from a highlight still on its way, aren't shown.)
-  const fits = !!tokens?.length && tokens.map((t) => t.content).join("") === text;
+  // (A CRLF line keeps its "\r" in the patch; the highlighter drops it.)
+  const fits = !!tokens?.length && tokens.map((t) => t.content).join("").replace(/\r$/, "") === text.replace(/\r$/, "");
   const segments: Array<{ text: string; color?: string; light?: string }> = fits
     ? tokens!.map((t) => ({ text: t.content, color: t.dark, light: t.light }))
     : [{ text }];

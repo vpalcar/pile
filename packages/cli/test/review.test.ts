@@ -159,6 +159,14 @@ describe("files for highlighting", () => {
     await expect(service.file(head, "a.py", { maxBytes: 5 })).rejects.toMatchObject({ status: 413 });
     await expect(service.file(head, "missing.py", { maxBytes: 10_000 })).rejects.toMatchObject({ status: 404 });
   });
+
+  it("keeps a file's blank last line (only the final newline ends a line)", async () => {
+    const repo = createCliRepo();
+    repo.commitFile("b.txt", "a\nb\n\n", "blank last line");
+    const service = new ReviewService(await createPile(repo.dir), null);
+    expect((await service.file("HEAD", "b.txt")).lines).toEqual(["a", "b", ""]);
+    expect((await service.file("HEAD", "b.txt", { maxBytes: 100 })).lines).toEqual(["a", "b", ""]);
+  });
 });
 
 describe("local branches without GitHub", () => {

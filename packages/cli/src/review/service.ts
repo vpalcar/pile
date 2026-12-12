@@ -1203,9 +1203,9 @@ export class ReviewService {
   // ---------------------------------------------------------------------------
   // Files and actions
 
-  /** File contents at a commit, for expanding diff context. Local git first, then GitHub. */
   /**
-   * A file at a commit. For highlighting (`forHighlight`), only from the local repo (no
+   * A file at a commit, for expanding diff context: local git first, then GitHub. For
+   * highlighting (`forHighlight`), only from the local repo (no
    * GitHub reads: it's optional) and only up to `maxBytes`; `mergeBaseWith` reads it
    * where the diff was taken from (the merge base with that head), not the base's tip.
    */
@@ -1215,16 +1215,17 @@ export class ReviewService {
       const size = Number(await this.pile.git.run(["cat-file", "-s", `${at}:${path}`]).catch(() => NaN));
       if (!Number.isFinite(size)) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available locally at ${at}`);
       if (size > forHighlight.maxBytes) throw new ReviewError(413, "FILE_TOO_LARGE", `${path} is too large to highlight whole`);
-      const text = await this.pile.git.run(["show", `${at}:${path}`]);
-      return { path, ref: at, lines: text.replace(/\r?\n$/, "").split("\n") };
+      return { path, ref: at, lines: linesOf(await this.pile.git.run(["show", `${at}:${path}`]), true) };
     }
-    const text = await this.pile.git.run(["show", `${ref}:${path}`]).catch(async () => {
-      if (!this.octokit || !this.repo) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available at ${ref}`);
-      const { data } = await this.octokit.repos.getContent({ ...this.repo, path, ref, mediaType: { format: "raw" } });
-      return String(data);
-    });
-    // A final newline ends the last line rather than starting another.
-    return { path, ref, lines: text.replace(/\r?\n$/, "").split("\n") };
+    const text = await this.pile.git
+      .run(["show", `${ref}:${path}`])
+      .then((t) => ({ t, git: true }))
+      .catch(async () => {
+        if (!this.octokit || !this.repo) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available at ${ref}`);
+        const { data } = await this.octokit.repos.getContent({ ...this.repo, path, ref, mediaType: { format: "raw" } });
+        return { t: String(data), git: false };
+      });
+    return { path, ref, lines: linesOf(text.t, text.git) };
   }
 
   async comment(number: number, body: string, attachments: string[] = []): Promise<void> {
@@ -1732,3 +1733,9 @@ function ancestors(stack: StackEntry[]): StackEntry[] {
 function changesRequested(reviews: Array<{ user: { login: string } | null; state: string; submitted_at?: string | null }>): boolean {
   return [...latestReviews(reviews as Parameters<typeof latestReviews>[0]).values()].some((r) => r.state === "CHANGES_REQUESTED");
 }
+
+/**
+ * A file's lines. A final newline ends the last line rather than starting another; git's
+ * output has had it taken off already (a blank last line is still a line).
+ */
+const linesOf = (text: string, fromGit: boolean) => (fromGit ? text.replace(/\r$/, "") : text.replace(/\r?\n$/, "")).split("\n");
