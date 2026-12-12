@@ -212,10 +212,9 @@ export class ReviewService {
         const sameHead = known.headRefOid === n.headRefOid;
         // A push since: this pass has no checks for the new head; build again soon.
         // (Once per change: if the next pass still lags the push, the usual age decides.)
-        const push = `${n.number}@${known.headRefOid}`;
-        if (!sameHead && !this.inboxRebuiltFor.has(push)) {
+        if (!sameHead && this.inboxRebuiltFor.get(n.number) !== known.headRefOid) {
           this.inboxIncomplete = true;
-          this.inboxRebuiltFor.add(push);
+          this.inboxRebuiltFor.set(n.number, known.headRefOid);
         }
         return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: known.commits ?? n.commits } : known];
       }));
@@ -375,8 +374,9 @@ export class ReviewService {
   }
 
   /**
-   * A page asked for past the cache (a manual refresh, a page re-read after a change):
-   * read it again, without the cost of a change (the inbox and PR list stay).
+   * A page asked for past the cache (a manual refresh, a page re-read after a change,
+   * a poll while checks run): read it again with its stack, the open-PR list and the
+   * stack lookups included (two small queries), but not the inbox: it isn't a change.
    */
   reread(ref: ItemRef): void {
     this.forget(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
@@ -540,8 +540,8 @@ export class ReviewService {
   private inboxFailedAt = -Infinity;
   /** The last full inbox lacks some checks (a push came during it): rebuilt at the next ask. */
   private inboxIncomplete = false;
-  /** Pushes (PR@head) an extra rebuild was made for: one each, however long search lags. */
-  private inboxRebuiltFor = new Set<string>();
+  /** The head each PR last had an extra rebuild for: one per push, however long search lags. */
+  private inboxRebuiltFor = new Map<number, string>();
   private refreshInbox(asked = false): Promise<Inbox | undefined> {
     if (this.inboxRefresh) return this.inboxRefresh;
     // Failed moments ago (quota, outage): not again yet, unless someone asked for it.

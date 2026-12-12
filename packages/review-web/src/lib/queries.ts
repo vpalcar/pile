@@ -80,8 +80,8 @@ const fetchDetail = (ref: ItemRef) => {
   const reread = !!opened && !opened.reread && Date.now() - opened.at >= 15_000;
   // While checks run, poll past the server's cache so progress shows up live.
   const answer = api.detail(ref, reread || invalidated(key) || checksRunning(current));
-  // (Done once it has answered: a failed one is tried again by the next poll.)
-  if (reread) void answer.then(() => (opened.reread = true), () => {});
+  // (Done once it has answered, or failed: a page that fails isn't asked every second.)
+  if (reread) void answer.finally(() => (opened.reread = true)).catch(() => {});
   return answer;
 };
 
@@ -108,9 +108,10 @@ export function useDetail(ref: ItemRef | null) {
     refetchInterval: (query) => {
       if (query.state.data?.refreshing) return 2000;
       if (checksRunning(query.state.data)) return 15_000;
-      // (Until the re-read has happened: a slow first load, or an edit, may have delayed it.)
+      // (Until the re-read has happened: a slow first load, or an edit, may have delayed it;
+      // not past half a minute, nor for a page that's failing.)
       const opened = ref ? openedPages.get(refKey(ref)) : undefined;
-      if (opened && !opened.reread) return Math.max(1000, opened.at + 16_000 - Date.now());
+      if (opened && !opened.reread && query.state.status !== "error" && Date.now() - opened.at < 30_000) return Math.max(1000, opened.at + 16_000 - Date.now());
       const sinceOpened = Date.now() - openedAt;
       return sinceOpened < 16_000 ? 16_000 - sinceOpened : 60_000;
     },
