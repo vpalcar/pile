@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import type { Octokit } from "@octokit/rest";
 import { mapLimit, type PileInstance } from "@pile/core";
-import { blockingReasons, disableAutoMerge, enableAutoMerge, fetchRequiredChecks, mergeWarnings, PileGitHubError, type GitHubInstance, type MergeSignals } from "@pile/github";
+import { AUTO_MERGE_OFF, blockingReasons, disableAutoMerge, enableAutoMerge, fetchRequiredChecks, isGraphQLUnavailable, mergeWarnings, PileGitHubError, type GitHubInstance, type MergeSignals } from "@pile/github";
 import type {
   AutoMerge,
   Detail,
@@ -52,6 +52,8 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
   body_html?: string;
   /** From GraphQL: whether the viewer may edit the title and description. */
   viewer_can_update?: boolean;
+  /** From GraphQL: whether GitHub would turn on auto-merge for the viewer now (false while it's on). */
+  viewer_can_enable_auto_merge?: boolean;
   stack?: { number: number; position: number; size: number } | null;
 };
 
@@ -107,6 +109,10 @@ export class ReviewService {
   /** GraphQL reads (fewer, richer queries); off when unavailable, until `graphqlOffUntil`. */
   private graphqlOffUntil = 0;
   private graphqlOffReason: string | null = null;
+  /** GraphQL refused outright (blocked here), not just failing for a moment. */
+  private graphqlBlocked = false;
+  /** Until when the auto-merge mutation itself was found blocked. */
+  private autoMergeBlockedUntil = 0;
   /** The inbox query's PRs, by number: inbox rows and stack entries come from these. */
   private inboxNodes = new Map<number, InboxNode>();
   private graphqlViewer: { login: string; avatar_url: string } | null = null;
@@ -296,6 +302,9 @@ export class ReviewService {
   /** GraphQL failed (blocked in a sandbox, its own rate limit, an outage): REST for a while. */
   private graphqlFailed(error: unknown): void {
     this.graphqlOffReason = error instanceof Error ? error.message : String(error);
+    // (Blocked stays blocked while GraphQL is off: a later timeout through the same proxy
+    // doesn't make it merely failing.)
+    this.graphqlBlocked = isGraphQLUnavailable(error) || (!this.graphql() && this.graphqlBlocked);
     this.graphqlOffUntil = Date.now() + GRAPHQL_RETRY_MS;
     this.inboxNodes.clear();
   }
@@ -421,7 +430,7 @@ export class ReviewService {
     this.inboxFailedAt = -Infinity;
     this.stackLinks.clear();
     this.stackExtras.clear();
-    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/")) this.forget(key);
+    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/") || key === "repo-auto-merge") this.forget(key);
   }
 
   /** Forget cached reads, e.g. after a comment or review changes them. */
@@ -873,9 +882,13 @@ export class ReviewService {
 
   async detail(ref: ItemRef): Promise<Detail> {
     const key = ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`;
-    const detail = await (ref.kind === "pr"
+    let detail = await (ref.kind === "pr"
       ? this.cached(key, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
       : this.cached(key, 3_000, () => this.branchDetail(ref.name)));
+    // Our own auto-merge change, judged now rather than when the page was read: a cached
+    // page doesn't keep it past its minute.
+    const read = this.autoMergeReads.get(detail);
+    if (ref.kind === "pr" && read !== undefined) detail = { ...detail, autoMerge: this.autoMergeNow(ref.number, read) };
     // An older answer while a fresh one is read: the app asks again in a moment. (PR pages
     // only: a branch page is re-read every few seconds anyway. Not while quota is low.)
     return ref.kind === "pr" && this.refreshing.has(key) && !this.lowOnQuota() ? { ...detail, refreshing: true } : detail;
@@ -948,7 +961,9 @@ export class ReviewService {
       parts: Promise.resolve([data.comments, data.commits]) as unknown as ReturnType<typeof fetchTimelineParts>,
       context: contextP,
     });
-    return filesUnavailable ? { ...detail, filesUnavailable } : detail;
+    // (Set on the page itself, not a copy: the page is what its auto-merge read is kept with.)
+    if (filesUnavailable) detail.filesUnavailable = filesUnavailable;
+    return detail;
   }
 
   private async buildDetail(
@@ -984,8 +999,10 @@ export class ReviewService {
       localState(this.pile, pr.head.ref, refs, currentBranch),
     ]);
     const state = prState(pr);
+    const open = state === "open" || state === "draft";
+    const autoMergeRead = open ? autoMergeOf(pr) : null;
 
-    return {
+    const built: Detail = {
       ref: { kind: "pr", number },
       title: pr.title,
       number,
@@ -1026,9 +1043,11 @@ export class ReviewService {
         // GitHub says over GraphQL; over REST, assume only the author.
         edit: pr.viewer_can_update ?? (!!viewer && viewer.login === pr.user?.login),
       },
-      merge: state === "open" || state === "draft" ? await this.mergeInfo(pr, reviews, summarizeChecks(checks, required, onTrunk), stack, landsOn) : null,
-      autoMerge: state === "open" || state === "draft" ? this.autoMergeNow(number, autoMergeOf(pr)) : null,
+      merge: open ? await this.mergeInfo(pr, reviews, summarizeChecks(checks, required, onTrunk), stack, landsOn) : null,
+      autoMerge: open ? this.autoMergeNow(number, autoMergeRead) : null,
     };
+    if (open) this.autoMergeReads.set(built, autoMergeRead);
+    return built;
   }
 
   /**
@@ -1478,7 +1497,9 @@ export class ReviewService {
    * Whether "merge when ready" can be offered. GitHub refuses it for a PR that can be
    * merged right now (nothing to wait for), and judges that by its own merge state, not
    * by pile's blockers: a clean, unstable or has-hooks PR is refused whatever else we think.
-   * Blocked, behind or not worked out yet: offered.
+   * Blocked, behind, conflicting (it waits for the conflicts to be resolved) or not worked
+   * out yet: offered. Over GraphQL, GitHub also says whether it would take it from this
+   * viewer, which settles the rest (permissions, say).
    */
   private async autoMergeOption(pr: FullPR): Promise<MergeInfo["auto"]> {
     if (pr.draft) return { possible: false, reason: "PR is still a draft" };
@@ -1487,8 +1508,14 @@ export class ReviewService {
     if (pr.base.ref !== pr.base.repo.default_branch) return { possible: false, reason: `Based on ${pr.base.ref}, not ${pr.base.repo.default_branch}` };
     const state = pr.mergeable_state;
     if (state === "clean" || state === "unstable" || state === "has_hooks") return { possible: false, reason: "It can be merged now" };
-    if (state === "dirty") return { possible: false, reason: "Has merge conflicts" };
-    if (!(await this.autoMergeAllowed(pr))) return { possible: false, reason: "Auto-merge isn't allowed in this repository" };
+    if (!(await this.autoMergeAllowed(pr))) return { possible: false, reason: AUTO_MERGE_OFF, explain: true };
+    // Turning it on is a GraphQL mutation: not where GraphQL is blocked. (One that failed
+    // for a moment may well work: it's offered, and says why if it doesn't.)
+    if ((!this.graphql() && this.graphqlBlocked) || Date.now() < this.autoMergeBlockedUntil) return { possible: false, reason: "Merge when ready needs GitHub's GraphQL API, which is blocked here", explain: true };
+    // GitHub's own word, except where its no isn't a refusal: while it's already on (the read
+    // may be from before our own cancel), while it's still working out the merge state, or
+    // on a read from before the PR was marked ready (still a draft to GitHub).
+    if (!pr.auto_merge && state !== "unknown" && state !== "draft" && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub won't turn on merge when ready for this PR right now", explain: true };
     return { possible: true };
   }
 
@@ -1503,6 +1530,8 @@ export class ReviewService {
 
   /** Auto-merge as this server last set it, over reads that may lag: see autoMergeNow. */
   private autoMerges = new Map<number, { autoMerge: AutoMerge | null; at: number }>();
+  /** Auto-merge as each PR page (of an open PR) was read, before autoMergeNow: kept with the page itself. */
+  private autoMergeReads = new WeakMap<Detail, AutoMerge | null>();
   /** GraphQL's mutations take a PR's node id; every PR read has it. */
   private nodeIds = new Map<number, string>();
 
@@ -1536,6 +1565,16 @@ export class ReviewService {
     try {
       request = enabled ? await enableAutoMerge(this.octokit!, nodeId, detail.merge.method) : await disableAutoMerge(this.octokit!, nodeId);
     } catch (error) {
+      // GitHub knew better than our read (it can be merged now, say): the page reads it anew.
+      // Our own earlier change stands over lagging reads, unless the refusal says otherwise:
+      // "can't disable" means it's on (turning off what's off isn't refused), so an earlier
+      // cancel of ours is out of date (someone turned it on again).
+      const code = error instanceof PileGitHubError ? error.code : null;
+      if (code === "CANT_DISABLE" && this.autoMerges.get(number)?.autoMerge === null) this.autoMerges.delete(number);
+      // The mutation found GraphQL blocked (REST-only reads never tried it): stop offering it
+      // for a while, without touching how pages are read.
+      if (code === "GRAPHQL_UNAVAILABLE") this.autoMergeBlockedUntil = Date.now() + GRAPHQL_RETRY_MS;
+      this.invalidate({ kind: "pr", number });
       throw cleanGitHubError(error);
     }
     const autoMerge = request && enabled ? request : null;

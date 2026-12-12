@@ -278,8 +278,12 @@ export interface MergeInfo {
   single: { possible: boolean; blockers: string[]; warnings?: string[] };
   /** Merging every open PR from the bottom of the stack up to this one. */
   stack: { count: number; blockers: string[]; warnings?: string[] } | null;
-  /** "Merge when ready": possible while something blocks a merge now (GitHub refuses it on a clean PR). */
-  auto: { possible: boolean; reason?: string };
+  /**
+   * "Merge when ready": possible while something blocks a merge now (GitHub refuses it on a
+   * clean PR). explain: the reason is worth showing on the page (the repository doesn't
+   * allow it, or GraphQL, which turns it on, isn't answering), not one the page says already.
+   */
+  auto: { possible: boolean; reason?: string; explain?: boolean };
 }
 
 export interface MergeRequest {

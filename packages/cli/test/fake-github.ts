@@ -23,7 +23,9 @@ export interface FakePR {
   reviewRequired?: boolean;
   draft?: boolean;
   /** GitHub's merge state when it isn't the one derived from reviews and required checks. */
-  mergeState?: "BLOCKED" | "BEHIND" | "CLEAN" | "UNSTABLE" | "HAS_HOOKS";
+  mergeState?: "BLOCKED" | "BEHIND" | "CLEAN" | "UNSTABLE" | "HAS_HOOKS" | "DIRTY" | "DRAFT" | "UNKNOWN";
+  /** GitHub won't take auto-merge from the viewer (no permission, say), whatever the state. */
+  autoMergeDenied?: boolean;
   /** Merged (on github.com, say): GraphQL says MERGED for it. */
   merged?: boolean;
   /** Set once someone turns on auto-merge (merge when ready). */
@@ -43,12 +45,17 @@ export function fakeGitHub(options: {
   required?: string[] | null;
   /** The repository's "Allow auto-merge" setting (default: allowed). */
   allowAutoMerge?: boolean;
+  /** GraphQL down (a 502) rather than blocked (a 403). */
+  graphqlOutage?: boolean;
 }) {
   const graphqlEnabled = options.graphql ?? true;
   const viewer = options.viewer ?? "me";
   const trunk = options.trunk ?? "main";
   /** The repository's "Allow auto-merge" setting. */
-  const allowAutoMerge = options.allowAutoMerge ?? true;
+  let allowAutoMerge = options.allowAutoMerge ?? true;
+  const setAllowAutoMerge = (allowed: boolean) => {
+    allowAutoMerge = allowed;
+  };
   const live: FakePR[] = Array.from({ length: options.prs }, (_, i) => {
     const number = i + 1;
     // Every fifth PR starts a stack of three.
@@ -88,7 +95,7 @@ export function fakeGitHub(options: {
     updated_at: p.updatedAt,
     created_at: p.updatedAt,
     html_url: `https://github.com/o/r/pull/${p.number}`,
-    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: true, mergeable_state: mergeState(p).toLowerCase(), stack: null } : {}),
+    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: mergeState(p) !== "DIRTY", mergeable_state: mergeState(p).toLowerCase(), stack: null } : {}),
   });
 
   /** GitHub's search index trails writes: while set, searches answer from this snapshot. */
@@ -197,11 +204,12 @@ export function fakeGitHub(options: {
         p.autoMerge = null;
       } else {
         if (!allowAutoMerge) return fail("Pull request Auto merge is not allowed for this repository");
+        if (p.draft) return fail("Pull request Pull request is a draft");
+        if (p.autoMergeDenied) return fail("Viewer does not have permission to enable auto-merge");
         if (mergeableNow(p)) return fail(`Pull request is in ${mergeState(p).toLowerCase()} status`);
         p.autoMerge = { method: String(variables.mergeMethod) as "MERGE", by: viewer, at: new Date().toISOString() };
       }
-      // GitHub counts it as an update of the PR.
-      p.updatedAt = new Date(Date.parse(p.updatedAt) + 60_000).toISOString();
+      // (Not an update of the PR: GitHub leaves its updatedAt alone.)
       return { data: { rateLimit: { cost: 1, remaining: points, limit: 5000, resetAt: "2033-05-18T03:33:20Z" }, [query.includes("disable") ? "disablePullRequestAutoMerge" : "enablePullRequestAutoMerge"]: { pullRequest: { autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge.at, mergeMethod: p.autoMerge.method, enabledBy: { login: p.autoMerge.by } } : null } } } };
     }
     const prs = searchIndex && (readsLag || query.includes("query PileInbox") || query.includes("query PileSearch")) ? searchIndex : live;
@@ -266,7 +274,9 @@ export function fakeGitHub(options: {
             merged: false,
             mergedAt: null,
             bodyHTML: "",
-            mergeable: "MERGEABLE",
+            mergeable: mergeState(p) === "DIRTY" ? "CONFLICTING" : "MERGEABLE",
+            // As GitHub answers it: false while it's on, as well as where it would refuse.
+            viewerCanEnableAutoMerge: allowAutoMerge && !p.draft && !p.autoMerge && !p.autoMergeDenied && !mergeableNow(p),
             reviewDecision: p.reviewRequired ? "REVIEW_REQUIRED" : (p.decision ?? null),
             labels: { nodes: [] },
             assignees: { nodes: [] },
@@ -287,7 +297,7 @@ export function fakeGitHub(options: {
   const fetch = async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     if (url.pathname === "/graphql") {
-      if (!graphqlEnabled) return new Response(JSON.stringify({ message: "GraphQL is blocked here" }), { status: 403, headers: { "content-type": "application/json" } });
+      if (!graphqlEnabled) return new Response(JSON.stringify({ message: options.graphqlOutage ? "Bad gateway" : "GraphQL is blocked here" }), { status: options.graphqlOutage ? 502 : 403, headers: { "content-type": "application/json" } });
       const { query, variables } = JSON.parse(String(init?.body));
       return new Response(JSON.stringify(graphql(query, variables)), { status: 200, headers: { "content-type": "application/json" } });
     }
@@ -296,7 +306,9 @@ export function fakeGitHub(options: {
     const failing = failures.get(url.pathname);
     if (failing) {
       if (--failing.times <= 0) failures.delete(url.pathname);
-      return new Response(JSON.stringify({ message: "Server error" }), { status: failing.status, headers: { "content-type": "application/json" } });
+      // (A 429 is the quota used up, as GitHub says it.)
+      const quota = failing.status === 429 ? { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "2000000000" } : {};
+      return new Response(JSON.stringify({ message: failing.status === 429 ? "API rate limit exceeded" : "Server error" }), { status: failing.status, headers: { "content-type": "application/json", ...quota } });
     }
     if (!route) return new Response(JSON.stringify({ message: `Not faked: ${url.pathname}` }), { status: 404 });
     const body = JSON.stringify(route[1](url.pathname.match(route[0])!, url));
@@ -347,5 +359,5 @@ export function fakeGitHub(options: {
   };
   /** The outage is over: every path answers again. */
   const recover = () => failures.clear();
-  return { github, client, prs, tick, setDraft, freezeSearch, catchUp, failOnce, recover };
+  return { github, client, prs, tick, setDraft, setAllowAutoMerge, freezeSearch, catchUp, failOnce, recover };
 }

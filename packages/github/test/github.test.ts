@@ -512,7 +512,24 @@ describe("auto-merge", () => {
   it("says when the repository doesn't allow auto-merge", async () => {
     const error = await enableAutoMerge(octokitAnswering(["Pull request Auto merge is not allowed for this repository"]), "PR_1", "merge").catch((e) => e);
     expect(error).toBeInstanceOf(PileGitHubError);
-    expect(error).toMatchObject({ code: "AUTO_MERGE_NOT_ALLOWED", message: "Auto-merge isn't allowed in this repository (Settings → Allow auto-merge)" });
+    expect(error).toMatchObject({ code: "AUTO_MERGE_NOT_ALLOWED", message: "Merge when ready is off for this repository (Settings → General → Allow auto-merge)" });
+  });
+
+  it("says when GitHub won't turn it off (as answered live while merging), however it's worded", async () => {
+    for (const message of ["Can't disable auto-merge for this pull request.", "Can’t disable auto-merge for this pull request.", "Cannot disable auto-merge"]) {
+      const error = await disableAutoMerge(octokitAnswering([message]), "PR_1").catch((e) => e);
+      expect(error).toMatchObject({ code: "CANT_DISABLE", message: "GitHub wouldn't turn it off (it may be merging the PR right now)" });
+    }
+  });
+
+  it("doesn't take a rate limit on GraphQL for GraphQL being blocked", () => {
+    const limited = Object.assign(new Error("You have exceeded a secondary rate limit - https://docs.github.com/graphql/overview/rate-limits-and-node-limits-for-the-graphql-api"), { status: 403 });
+    expect(isGraphQLUnavailable(limited)).toBe(false);
+    // (A refusal that names GraphQL only in its link still counts: a proxy may answer so.)
+    const linked = Object.assign(new Error("Forbidden - https://docs.github.com/graphql"), { status: 403 });
+    expect(isGraphQLUnavailable(linked)).toBe(true);
+    const named = Object.assign(new Error("GraphQL rate limit exceeded"), { status: 403 });
+    expect(isGraphQLUnavailable(named)).toBe(false);
   });
 
   it("says when the PR can be merged right now", async () => {

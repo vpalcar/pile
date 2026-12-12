@@ -139,7 +139,12 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
       );
       toast(on ? `Auto-merge on for #${detail.number}` : `Auto-merge off for #${detail.number}`, { key: "auto-merge" });
     },
-    onError: (error) => toast(<span className="text-bad">{error.message}</span>, { key: "auto-merge" }),
+    // Refused: the page was behind GitHub (it can be merged now, say), so read it again now.
+    // (Not waited for: the button isn't held busy while the server reads the page.)
+    onError: (error) => {
+      toast(<span className="text-bad">{error.message}</span>, { key: "auto-merge" });
+      void queryClient.invalidateQueries({ queryKey: key });
+    },
     // Read what GitHub has next time (not now: its reads can trail the change by a moment).
     onSettled: () => Promise.all([queryClient.invalidateQueries({ queryKey: key, refetchType: "none" }), queryClient.invalidateQueries({ queryKey: keys.inbox, refetchType: "none" }), invalidateStackPages(detail.ref)]),
   });
@@ -1361,11 +1366,16 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
           Merge when ready
         </Button>
       )}
+      {!confirming && !detail.autoMerge && merge?.auto.explain && (
+        <p className="mt-2 text-[11.5px] leading-4 text-fg-3" data-auto-merge-off>
+          {merge.auto.reason}
+        </p>
+      )}
       {/* Shown wherever the card has no merge option (a draft, a PR with no stack to merge): it can still be on, and cancelled. */}
       {detail.autoMerge && (
         <div className="mt-3 flex items-start gap-2 text-[11.5px] leading-4 text-fg-2" data-auto-merge-on>
           <span className="min-w-0 flex-1">
-            Auto-merge on: will {detail.autoMerge.method} when checks and reviews pass
+            Auto-merge on: will {detail.autoMerge.method} when {detail.mergeableState === "dirty" ? "the conflicts are resolved and " : ""}checks and reviews pass
             {detail.autoMerge.enabledBy && ` (by @${detail.autoMerge.enabledBy})`}
           </span>
           <Button size="sm" disabled={busy} onClick={() => run(() => actions.autoMerge(false))}>
