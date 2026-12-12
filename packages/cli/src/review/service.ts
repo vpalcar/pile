@@ -1203,12 +1203,6 @@ export class ReviewService {
   // ---------------------------------------------------------------------------
   // Files and actions
 
-  /**
-   * A file at a commit, for expanding diff context: local git first, then GitHub. For
-   * highlighting (`forHighlight`), only from the local repo (no
-   * GitHub reads: it's optional) and only up to `maxBytes`; `mergeBaseWith` reads it
-   * where the diff was taken from (the merge base with that head), not the base's tip.
-   */
   /** Merge bases asked for highlighting, by commit pair (one per page, not per file). */
   private mergeBases = new Map<string, Promise<string | null>>();
   private mergeBaseOf(a: string, b: string): Promise<string | null> {
@@ -1216,16 +1210,28 @@ export class ReviewService {
     let base = this.mergeBases.get(key);
     if (!base) {
       base = this.pile.git.getMergeBase(a, b).catch(() => null);
-      // (Commits only: a branch name moves.)
-      if ([a, b].every((r) => /^[0-9a-f]{40}$/.test(r))) this.mergeBases.set(key, base);
+      // (Commits only: a branch name moves. Not found isn't kept: they may be fetched.)
+      if ([a, b].every((r) => /^[0-9a-f]{40}$/.test(r))) {
+        this.mergeBases.set(key, base);
+        void base.then((found) => !found && this.mergeBases.get(key) === base && this.mergeBases.delete(key));
+      }
       if (this.mergeBases.size > 200) this.mergeBases.delete(this.mergeBases.keys().next().value!);
     }
     return base;
   }
 
+  /**
+   * A file at a commit, for expanding diff context: local git first, then GitHub. For
+   * highlighting (`forHighlight`), only from the local repo (no
+   * GitHub reads: it's optional) and only up to `maxBytes`; `mergeBaseWith` reads it
+   * where the diff was taken from (the merge base with that head), not the base's tip.
+   */
   async file(ref: string, path: string, forHighlight?: { maxBytes: number; mergeBaseWith?: string }): Promise<FileContent> {
     if (forHighlight) {
-      const at = (forHighlight.mergeBaseWith && (await this.mergeBaseOf(ref, forHighlight.mergeBaseWith))) || ref;
+      // (No merge base, the head not fetched yet say: not the base's tip instead, which
+      // the diff wasn't taken from. Asked again later.)
+      const at = forHighlight.mergeBaseWith ? await this.mergeBaseOf(ref, forHighlight.mergeBaseWith) : ref;
+      if (!at) throw new ReviewError(404, "FILE_NOT_FOUND", `No merge base of ${ref} and ${forHighlight.mergeBaseWith} here`);
       const size = Number(await this.pile.git.run(["cat-file", "-s", `${at}:${path}`]).catch(() => NaN));
       if (!Number.isFinite(size)) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available locally at ${at}`);
       if (size > forHighlight.maxBytes) throw new ReviewError(413, "FILE_TOO_LARGE", `${path} is too large to highlight whole`);
@@ -1752,4 +1758,4 @@ function changesRequested(reviews: Array<{ user: { login: string } | null; state
  * A file's lines. A final newline ends the last line rather than starting another; git's
  * output has had it taken off already (a blank last line is still a line).
  */
-const linesOf = (text: string, fromGit: boolean) => (fromGit ? text.replace(/\r$/, "") : text.replace(/\r?\n$/, "")).split("\n");
+const linesOf = (text: string, fromGit: boolean) => (text === "" ? [] : (fromGit ? text.replace(/\r$/, "") : text.replace(/\r?\n$/, "")).split("\n"));

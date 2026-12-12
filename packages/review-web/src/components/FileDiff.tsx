@@ -14,8 +14,38 @@ import { Markdown } from "./Markdown";
 /** Files longer than this are highlighted hunk by hunk (a whole one would be slow). */
 const WHOLE_FILE_MAX_LINES = 5000;
 const WHOLE_FILE_MAX_CHARS = 300_000;
+/** The same in bytes, for the server (multi-byte text is longer in bytes). */
+const WHOLE_FILE_MAX_BYTES = 4 * WHOLE_FILE_MAX_CHARS;
 /** How long highlighting waits for the whole files before going hunk by hunk. */
-const WHOLE_FILE_WAIT_MS = 1500;
+const WHOLE_FILE_WAIT_MS = 500;
+/** Lines above each hunk highlighted with it, for what's open where it starts. */
+const HIGHLIGHT_WINDOW = 400;
+
+/** The line ranges (1-based, inclusive) to highlight on one side: each hunk with a window above, joined where they meet. */
+function hunkSpans(hunks: Hunk[], side: "old" | "new", window: number): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  for (const h of hunks) {
+    const start = side === "old" ? h.oldStart : h.newStart;
+    const end = start + (side === "old" ? h.oldLines : h.newLines) - 1;
+    if (end < start) continue;
+    const from = Math.max(1, start - window);
+    const lastSpan = spans[spans.length - 1];
+    if (lastSpan && from <= lastSpan[1] + 1) lastSpan[1] = Math.max(lastSpan[1], end);
+    else spans.push([from, end]);
+  }
+  return spans;
+}
+
+/** Tokens by line number for those ranges of a file; null if the highlighter can't. */
+async function highlightSpans(lines: string[], spans: Array<[number, number]>, lang: string | null): Promise<Map<number, Token[]> | null> {
+  const map = new Map<number, Token[]>();
+  for (const [from, to] of spans) {
+    const tokens = await highlightLines(lines.slice(from - 1, to), lang);
+    if (!tokens) return null;
+    tokens.forEach((t, i) => map.set(from + i, t));
+  }
+  return map;
+}
 /** Whole files read for highlighting, by commit and path (a file is the same at a commit). */
 const wholeFiles = new Map<string, Promise<string[] | null>>();
 function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promise<string[] | null> {
@@ -25,7 +55,7 @@ function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promi
     // Read locally only, and only when small enough (see the server's file()).
     // (Too large stays so; not there (yet: a commit fetched since, say) is asked again
     // after a minute; any other failure at once.)
-    read = api.file(sha, path, { maxBytes: WHOLE_FILE_MAX_CHARS, mergeBaseWith }).then(
+    read = api.file(sha, path, { maxBytes: WHOLE_FILE_MAX_BYTES, mergeBaseWith }).then(
       ({ lines }) => lines,
       (error: { status?: number }) => {
         if (error.status === 404) setTimeout(() => wholeFiles.get(key) === read && wholeFiles.delete(key), 60_000);
@@ -303,27 +333,23 @@ function DiffBody(props: Props) {
     let cancelled = false;
     const oldBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "add"));
     const newBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "del"));
-    const current = wholeNow;
-    // (The last hunk's end: no spread of every line number, which a huge diff overflows.)
-    const last = (side: "old" | "new") => hunks.reduce((n, h) => Math.max(n, side === "old" ? h.oldStart + h.oldLines - 1 : h.newStart + h.newLines - 1), 0);
-    const oldWhole = current?.old?.slice(0, last("old")) ?? null;
     // (Revealed context: the whole file, as before, however long: the user asked to see it.)
     const revealedLines = fileLines && agreesWithPatch(hunks, fileLines, "new") ? fileLines : null;
-    const newWhole = revealedLines ?? current?.new?.slice(0, last("new")) ?? null;
-    // (A whole file the highlighter can't do: hunk by hunk after all.)
+    // Otherwise a window of the whole file above each hunk: enough to know what's open
+    // where it starts, without highlighting thousands of lines above it.
+    const oldSource = wholeNow?.old ?? null;
+    const newSource = wholeNow?.new ?? null;
+    const windowed = (lines: string[] | null, side: "old" | "new") =>
+      lines ? highlightSpans(lines, hunkSpans(hunks, side, HIGHLIGHT_WINDOW), lang) : Promise.resolve(null);
+    // (Where there's none, or the highlighter can't do it: hunk by hunk.)
     const blocks = (b: DiffLine[][]) => highlightBlocks(b.map((lines) => lines.map((l) => l.text)), lang);
-    Promise.all([
-      oldWhole ? highlightLines(oldWhole, lang) : null,
-      newWhole ? highlightLines(newWhole, lang) : null,
-    ])
+    Promise.all([windowed(oldSource, "old"), revealedLines ? highlightLines(revealedLines, lang).then((t) => t && new Map(t.map((line, i) => [i + 1, line]))) : windowed(newSource, "new")])
       .then(async ([wholeOld, wholeNew]) => [wholeOld, wholeOld ? null : await blocks(oldBlocks), wholeNew, wholeNew ? null : await blocks(newBlocks)] as const)
       .then(([wholeOld, oldTokens, wholeNew, newTokens]) => {
       if (cancelled) return;
-      const oldMap = new Map<number, Token[]>();
-      const newMap = new Map<number, Token[]>();
-      wholeOld?.forEach((t, i) => oldMap.set(i + 1, t));
+      const oldMap = new Map<number, Token[]>(wholeOld ?? []);
+      const newMap = new Map<number, Token[]>(wholeNew ?? []);
       oldTokens?.forEach((block, b) => block?.forEach((t, i) => oldMap.set(oldBlocks[b][i].oldNumber!, t)));
-      wholeNew?.forEach((t, i) => newMap.set(i + 1, t));
       newTokens?.forEach((block, b) => block?.forEach((t, i) => newMap.set(newBlocks[b][i].newNumber!, t)));
       setTokens({ old: oldMap, new: newMap });
     });
