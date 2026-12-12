@@ -297,7 +297,10 @@ export class ReviewService {
     const entry = { at: Date.now(), value: next };
     // Its age counts from when it was read, not when reading started (a slow read is fresh).
     next.then(
-      () => (entry.at = Date.now()),
+      () => {
+        entry.at = Date.now();
+        this.refreshFailed.delete(key);
+      },
       () => this.memo.get(key) === entry && this.forget(key),
     );
     if (hit && age < staleMs) {
@@ -315,6 +318,8 @@ export class ReviewService {
         .finally(() => this.refreshing.get(key) === next && this.refreshing.delete(key));
       return hit.value as Promise<T>;
     }
+    // A blocking read: any refresh of the old entry no longer matters.
+    this.refreshing.delete(key);
     this.memo.set(key, entry);
     return next;
   }
@@ -336,6 +341,17 @@ export class ReviewService {
       this.recentReads.delete(`pr/${ref.number}`);
       this.recentReads.delete(`reviews/${ref.number}`);
     }
+  }
+
+  /**
+   * An explicit refresh: the PR list, stack lookups and stack members are read again
+   * (pages and the inbox are re-read by the requests that follow).
+   */
+  refreshAll(): void {
+    this.invalidate();
+    this.stackLinks.clear();
+    this.stackExtras.clear();
+    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/")) this.forget(key);
   }
 
   /** Forget cached reads, e.g. after a comment or review changes them. */
@@ -432,6 +448,8 @@ export class ReviewService {
   async inbox({ fresh = false } = {}): Promise<Inbox> {
     const full = this.memo.get("inbox");
     if (!full) {
+      // Asked for fresh: wait for the full one rather than answer with the quick list.
+      if (fresh) return (await this.refreshInbox()) ?? this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
       if (Date.now() - this.inboxFailedAt > RETRY_FAILED_MS) this.refreshInbox();
       return this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
     }
@@ -953,7 +971,11 @@ export class ReviewService {
         title: e.title ?? titles.get(e.number) ?? `#${e.number}`,
         branch: e.head.ref,
         base: i === 0 ? pr.base.repo.default_branch : entries[i - 1].head.ref,
-        state: prState(this.writes.apply(e)),
+        ...(() => {
+          // GitHub's stack listing has no update time: the newest known one, when it's this state.
+          const p = this.writes.apply({ ...e, number: e.number });
+          return { state: prState(p), updatedAt: this.writes.timeOf(p) };
+        })(),
         reviewDecision: null,
         isCurrent: e.number === pr.number,
       }));

@@ -83,6 +83,21 @@ describe("Writes", () => {
     expect(w.apply({ number: 1, state: "open", draft: true }).draft).toBe(false);
   });
 
+  it("takes a same-second read over another read (no telling which came first)", () => {
+    const w = new Writes();
+    w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: true }));
+    expect(w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: false })).draft).toBe(false);
+    // ...and remembers it for older reads.
+    expect(w.apply(pr({ updated_at: "2026-12-12T10:00:00Z", draft: true })).draft).toBe(false);
+  });
+
+  it("gives a read without a time the known time when it's the known state", () => {
+    const w = new Writes();
+    w.draft(1, false, "2026-12-12T10:05:00Z");
+    expect(w.timeOf({ number: 1, state: "open", draft: false })).toBe("2026-12-12T10:05:00.000Z");
+    expect(w.timeOf({ number: 1, state: "open", draft: true })).toBeUndefined();
+  });
+
   it("settles same-second changes for our own latest change", () => {
     const w = new Writes();
     // Ready, then straight back to draft, both answered at 10:05:00.

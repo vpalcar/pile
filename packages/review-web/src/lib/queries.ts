@@ -87,6 +87,8 @@ export function useDetail(ref: ItemRef | null) {
     // or two, so a page opened right after a change can come back from before it; by then
     // the server's 15s cache has gone and it reads again. About one GraphQL point a page.
     refetchInterval: (query) => {
+      // Not while this page's own change is on its way: a poll would bring back the old state.
+      if (ref && queryClient.isMutating({ mutationKey: ["update", refKey(ref)] }) > 0) return false;
       if (query.state.data?.refreshing) return 2000;
       if (checksRunning(query.state.data)) return 15_000;
       const sinceOpened = Date.now() - openedAt;
@@ -95,8 +97,10 @@ export function useDetail(ref: ItemRef | null) {
   });
 }
 
-/** Warms a detail in the background (hover, neighbors), so opening it is instant. */
-/** (Past the server's cache only when invalidated: a page you haven't opened needn't follow its checks.) */
+/**
+ * Warms a detail in the background (hover, neighbors), so opening it is instant. Past the
+ * server's cache only when invalidated: a page you haven't opened needn't follow its checks.
+ */
 export const prefetchDetail = (ref: ItemRef) =>
   queryClient.prefetchQuery({ queryKey: keys.detail(ref), queryFn: () => api.detail(ref, invalidated(keys.detail(ref))), staleTime: 30_000 });
 

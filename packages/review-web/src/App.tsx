@@ -78,10 +78,17 @@ function Shell() {
   const [refreshing, setRefreshing] = useState(false);
   const refresh = useCallback(() => {
     setRefreshing(true);
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: keys.inbox }),
-      route.ref && queryClient.invalidateQueries({ queryKey: keys.detail(route.ref) }),
-    ]).finally(() => setRefreshing(false));
+    // The server forgets its PR list and stacks first, so the page's stack is read again too.
+    api
+      .refresh()
+      .catch(() => {})
+      .then(() =>
+        Promise.all([
+          queryClient.invalidateQueries({ queryKey: keys.inbox }),
+          route.ref && queryClient.invalidateQueries({ queryKey: keys.detail(route.ref) }),
+        ]),
+      )
+      .finally(() => setRefreshing(false));
   }, [route.ref]);
 
   const goInbox = () => navigate(null);

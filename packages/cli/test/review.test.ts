@@ -285,6 +285,15 @@ describe("refreshing in the background", () => {
     expect(calls).toBe(1);
   });
 
+  it("answers a fresh inbox with the full build, not the quick list, before there is one", async () => {
+    const service = new ReviewService(await createPile(createCliRepo().dir), null);
+    const builds: Array<(v: unknown) => void> = [];
+    Object.assign(service, { loadInbox: () => new Promise((resolve) => builds.push(resolve)) });
+    const fresh = service.inbox({ fresh: true });
+    builds[0]({ name: "full", groups: [] });
+    expect(await fresh).toEqual({ name: "full", groups: [] });
+  });
+
   it("never flags branch pages (they're re-read every few seconds anyway)", async () => {
     const service = new ReviewService(await createPile(createCliRepo().dir), null);
     let n = 0;
@@ -531,6 +540,16 @@ describe("status after a change", () => {
     const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
     const found = await (service as unknown as { openPRsByNumber: (n: number[]) => Promise<Array<{ number: number }>> }).openPRsByNumber([4, 5]);
     expect(found.map((p) => p.number)).toEqual([4]);
+  });
+
+  it("reads the stack's neighbours again on an explicit refresh", async () => {
+    const { fake, service, entryState } = await setup();
+    expect(await entryState(2, 1)).toBe("draft");
+    // #1 marked ready on github.com: the page alone, re-read, still has its cached list.
+    await fake.setDraft(1, false);
+    service.reread({ kind: "pr", number: 2 });
+    service.refreshAll();
+    expect(await entryState(2, 1)).toBe("open");
   });
 
   it("re-reads one page without the cost of a change (inbox and PR list stay)", async () => {

@@ -164,8 +164,10 @@ trail its writes (search by seconds, other reads by a moment), so pile keeps the
 it has seen for each pull request, ordered by GitHub's update time, and never lets an older
 read bring an older state back. A page the server answers from its short cache is re-read
 in the background, and the app asks again as soon as that's done, so a change made elsewhere
-(`pile submit`, github.com) shows within seconds of opening a page, and on an open page
-within a minute.
+(`pile submit`, github.com) usually shows within seconds of opening a page; when the page is
+read in the second or two GitHub itself trails the change, it shows after about 20 seconds.
+On a page left open, changes show within a minute, and the refresh button (⇧R) reads
+everything again: the page, its stack and the inbox.
 
 If either budget runs low, a banner says so and pile refreshes less often. If one runs out,
 the app keeps showing what it has (a pull request still opens; only its files wait) until

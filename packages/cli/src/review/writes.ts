@@ -77,12 +77,26 @@ export class Writes {
       return pr;
     }
     if (!known || sameState(known, read)) return pr;
+    // A read from the same second: ours stands (it may be the later change in that
+    // second); otherwise there's no telling, so the read is taken and remembered.
+    if (version === known.version && !known.ours) {
+      this.known.set(pr.number, { ...read, version, at: Date.now(), ours: false });
+      return pr;
+    }
     // A read without a time (fresh, as far as anyone knows) gives way only to our own
-    // change, and only just after it. A read from the same second keeps what's known.
+    // change, and only just after it.
     if (!Number.isFinite(version) && (!known.ours || Date.now() - known.at > UNTIMED_MS)) return pr;
     // (Dated as what it is: the newer state, so whoever compares times picks it.)
     const updated_at = Number.isFinite(known.version) ? new Date(known.version).toISOString() : pr.updated_at;
     return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at };
+  }
+
+  /** GitHub's time for this PR's state, when what's known is that state (for reads without one). */
+  timeOf(pr: PRStateFields): string | undefined {
+    if (pr.updated_at) return pr.updated_at;
+    const known = this.known.get(pr.number);
+    if (!known || !Number.isFinite(known.version)) return undefined;
+    return sameState(known, { state: pr.state, draft: !!pr.draft, mergedAt: pr.merged_at ?? null }) ? new Date(known.version).toISOString() : undefined;
   }
 
   /** Open PRs, as they are now: merged and closed ones drop out. Forgets what's gone quiet. */

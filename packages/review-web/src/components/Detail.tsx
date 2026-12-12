@@ -65,6 +65,8 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
 
   // Edits show at once, roll back if GitHub refuses, and refresh the inbox either way.
   const update = useMutation({
+    // (Polls of this page pause while it runs: see useDetail.)
+    mutationKey: ["update", refKey(detail.ref)],
     mutationFn: ({ change }: { change: PRUpdate; optimistic: (d: DetailData) => DetailData; done?: string }) => api.update(detail.number!, change),
     onMutate: async ({ optimistic }) => {
       await queryClient.cancelQueries({ queryKey: key });

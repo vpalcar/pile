@@ -93,6 +93,11 @@ export function startMockServer(port = 0) {
       const api = path.slice(4);
       let m;
       if (api === "/session") return json(res, 200, session);
+      if (api === "/refresh" && req.method === "POST") {
+        state.calls.push({ type: "refresh" });
+        state.served = {};
+        return json(res, 200, { ok: true });
+      }
       if (api === "/inbox") {
         state.inboxRequests++;
         const body = withReviews(state.inboxRequests === 1 && !url.searchParams.has("fresh") ? partialInbox() : inbox);

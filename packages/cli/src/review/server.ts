@@ -95,6 +95,11 @@ export async function startReviewServer(options: {
     let match: RegExpMatchArray | null;
 
     if (method === "GET" && path === "/session") return send(res, 200, await service.session(initial));
+    // An explicit refresh: everything read from GitHub is read again (the page and inbox follow).
+    if (method === "POST" && path === "/refresh") {
+      service.refreshAll();
+      return send(res, 200, { ok: true });
+    }
     if (method === "GET" && path === "/inbox") {
       return send(res, 200, await service.inbox({ fresh: url.searchParams.has("fresh") }));
     }

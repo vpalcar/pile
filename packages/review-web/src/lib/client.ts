@@ -54,6 +54,8 @@ export const api = {
   hasToken: () => token.length > 0,
   session: () => request<Session>("GET", "/session"),
   /** `fresh` skips the server's short-lived cache (explicit refreshes, after posting). */
+  /** An explicit refresh: the server reads the PR list and stacks again too. */
+  refresh: () => request<{ ok: true }>("POST", "/refresh"),
   inbox: (fresh = false) => request<Inbox>("GET", `/inbox${fresh ? "?fresh" : ""}`),
   detail: (ref: ItemRef, fresh = false) =>
     request<Detail>(
