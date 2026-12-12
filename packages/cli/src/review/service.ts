@@ -209,7 +209,11 @@ export class ReviewService {
         if (!known || known.updatedAt <= n.updatedAt) return [n.number, n];
         const sameHead = known.headRefOid === n.headRefOid;
         // A push since: this pass has no checks for the new head; build again soon.
-        if (!sameHead) this.inboxIncomplete = true;
+        // (Once per change: if the next pass still lags the push, the usual age decides.)
+        if (!sameHead && this.inboxIncompleteFrom !== version) {
+          this.inboxIncomplete = true;
+          this.inboxIncompleteFrom = version;
+        }
         return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: known.commits ?? n.commits } : known];
       }));
       const listed = nodes.map((n) => listedFromNode(this.inboxNodes.get(n.number) ?? n, defaultBranch) as unknown as ListedPR);
@@ -309,7 +313,8 @@ export class ReviewService {
     // (A read still on its way counts as fresh: one read at a time.)
     // A read on its way is shared (rather than starting another), for up to a minute: one
     // that takes longer has likely hung, and is replaced.
-    if (hit && ((hit.pending && age < Math.min(staleMs, PENDING_SHARE_MS)) || age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
+    const hung = !!hit?.pending && age >= Math.min(staleMs, PENDING_SHARE_MS);
+    if (hit && !hung && (hit.pending || age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
     const next = load();
     const entry: { at: number; value: Promise<unknown>; pending?: boolean } = { at: Date.now(), value: next, pending: true };
     // Its age counts from when it was read, not when reading started (a slow read is fresh).
@@ -375,6 +380,7 @@ export class ReviewService {
    */
   refreshAll(): void {
     this.invalidate();
+    this.writes.settle();
     this.inboxFailedAt = -Infinity;
     this.stackLinks.clear();
     this.stackExtras.clear();
@@ -518,6 +524,7 @@ export class ReviewService {
   private inboxFailedAt = -Infinity;
   /** The last full inbox lacks some checks (a push came during it): rebuilt at the next ask. */
   private inboxIncomplete = false;
+  private inboxIncompleteFrom = -1;
   private refreshInbox(asked = false): Promise<Inbox | undefined> {
     if (this.inboxRefresh) return this.inboxRefresh;
     // Failed moments ago (quota, outage): not again yet, unless someone asked for it.
@@ -936,10 +943,13 @@ export class ReviewService {
     return mapLimit(entries, 4, async (entry) => {
       const found = entry.ref.kind === "pr" ? byNumber.get(entry.ref.number) : undefined;
       const listed = found && this.writes.apply(found);
+      // (Not found: perhaps a lookup has just shown it merged; the overlay knows.)
+      if (!listed && entry.ref.kind === "pr") return { ...entry, state: prState(this.writes.apply({ number: entry.ref.number, state: entry.state === "merged" || entry.state === "closed" ? "closed" : "open", draft: entry.state === "draft", merged_at: entry.state === "merged" ? "?" : null })) };
       if (!listed || entry.state === "merged" || entry.state === "closed") return entry;
       // The state the blockers below are judged on (a timed read, through the overlay),
-      // rather than an untimed stack listing's.
+      // rather than an untimed stack listing's. Merged or closed: nothing to judge.
       entry = { ...entry, state: prState(listed) };
+      if (entry.state === "merged" || entry.state === "closed") return entry;
       const node = this.inboxNodes.get(listed.number) ?? this.stackNodes.get(listed.number);
       if (node) {
         // From the inbox query: no requests.
@@ -1284,14 +1294,16 @@ export class ReviewService {
         if (result.status === "enqueued") return { merged: [], queued: true };
         // GitHub says merged: every PR up to this one is (a read right after can still lag).
         // Not finished yet: what a read shows merged is.
-        const found = (await github.prs.getMergedInStack(native.number)).map((m) => m.number);
+        if (result.status === "merged") for (const n of numbers) this.writes.merged(n);
+        // (A read that fails after a merge GitHub confirmed doesn't undo it.)
+        const found = (await github.prs.getMergedInStack(native.number).catch(() => [])).map((m) => m.number);
         const merged = new Set(result.status === "merged" ? [...numbers, ...found] : found);
         for (const n of numbers) if (merged.has(n)) this.writes.merged(n);
+        for (const [i, entry] of chain.entries()) if (merged.has(numbers[i]) && tracked(entry.branch)) await cleanupMergedBranch(this.pile, github, entry.branch, trunk, false);
         if (result.status !== "merged" && !merged.has(number)) {
           const done = numbers.filter((n) => merged.has(n));
           throw new Error(`GitHub hasn't finished the merge yet${done.length ? ` (${done.map((n) => `#${n}`).join(", ")} merged)` : ""}: refresh in a moment.`);
         }
-        for (const [i, entry] of chain.entries()) if (merged.has(numbers[i]) && tracked(entry.branch)) await cleanupMergedBranch(this.pile, github, entry.branch, trunk, false);
         return { merged: numbers.filter((n) => merged.has(n)), queued: false };
       }
 

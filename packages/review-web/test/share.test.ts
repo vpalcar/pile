@@ -49,6 +49,13 @@ describe("shareDetail", () => {
     expect(client.getQueryData<{ groups: Array<{ items: Array<{ state: string }> }> }>(["inbox"])!.groups[0].items[0].state).toBe("open");
   });
 
+  it("takes a merged PR's row out of the inbox, as the server does", async () => {
+    const client = new QueryClient();
+    client.setQueryData(["inbox"], { groups: [{ id: "mine", title: "", items: [{ ref: { kind: "pr", number: 1 }, state: "open", title: "PR 1" }] }], fetchedAt: "", partial: false, quota: null });
+    await shareDetail(client, { ...page(1, { 1: "merged" }), state: "merged" });
+    expect(client.getQueryData<{ groups: Array<{ items: unknown[] }> }>(["inbox"])!.groups[0].items).toEqual([]);
+  });
+
   it("isn't undone by a read of another page that started before the change", async () => {
     const client = new QueryClient();
     client.setQueryData(key(2), page(2, { 1: "draft", 2: "draft", 3: "draft" }));

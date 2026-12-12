@@ -39,5 +39,7 @@ export function afterReview(inbox: Inbox, number: number, verdict: InboxItem["re
 
 /** A PR's new state and title on its inbox row (after a change made in the app). */
 export function withItemState(inbox: Inbox, key: (ref: InboxItem["ref"]) => boolean, state: InboxItem["state"], title: string): Inbox {
-  return { ...inbox, groups: inbox.groups.map((g) => ({ ...g, items: g.items.map((i) => (key(i.ref) ? { ...i, state, title } : i)) })) };
+  // Merged or closed: out of the inbox, as the server has it.
+  const gone = state === "merged" || state === "closed";
+  return { ...inbox, groups: inbox.groups.map((g) => ({ ...g, items: g.items.flatMap((i) => (key(i.ref) ? (gone ? [] : [{ ...i, state, title }]) : [i])) })) };
 }

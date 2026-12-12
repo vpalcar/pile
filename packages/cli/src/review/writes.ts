@@ -110,6 +110,14 @@ export class Writes {
     return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at };
   }
 
+  /**
+   * An explicit refresh: our own changes that no read has agreed with are let go once
+   * reads have had time to catch up (a same-second change elsewhere can then show).
+   */
+  settle(): void {
+    for (const [number, known] of this.known) if (known.ours && !known.confirmed && !known.mergedAt && Date.now() - known.at > UNTIMED_MS) this.known.delete(number);
+  }
+
   /** Open PRs, as they are now: merged and closed ones drop out. Forgets what's gone quiet. */
   open<T extends PRStateFields>(prs: T[]): T[] {
     for (const [number, known] of this.known) if (expired(known)) this.known.delete(number);
