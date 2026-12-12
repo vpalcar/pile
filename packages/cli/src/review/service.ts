@@ -1204,7 +1204,20 @@ export class ReviewService {
   // Files and actions
 
   /** File contents at a commit, for expanding diff context. Local git first, then GitHub. */
-  async file(ref: string, path: string): Promise<FileContent> {
+  /**
+   * A file at a commit. For highlighting (`forHighlight`), only from the local repo (no
+   * GitHub reads: it's optional) and only up to `maxBytes`; `mergeBaseWith` reads it
+   * where the diff was taken from (the merge base with that head), not the base's tip.
+   */
+  async file(ref: string, path: string, forHighlight?: { maxBytes: number; mergeBaseWith?: string }): Promise<FileContent> {
+    if (forHighlight) {
+      const at = (forHighlight.mergeBaseWith && (await this.pile.git.getMergeBase(ref, forHighlight.mergeBaseWith).catch(() => null))) || ref;
+      const size = Number(await this.pile.git.run(["cat-file", "-s", `${at}:${path}`]).catch(() => NaN));
+      if (!Number.isFinite(size)) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available locally at ${at}`);
+      if (size > forHighlight.maxBytes) throw new ReviewError(413, "FILE_TOO_LARGE", `${path} is too large to highlight whole`);
+      const text = await this.pile.git.run(["show", `${at}:${path}`]);
+      return { path, ref: at, lines: text.replace(/\r?\n$/, "").split("\n") };
+    }
     const text = await this.pile.git.run(["show", `${ref}:${path}`]).catch(async () => {
       if (!this.octokit || !this.repo) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available at ${ref}`);
       const { data } = await this.octokit.repos.getContent({ ...this.repo, path, ref, mediaType: { format: "raw" } });

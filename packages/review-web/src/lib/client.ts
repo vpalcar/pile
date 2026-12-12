@@ -64,8 +64,11 @@ export const api = {
         ? `/pr/${ref.number}${fresh ? "?fresh" : ""}`
         : `/branch?name=${encodeURIComponent(ref.name)}${fresh ? "&fresh" : ""}`,
     ),
-  file: (ref: string, path: string) =>
-    request<FileContent>("GET", `/file?ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}`),
+  file: (ref: string, path: string, forHighlight?: { maxBytes: number; mergeBaseWith?: string }) =>
+    request<FileContent>(
+      "GET",
+      `/file?ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}${forHighlight ? `&maxBytes=${forHighlight.maxBytes}${forHighlight.mergeBaseWith ? `&mergeBaseWith=${encodeURIComponent(forHighlight.mergeBaseWith)}` : ""}` : ""}`,
+    ),
   comment: (number: number, body: string, attachments?: string[]) => request<{ ok: true }>("POST", `/pr/${number}/comments`, { body, attachments }),
   /** Uploads an image or video to the local server; gh sends it to GitHub when the body is saved. */
   attach: async (file: File) => {

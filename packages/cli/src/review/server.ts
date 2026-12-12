@@ -118,7 +118,10 @@ export async function startReviewServer(options: {
       const ref = url.searchParams.get("ref");
       const file = url.searchParams.get("path");
       if (!ref || !file) return send(res, 400, { error: "Missing ref or path", code: "BAD_REQUEST" });
-      return send(res, 200, await service.file(ref, file));
+      // (?maxBytes=N[&mergeBaseWith=SHA]: for highlighting; see service.file.)
+      const maxBytes = Number(url.searchParams.get("maxBytes"));
+      const forHighlight = Number.isFinite(maxBytes) && maxBytes > 0 ? { maxBytes, mergeBaseWith: url.searchParams.get("mergeBaseWith") ?? undefined } : undefined;
+      return send(res, 200, await service.file(ref, file, forHighlight));
     }
     // An image or video for a description or comment: the raw file, its name in a header.
     if (method === "POST" && path === "/attachments") {

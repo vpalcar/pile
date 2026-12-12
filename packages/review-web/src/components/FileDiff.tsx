@@ -16,6 +16,22 @@ const WHOLE_FILE_MAX_LINES = 5000;
 const WHOLE_FILE_MAX_CHARS = 300_000;
 /** How long highlighting waits for the whole files before going hunk by hunk. */
 const WHOLE_FILE_WAIT_MS = 1500;
+/** Whole files read for highlighting, by commit and path (a file is the same at a commit). */
+const wholeFiles = new Map<string, Promise<string[] | null>>();
+function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promise<string[] | null> {
+  const key = `${sha}:${mergeBaseWith ?? ""}:${path}`;
+  let read = wholeFiles.get(key);
+  if (!read) {
+    // Read locally only, and only when small enough (see the server's file()).
+    read = api.file(sha, path, { maxBytes: WHOLE_FILE_MAX_CHARS, mergeBaseWith }).then(
+      ({ lines }) => lines,
+      () => null,
+    );
+    wholeFiles.set(key, read);
+    if (wholeFiles.size > 200) wholeFiles.delete(wholeFiles.keys().next().value!);
+  }
+  return read;
+}
 const fitsWhole = (lines: string[]) => lines.length <= WHOLE_FILE_MAX_LINES && lines.reduce((n, l) => n + l.length + 1, 0) <= WHOLE_FILE_MAX_CHARS;
 
 
@@ -236,26 +252,24 @@ function DiffBody(props: Props) {
   // quotes), which on its own it would read as opening one, coloring the code after it.
   // Used only where they agree with the patch (the base may have moved since the diff),
   // and only for the patch they were checked against (a push brings another).
-  const [whole, setWhole] = useState<{ hunks: Hunk[]; old: string[] | null; new: string[] | null } | null>(null);
+  const [whole, setWhole] = useState<{ hunks: Hunk[]; baseSha: string; headSha: string; old: string[] | null; new: string[] | null } | null>(null);
+  const wholeNow = whole && whole.hunks === hunks && whole.baseSha === props.baseSha && whole.headSha === props.headSha ? whole : null;
   // (Highlighting waits for them a moment, so code isn't colored twice.)
   const [waited, setWaited] = useState(false);
   useEffect(() => {
+    // (Nothing above the only hunk, or the patch is the whole file: hunks are enough.)
+    const needless = file.status === "added" || file.status === "removed" || (hunks.length === 1 && hunks[0].oldStart <= 1 && hunks[0].newStart <= 1);
     setWaited(false);
-    if (!lang) return setWaited(true);
+    if (!lang || needless) return setWaited(true);
     let cancelled = false;
     const timer = setTimeout(() => !cancelled && setWaited(true), WHOLE_FILE_WAIT_MS);
+    const { baseSha, headSha } = props;
     const read = (sha: string, path: string, side: "old" | "new") =>
-      api.file(sha, path).then(
-        ({ lines }) => (fitsWhole(lines) && agreesWithPatch(hunks, lines, side) ? lines : null),
-        () => null,
-      );
-    // (An added file's patch is the whole file already; a removed one's, too.)
-    void Promise.all([
-      file.status === "added" ? null : read(props.baseSha, file.previousPath ?? file.path, "old"),
-      file.status === "added" || file.status === "removed" ? null : read(props.headSha, file.path, "new"),
-    ]).then(([oldLines, newLines]) => {
+      // (The base side where the diff was taken from: its merge base with the head.)
+      readWholeFile(sha, path, side === "old" ? headSha : undefined).then((lines) => (lines && fitsWhole(lines) && agreesWithPatch(hunks, lines, side) ? lines : null));
+    void Promise.all([read(baseSha, file.previousPath ?? file.path, "old"), read(headSha, file.path, "new")]).then(([oldLines, newLines]) => {
       if (cancelled) return;
-      setWhole({ hunks, old: oldLines, new: newLines });
+      setWhole({ hunks, baseSha, headSha, old: oldLines, new: newLines });
       setWaited(true);
     });
     return () => {
@@ -280,10 +294,11 @@ function DiffBody(props: Props) {
     let cancelled = false;
     const oldBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "add"));
     const newBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "del"));
-    const current = whole?.hunks === hunks ? whole : null;
+    const current = wholeNow;
     const last = (side: "old" | "new") => Math.max(0, ...hunks.flatMap((h) => h.lines.map((l) => (side === "old" ? l.oldNumber : l.newNumber) ?? 0)));
     const oldWhole = current?.old?.slice(0, last("old")) ?? null;
-    const revealedLines = fileLines && fitsWhole(fileLines) && agreesWithPatch(hunks, fileLines, "new") ? fileLines : null;
+    // (Revealed context: the whole file, as before, however long: the user asked to see it.)
+    const revealedLines = fileLines && agreesWithPatch(hunks, fileLines, "new") ? fileLines : null;
     const newWhole = revealedLines ?? current?.new?.slice(0, last("new")) ?? null;
     Promise.all([
       oldWhole ? highlightLines(oldWhole, lang) : null,
@@ -303,16 +318,27 @@ function DiffBody(props: Props) {
     return () => {
       cancelled = true;
     };
-  }, [hunks, lang, fileLines, whole, waited]);
+  }, [hunks, lang, fileLines, wholeNow, waited]);
 
+  // A new patch: the tokens of the old one mustn't be shown on its lines meanwhile.
+  useEffect(() => setTokens({ old: new Map(), new: new Map() }), [hunks]);
+
+  const headShaRef = useRef(props.headSha);
+  headShaRef.current = props.headSha;
   const expand = async (key: string, gap: Gap, all: boolean) => {
     // (The head file read for highlighting is the one wanted: no need to read it again.)
-    let lines = fileLines ?? (whole?.hunks === hunks ? whole.new : null);
+    let lines = fileLines ?? wholeNow?.new ?? null;
     if (lines && !fileLines) setFileLines(lines);
     if (!lines) {
       setLoadingGap(key);
       try {
-        lines = (await api.file(props.headSha, file.path)).lines;
+        const asked = props.headSha;
+        lines = (await api.file(asked, file.path)).lines;
+        // (A push meanwhile: this is the old head's; let it go.)
+        if (asked !== headShaRef.current) {
+          setLoadingGap(null);
+          return;
+        }
         // A final newline isn't a line of its own.
         if (lines.length > 0 && lines[lines.length - 1] === "") lines = lines.slice(0, -1);
         setFileLines(lines);
@@ -627,8 +653,10 @@ function DiffBody(props: Props) {
 /** Code with syntax colors and an optional changed-range highlight. */
 function Code({ text, tokens, range, kind }: { text: string; tokens: Token[] | null; range: [number, number] | null; kind: DiffLine["kind"] }) {
   if (text === "") return <>{"​"}</>;
-  const segments: Array<{ text: string; color?: string; light?: string }> = tokens?.length
-    ? tokens.map((t) => ({ text: t.content, color: t.dark, light: t.light }))
+  // (Tokens of another text, from a highlight still on its way, aren't shown.)
+  const fits = !!tokens?.length && tokens.map((t) => t.content).join("") === text;
+  const segments: Array<{ text: string; color?: string; light?: string }> = fits
+    ? tokens!.map((t) => ({ text: t.content, color: t.dark, light: t.light }))
     : [{ text }];
   if (!range) return <>{segments.map((s, i) => <Seg key={i} {...s} />)}</>;
 

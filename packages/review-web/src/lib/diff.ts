@@ -200,7 +200,8 @@ export function agreesWithPatch(hunks: Hunk[], lines: string[], side: "old" | "n
     h.lines.every((l) => {
       if (l.kind === (side === "old" ? "add" : "del")) return true;
       const number = side === "old" ? l.oldNumber : l.newNumber;
-      return number != null && lines[number - 1] === l.text;
+      // (A CRLF file's last line has no "\r" once read; the patch's does.)
+      return number != null && lines[number - 1]?.replace(/\r$/, "") === l.text.replace(/\r$/, "");
     }),
   );
 }
