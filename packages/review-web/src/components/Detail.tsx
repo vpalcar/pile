@@ -12,7 +12,8 @@ import { Composer } from "./Composer";
 import { AttachButton, AttachmentStrip, useAttachments } from "./Attachments";
 import { FilesPanel } from "./FilesPanel";
 import type { PendingComment } from "./FileDiff";
-import { Markdown } from "./Markdown";
+import { Markdown, MediaExpired } from "./Markdown";
+import { atMostEvery } from "../lib/media";
 import { Picker, type PickerItem } from "./Picker";
 import { NotesProvider, NotesSection } from "./Notes";
 import { RailCell, railWidth } from "./StackRail";
@@ -33,6 +34,14 @@ interface Props {
 export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, currentBranch }: Props) {
   useNow();
   const key = keys.detail(detail.ref);
+  // A new read for media whose signatures ran out: once per 10s for the whole page. It
+  // replaces a poll on its way (that one may come from the server's cache, with the
+  // same signatures); invalidated, it goes past the cache and GitHub signs anew. Not
+  // while an edit is saving (it would undo what's shown meanwhile): the next poll then.
+  const expireMedia = useMemo(() => {
+    const read = atMostEvery(() => void queryClient.invalidateQueries({ queryKey: keys.detail(detail.ref) }), 10_000);
+    return () => queryClient.isMutating() === 0 && read();
+  }, [detail.ref]);
   const toast = useToast();
   const [pending, setPending] = useState<PendingComment[]>([]);
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -157,63 +166,66 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
   };
 
   return (
-    <NotesProvider detail={detail} currentBranch={currentBranch}>
-      {detail.number !== null && (
-        <TopbarSlot>
-          <div className="relative">
-            <Button variant={reviewOpen ? "default" : "primary"} onClick={() => setReviewOpen(!reviewOpen)} data-kbd="r" data-tip="Submit a review">
-              {detail.can.review ? "Review" : "Comment"}
-              {pending.length > 0 && <Pill tone="amber" className="h-4 px-1.5">{pending.length}</Pill>}
-              <ChevronDown size={13} />
-            </Button>
-            {reviewOpen && <ReviewPopover detail={detail} pendingCount={pending.length} onClose={() => setReviewOpen(false)} onSubmit={submitReview} />}
-          </div>
-        </TopbarSlot>
-      )}
-
-      <div data-page="detail" className="mx-auto grid max-w-[1240px] grid-cols-[minmax(0,1fr)_272px] gap-10 px-9 pb-2 pt-9 max-[1080px]:grid-cols-1">
-        <div className="min-w-0">
-          <Header detail={detail} status={status} onSaveTitle={(title) => update.mutateAsync({ change: { title }, optimistic: (d) => ({ ...d, title }), done: "Title saved" })} />
-          {detail.state === "local" && (
-            <Banner>
-              Local branch{detail.local?.unpushed ? ", not on GitHub yet" : ""}. Run <code>pile submit</code> to open a pull request.
-            </Banner>
-          )}
-          {detail.local && detail.local.ahead > 0 && detail.number && (
-            <Banner>
-              {plural(detail.local.ahead, "local commit")} not pushed. Run <code>pile submit</code> to update this PR.
-            </Banner>
-          )}
-          {detail.stack.length > 1 && <StackSection stack={detail.stack} native={detail.nativeStack} trunk={trunk} items={inboxItems} current={status} />}
-          {detail.number !== null && <DescriptionSection detail={detail} onSave={(body, attachments) => update.mutateAsync({ change: { body, attachments }, optimistic: (d) => d, done: "Description saved" })} />}
-          <DiscussionSection detail={detail} inputRef={discussionInput} onCommented={refresh} />
-          <NotesSection local={detail.state === "local"} />
-        </div>
-        <Rail detail={detail} status={status} actions={railActions} />
-      </div>
-
-      <FilesPanel
-        detail={detail}
-        itemKey={refKey(detail.ref)}
-        scrollEl={scrollEl}
-        pending={pending}
-        onAddPending={(c) => {
-          setPending((p) => [...p, { ...c, id: `${Date.now()}-${Math.random()}` }]);
-          toast(
-            <>
-              <MessageSquare size={14} className="text-warn" /> Comment added to your review
-              <Button variant="ghost" size="sm" onClick={() => setReviewOpen(true)}>
-                Finish review
+    // Media whose signatures ran out asks for a new read of the page (see Markdown).
+    <MediaExpired.Provider value={expireMedia}>
+      <NotesProvider detail={detail} currentBranch={currentBranch}>
+        {detail.number !== null && (
+          <TopbarSlot>
+            <div className="relative">
+              <Button variant={reviewOpen ? "default" : "primary"} onClick={() => setReviewOpen(!reviewOpen)} data-kbd="r" data-tip="Submit a review">
+                {detail.can.review ? "Review" : "Comment"}
+                {pending.length > 0 && <Pill tone="amber" className="h-4 px-1.5">{pending.length}</Pill>}
+                <ChevronDown size={13} />
               </Button>
-            </>,
-            { key: "pending" },
-          );
-        }}
-        onRemovePending={(id) => setPending((p) => p.filter((c) => c.id !== id))}
-        initialFile={initialFile}
-        onFileChange={onFileChange}
-      />
-    </NotesProvider>
+              {reviewOpen && <ReviewPopover detail={detail} pendingCount={pending.length} onClose={() => setReviewOpen(false)} onSubmit={submitReview} />}
+            </div>
+          </TopbarSlot>
+        )}
+
+        <div data-page="detail" className="mx-auto grid max-w-[1240px] grid-cols-[minmax(0,1fr)_272px] gap-10 px-9 pb-2 pt-9 max-[1080px]:grid-cols-1">
+          <div className="min-w-0">
+            <Header detail={detail} status={status} onSaveTitle={(title) => update.mutateAsync({ change: { title }, optimistic: (d) => ({ ...d, title }), done: "Title saved" })} />
+            {detail.state === "local" && (
+              <Banner>
+                Local branch{detail.local?.unpushed ? ", not on GitHub yet" : ""}. Run <code>pile submit</code> to open a pull request.
+              </Banner>
+            )}
+            {detail.local && detail.local.ahead > 0 && detail.number && (
+              <Banner>
+                {plural(detail.local.ahead, "local commit")} not pushed. Run <code>pile submit</code> to update this PR.
+              </Banner>
+            )}
+            {detail.stack.length > 1 && <StackSection stack={detail.stack} native={detail.nativeStack} trunk={trunk} items={inboxItems} current={status} />}
+            {detail.number !== null && <DescriptionSection detail={detail} onSave={(body, attachments) => update.mutateAsync({ change: { body, attachments }, optimistic: (d) => d, done: "Description saved" })} />}
+            <DiscussionSection detail={detail} inputRef={discussionInput} onCommented={refresh} />
+            <NotesSection local={detail.state === "local"} />
+          </div>
+          <Rail detail={detail} status={status} actions={railActions} />
+        </div>
+
+        <FilesPanel
+          detail={detail}
+          itemKey={refKey(detail.ref)}
+          scrollEl={scrollEl}
+          pending={pending}
+          onAddPending={(c) => {
+            setPending((p) => [...p, { ...c, id: `${Date.now()}-${Math.random()}` }]);
+            toast(
+              <>
+                <MessageSquare size={14} className="text-warn" /> Comment added to your review
+                <Button variant="ghost" size="sm" onClick={() => setReviewOpen(true)}>
+                  Finish review
+                </Button>
+              </>,
+              { key: "pending" },
+            );
+          }}
+          onRemovePending={(id) => setPending((p) => p.filter((c) => c.id !== id))}
+          initialFile={initialFile}
+          onFileChange={onFileChange}
+        />
+      </NotesProvider>
+    </MediaExpired.Provider>
   );
 }
 

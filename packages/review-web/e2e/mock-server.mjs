@@ -4,6 +4,13 @@ import { createServer } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+const signed = (jwt) => {
+  try {
+    return JSON.parse(Buffer.from(String(jwt).split(".")[1], "base64url").toString());
+  } catch {
+    return {};
+  }
+};
 import { branchDetail, detailFor, fileContents, inbox, options, partialInbox, session } from "./fixtures.mjs";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
@@ -48,6 +55,22 @@ export function startMockServer(port = 0) {
     if (detail) state.served[number] = detail;
     return detail;
   };
+  // /__state?video=SECONDS: #103's description has a video, newly signed on every read
+  // (as GitHub's bodyHTML is), each signature good for SECONDS.
+  const withVideo = (detail, origin, req) => {
+    if (!detail || detail.number !== 103 || !state.video || req.method !== "GET") return detail;
+    // (/__state?expireNext=true: the next read's signatures have already run out, as on a
+    // page shown from a cache older than five minutes.)
+    const ttl = state.expireNext ? -60 : Number(state.video);
+    state.expireNext = false;
+    const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + ttl, n: (state.signed = (state.signed ?? 0) + 1) })).toString("base64url");
+    const src = `${origin}/media/clip.mp4?jwt=h.${payload}.s`;
+    const pic = `${origin}/media/pic.png?jwt=h.${payload}.s`;
+    return {
+      ...detail,
+      bodyHtml: `<p>Recording:</p><video src="${src}" controls muted playsinline data-test-video></video><p><a href="${pic}" data-test-link><img src="${pic}" alt="screenshot" data-test-image></a></p><picture><source srcset="${pic}" media="(min-width: 1px)"><img src="${pic}" alt="themed" data-test-picture></picture>`,
+    };
+  };
   const json = (res, status, body) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -64,6 +87,44 @@ export function startMockServer(port = 0) {
     const path = url.pathname;
 
     if (path === "/__calls") return json(res, 200, state.calls);
+    if (path === "/__media") return json(res, 200, { requests: state.mediaRequests ?? 0, rejected: state.mediaRejected ?? 0, picRequests: state.picRequests ?? 0, picRejected: state.picRejected ?? 0 });
+    // A video behind a short-lived signature, as GitHub serves private repos' uploads: a
+    // jwt whose exp has passed gets 403, and responses come in small ranges so playback
+    // keeps asking for more (like a large file does).
+    if (path === "/media/pic.png") {
+      const { exp, n } = signed(url.searchParams.get("jwt"));
+      state.picRequests = (state.picRequests ?? 0) + 1;
+      if (!exp || exp * 1000 < Date.now() || n <= (state.revokedUpTo ?? 0)) {
+        state.picRejected = (state.picRejected ?? 0) + 1;
+        res.writeHead(403, { "content-type": "text/plain" });
+        return res.end("Signature expired");
+      }
+      res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
+      return res.end(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "media", "pic.png")));
+    }
+    if (path === "/media/clip.mp4") {
+      // (/__state?revoke=1: every signature handed out so far has run out.)
+      const { exp, n } = signed(url.searchParams.get("jwt"));
+      state.mediaRequests = (state.mediaRequests ?? 0) + 1;
+      if (!exp || exp * 1000 < Date.now() || n <= (state.revokedUpTo ?? 0)) {
+        state.mediaRejected = (state.mediaRejected ?? 0) + 1;
+        res.writeHead(403, { "content-type": "text/plain" });
+        return res.end("Signature expired");
+      }
+      // A slow link: the whole clip takes longer to arrive than a signature lasts.
+      await new Promise((r) => setTimeout(r, 700));
+      const video = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "media", "clip.mp4"));
+      const [, from = "", to = ""] = /bytes=(\d*)-(\d*)/.exec(req.headers.range ?? "") ?? [];
+      // ("bytes=-N" is the last N bytes, where an MP4 may keep its index.)
+      const start = from === "" && to !== "" ? Math.max(0, video.length - Number(to)) : Number(from || 0);
+      if (start >= video.length) {
+        res.writeHead(416, { "content-range": `bytes */${video.length}` });
+        return res.end();
+      }
+      const end = Math.min(from === "" && to !== "" ? video.length - 1 : to ? Number(to) : video.length - 1, start + 24_000, video.length - 1);
+      res.writeHead(206, { "content-type": "video/mp4", "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${video.length}`, "content-length": end - start + 1 });
+      return res.end(video.subarray(start, end + 1));
+    }
     // Plays the agent: what `pile notes done <id> -m "..."` writes.
     if (path === "/__agent-reply") {
       const note = state.notes.find((n) => n.id === url.searchParams.get("id")) ?? state.notes.at(-1);
@@ -82,7 +143,9 @@ export function startMockServer(port = 0) {
     }
     if (path === "/__state") {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, fileDown: false, notes: [], reviewed: new Set(), served: {} });
+      // (revoke: every signature handed out so far runs out, now.)
+      if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, fileDown: false, notes: [], reviewed: new Set(), served: {}, video: 0, revokedUpTo: 0, expireNext: false });
       return json(res, 200, { ok: true });
     }
 
@@ -118,7 +181,9 @@ export function startMockServer(port = 0) {
         return json(res, 200, { ...body, groups: body.groups.map((g) => (empty.includes(g.id) ? { ...g, items: [] } : g)) });
       }
       if ((m = api.match(/^\/pr\/(\d+)$/))) {
-        const detail = cachedDetail(Number(m[1]), url.searchParams.has("fresh") || req.method === "PATCH");
+        // (The video is signed anew on every read, cached page or not, as GitHub's would be
+        // on the server's own reads.)
+        const detail = withVideo(cachedDetail(Number(m[1]), url.searchParams.has("fresh") || req.method === "PATCH"), `http://${req.headers.host}`, req);
         if (detail && req.method === "PATCH") {
           const change = await readBody(req);
           state.calls.push({ type: "update", pr: detail.number, ...change });
@@ -272,7 +337,11 @@ export function startMockServer(port = 0) {
     res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream" });
     // Like pile's server: the saved theme is written into the page.
     const theme = state.preferences.theme;
-    if (file.endsWith("index.html") && (theme === "light" || theme === "dark")) return res.end(readFileSync(file, "utf8").replace("<html", `<html data-theme="${theme}"`));
+    // (Its media is signed as GitHub's is: the page is told so.)
+    if (file.endsWith("index.html")) {
+      const attributes = `data-signed-hosts="${req.headers.host}"${theme === "light" || theme === "dark" ? ` data-theme="${theme}"` : ""}`;
+      return res.end(readFileSync(file, "utf8").replace("<html", `<html ${attributes}`));
+    }
     res.end(readFileSync(file));
   });
 
