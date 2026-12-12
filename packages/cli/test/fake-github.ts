@@ -301,7 +301,9 @@ export function fakeGitHub(options: {
     const failing = failures.get(url.pathname);
     if (failing) {
       if (--failing.times <= 0) failures.delete(url.pathname);
-      return new Response(JSON.stringify({ message: "Server error" }), { status: failing.status, headers: { "content-type": "application/json" } });
+      // (A 429 is the quota used up, as GitHub says it.)
+      const quota = failing.status === 429 ? { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "2000000000" } : {};
+      return new Response(JSON.stringify({ message: failing.status === 429 ? "API rate limit exceeded" : "Server error" }), { status: failing.status, headers: { "content-type": "application/json", ...quota } });
     }
     if (!route) return new Response(JSON.stringify({ message: `Not faked: ${url.pathname}` }), { status: 404 });
     const body = JSON.stringify(route[1](url.pathname.match(route[0])!, url));

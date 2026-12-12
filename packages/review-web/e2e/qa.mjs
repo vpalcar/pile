@@ -1557,12 +1557,13 @@ await check("merge when ready: GitHub's refusal shows as a message, and nothing 
   await open("#/pr/101");
   await detailReady();
   const card = page.locator("[data-status-card]");
-  const reread = page.waitForResponse((r) => r.request().method() === "GET" && /\/api\/pr\/101(\?|$)/.test(r.url()), { timeout: 5000 });
+  // (Settled either way, so a failure before it's awaited can't end the run.)
+  const reread = page.waitForResponse((r) => r.request().method() === "GET" && /\/api\/pr\/101(\?|$)/.test(r.url()), { timeout: 5000 }).then(() => true, () => false);
   await card.getByRole("button", { name: "Merge when ready" }).click();
   await toast("Auto-merge isn't allowed in this repository");
   expect((await card.locator("[data-auto-merge-on]").count()) === 0, "still off");
   // The page was behind GitHub: it's read again at once, not at the next poll.
-  await reread;
+  expect(await reread, "the page is read again after the refusal");
   await setState("reset=1");
 });
 await check("merge when ready: says so when the repository has it turned off", async () => {

@@ -204,7 +204,7 @@ module auto_merge {
       ov' = { set: true, on: false, at: now }, othersSince' = false, refused' = false, changedSince' = changedSince, mine' = { set: true, at: now },
     } else all {
       hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, refused' = true, changedSince' = false, mine' = mine,
-      ov' = ov.with("set", false),
+      ov' = if (ov.on) ov.with("set", false) else ov,
     },
     page' = page.with("set", false),
     inbox' = inbox,

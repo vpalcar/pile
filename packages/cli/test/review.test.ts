@@ -845,6 +845,46 @@ describe("auto-merge", () => {
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
   });
 
+  it("doesn't keep its word past the minute on a cached page whose files couldn't be read", async () => {
+    const { fake, service } = await setup();
+    await service.setAutoMerge(4, true);
+    fake.prs[3].autoMerge = null;
+    // REST's quota is used up: the page comes without its files.
+    fake.failOnce("/repos/o/r/pulls/4/files", 429, 100);
+    service.invalidate({ kind: "pr", number: 4 });
+    const page = await service.detail({ kind: "pr", number: 4 });
+    expect([!!page.filesUnavailable, page.autoMerge !== null]).toEqual([true, true]);
+    const overlay = (service as unknown as { autoMerges: Map<number, { at: number }> }).autoMerges;
+    overlay.get(4)!.at -= 61_000;
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+  });
+
+  it("keeps its own cancel when GitHub says it can't turn off what's already off", async () => {
+    const { fake, service } = await setup();
+    await service.setAutoMerge(4, true);
+    await service.setAutoMerge(4, false);
+    // Reads still say it's on; a second cancel (another tab) is refused.
+    fake.prs[3].autoMerge = { method: "SQUASH", by: "me", at: "2026-11-01T00:00:00Z" };
+    fake.freezeSearch({ reads: true });
+    fake.prs[3].autoMerge = null;
+    const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;
+    const real = octokit.graphql as (q: string, v: Record<string, unknown>) => Promise<unknown>;
+    octokit.graphql = Object.assign((q: string, v: Record<string, unknown>) => {
+      if (!q.includes("PullRequestAutoMerge")) return real(q, v);
+      const message = "Can't disable auto-merge for this pull request.";
+      return Promise.reject(Object.assign(new Error(message), { errors: [{ message }] }));
+    }, real);
+    await expect(service.setAutoMerge(4, false)).rejects.toMatchObject({ code: "CANT_DISABLE" });
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+  });
+
+  it("doesn't take GitHub's no while it's still working out the merge state", async () => {
+    const { fake, service } = await setup();
+    fake.prs[3].autoMergeDenied = true;
+    fake.prs[3].mergeState = "UNKNOWN" as never;
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: true });
+  });
+
   it("answers the endpoint with the new state, and rejects a body without it", async () => {
     const seen: Array<[number, boolean]> = [];
     const service = {
