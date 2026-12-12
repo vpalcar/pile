@@ -1235,7 +1235,8 @@ export class ReviewService {
       const size = Number(await this.pile.git.run(["cat-file", "-s", `${at}:${path}`]).catch(() => NaN));
       if (!Number.isFinite(size)) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available locally at ${at}`);
       if (size > forHighlight.maxBytes) throw new ReviewError(413, "FILE_TOO_LARGE", `${path} is too large to highlight whole`);
-      return { path, ref: at, lines: linesOf(await this.pile.git.run(["show", `${at}:${path}`]), true) };
+      // (Empty: no lines; just a newline: one blank line, though git's output is "" for both.)
+      return { path, ref: at, lines: size === 0 ? [] : (await this.pile.git.run(["show", `${at}:${path}`])).replace(/\r$/, "").split("\n") };
     }
     const text = await this.pile.git
       .run(["show", `${ref}:${path}`])

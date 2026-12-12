@@ -15,11 +15,15 @@ import { Markdown } from "./Markdown";
 const WHOLE_FILE_MAX_LINES = 5000;
 const WHOLE_FILE_MAX_CHARS = 300_000;
 /** The same in bytes, for the server (multi-byte text is longer in bytes). */
-const WHOLE_FILE_MAX_BYTES = 4 * WHOLE_FILE_MAX_CHARS;
+const WHOLE_FILE_MAX_BYTES = 2 * WHOLE_FILE_MAX_CHARS;
 /** How long highlighting waits for the whole files before going hunk by hunk. */
 const WHOLE_FILE_WAIT_MS = 500;
-/** Lines above each hunk highlighted with it, for what's open where it starts. */
-const HIGHLIGHT_WINDOW = 400;
+/**
+ * Lines above each hunk highlighted with it, for what's open where it starts: all of
+ * them (a window could start inside a docstring and get every quote after it wrong;
+ * whole files are capped, so it's bounded).
+ */
+const HIGHLIGHT_WINDOW = Infinity;
 
 /** The line ranges (1-based, inclusive) to highlight on one side: each hunk with a window above, joined where they meet. */
 function hunkSpans(hunks: Hunk[], side: "old" | "new", window: number): Array<[number, number]> {
@@ -55,8 +59,9 @@ function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promi
     // Read locally only, and only when small enough (see the server's file()).
     // (Too large stays so; not there (yet: a commit fetched since, say) is asked again
     // after a minute; any other failure at once.)
+    // (One that doesn't fit is kept as nothing, not as its lines.)
     read = api.file(sha, path, { maxBytes: WHOLE_FILE_MAX_BYTES, mergeBaseWith }).then(
-      ({ lines }) => lines,
+      ({ lines }) => (fitsWhole(lines) ? lines : null),
       (error: { status?: number }) => {
         if (error.status === 404) setTimeout(() => wholeFiles.get(key) === read && wholeFiles.delete(key), 60_000);
         else if (error.status !== 413) wholeFiles.delete(key);
@@ -335,8 +340,7 @@ function DiffBody(props: Props) {
     const newBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "del"));
     // (Revealed context: the whole file, as before, however long: the user asked to see it.)
     const revealedLines = fileLines && agreesWithPatch(hunks, fileLines, "new") ? fileLines : null;
-    // Otherwise a window of the whole file above each hunk: enough to know what's open
-    // where it starts, without highlighting thousands of lines above it.
+    // Otherwise the whole file from its first line to the last hunk's end.
     const oldSource = wholeNow?.old ?? null;
     const newSource = wholeNow?.new ?? null;
     const windowed = (lines: string[] | null, side: "old" | "new") =>
