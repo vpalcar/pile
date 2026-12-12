@@ -874,6 +874,19 @@ describe("auto-merge", () => {
     expect((await row(false)).autoMerge).toBe(true);
   });
 
+  it("dates an inbox by its own read, not by an older PR list kept for pages", async () => {
+    const { fake, service, inboxItem } = await setup();
+    // The shared PR list is read now, and kept (nothing changes it).
+    await service.inbox({ fresh: true });
+    later(60_000);
+    // A page read says off; turned on elsewhere a while later.
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+    fake.prs[3].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
+    later(READ_LAG_MS);
+    // The inbox's own read, made now, says on.
+    expect((await inboxItem(4))!.autoMerge).toBe(true);
+  });
+
   it("is off once our PR is a draft again, even while reads still have it on", async () => {
     const { fake, service, inboxItem } = await setup();
     await service.setAutoMerge(4, true);

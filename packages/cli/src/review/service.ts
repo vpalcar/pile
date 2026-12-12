@@ -615,15 +615,20 @@ export class ReviewService {
   }
 
   private async loadInbox(enrich: boolean): Promise<Inbox> {
-    // (The shared PR list may be up to OPEN_PRS_MS older than this.)
-    const readAt = Math.min(Date.now(), this.openPRs?.at ?? Infinity);
+    // When its PR list was read: now, or when the shared list was if that's used (it's kept
+    // up to OPEN_PRS_MS). (See AutoMergeSeen: an inbox dated too early can't show a change.)
+    let readAt = Date.now();
+    const sharedList = () => {
+      if (this.openPRs && Date.now() - this.openPRs.at <= OPEN_PRS_MS) readAt = Math.min(readAt, this.openPRs.at);
+      return this.listOpenPRs();
+    };
     // (Set again by the GraphQL full pass if it misses checks; no other pass can.)
     if (enrich) this.inboxIncomplete = false;
     // Over GraphQL the full inbox is the slower second pass (sizes and checks); the
     // quick one is the shared list of your PRs and review requests.
     // The full pass already has everything the quick list has, so it replaces it.
     // (Both lists come through the newest states known: see writes.ts.)
-    const prsP = enrich && this.graphql() && !this.searchUnreliable ? this.fullInboxGraphQL().catch(() => this.listOpenPRs()) : this.listOpenPRs();
+    const prsP = enrich && this.graphql() && !this.searchUnreliable ? this.fullInboxGraphQL().catch(sharedList) : sharedList();
     const [prs, refs, currentBranch] = await Promise.all([prsP, this.pile.git.getRefs(), this.pile.git.getCurrentBranch()]);
     const viewer = await this.viewer();
     const fromGraphQL = this.graphql() && this.inboxNodes.size + prs.length > 0 && prs.every((p) => this.inboxNodes.has(p.number));
