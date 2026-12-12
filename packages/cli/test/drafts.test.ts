@@ -248,6 +248,22 @@ describe("DraftStore", () => {
     expect(existsSync(drafts.folder("a"))).toBe(false);
   });
 
+  it("brings back what a killed submit left aside beside a draft started again since", async () => {
+    const drafts = store();
+    const shot = await drafts.addAsset("a", "shot.png", upload(3));
+    drafts.save("a", { title: "t", body: `![s](./${shot.name})` });
+    const aside = `${drafts.folder("a")}.removing-dead`;
+    renameSync(drafts.folder("a"), aside);
+    // Typed again within the window: a new folder, holding only the text.
+    drafts.save("a", { title: "t", body: `![s](./${shot.name}) and more` });
+    const old = new Date(Date.now() - 5 * 60_000);
+    utimesSync(aside, old, old);
+    const now = drafts.get("a");
+    expect(now.body).toMatch(/and more$/);
+    expect(now.assets.map((f) => f.name)).toEqual([shot.name]);
+    expect(existsSync(aside)).toBe(false);
+  });
+
   it("notes the PR it was opened as, until the draft goes", () => {
     const drafts = store();
     drafts.save("a", { title: "t", body: "b" });

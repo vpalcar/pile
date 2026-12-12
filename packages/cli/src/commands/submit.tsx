@@ -390,9 +390,14 @@ export function SubmitCommand({
                 draft: draft ?? false,
               });
               // (Noted first, so a submit cut off from here on picks up where this one stopped.)
-              if (saved && bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: createBody, title: prTitle, ...(content.titleFrom === "flag" ? { titleByFlag: true } : {}) });
-              // (The PR exists: a reviewer request that fails is said, not taken for a failed create.)
+              // (A disk that won't take the note doesn't undo the PR: finishing goes on without it.)
               let warning: string | undefined;
+              try {
+                if (saved && bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: createBody, title: prTitle, ...(content.titleFrom === "flag" ? { titleByFlag: true } : {}) });
+              } catch (error) {
+                warning = `Couldn't note #${pr.number} in the draft (${error instanceof Error ? error.message : String(error)}): if its files don't go up now, add them on GitHub`;
+              }
+              // (The PR exists: a reviewer request that fails is said, not taken for a failed create.)
               if (reviewers && reviewers.length > 0) {
                 await github.prs.requestReviewers(pr.number, reviewers).catch((error: unknown) => {
                   warning = `Couldn't request ${reviewers.join(", ")} on #${pr.number}: ${error instanceof Error ? error.message : String(error)}`;
@@ -411,8 +416,10 @@ export function SubmitCommand({
                 const found = await github.prs.findByBranch(branch).catch(() => null);
                 if (found) {
                   // (Best effort, as for a PR found up front: a failure here doesn't sink the other branches.)
-                  if (found.base.ref !== baseBranch) await github.prs.update({ number: found.number, base: baseBranch }).catch(() => {});
-                  if (reviewers && reviewers.length > 0) await github.prs.requestReviewers(found.number, reviewers).catch(() => {});
+                  const said: string[] = [];
+                  const say = (what: string) => (error: unknown) => void said.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+                  if (found.base.ref !== baseBranch) await github.prs.update({ number: found.number, base: baseBranch }).catch(say(`#${found.number} wasn't moved onto ${baseBranch}`));
+                  if (reviewers && reviewers.length > 0) await github.prs.requestReviewers(found.number, reviewers).catch(say(`Couldn't request ${reviewers.join(", ")} on #${found.number}`));
                   // (--body is for the PR however it was found, as on the existing-PR path; it
                   // replaces the description a draft would finish.)
                   const newBody = branch === current ? body : undefined;
@@ -427,7 +434,8 @@ export function SubmitCommand({
                     });
                   }
                   const spent = newBody === undefined ? await finishOpen(branch, found, contentFor(branch)) : null;
-                  return { branch, prNumber: found.number, prUrl: found.html_url, created: false, ...(spent ? { draft: spent } : {}), ...(warning ? { warning } : {}) };
+                  if (warning) said.push(warning);
+                  return { branch, prNumber: found.number, prUrl: found.html_url, created: false, ...(spent ? { draft: spent } : {}), ...(said.length > 0 ? { warning: said.join("; ") } : {}) };
                 }
               }
               if (!isNetworkError(prErr)) throw prErr;

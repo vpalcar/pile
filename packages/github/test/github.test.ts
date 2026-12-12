@@ -578,7 +578,7 @@ describe("OfflineQueueProcessor: a queued create_pr", () => {
       requestReviewers: async (n: number, r: string[]) => void calls.push({ n, r }),
     } as never;
     const result = await new OfflineQueueProcessor({ prs, cache, maxRetries: 3 }).process(op({ branch: "a", title: "T", body: "B", base: "main", reviewers: ["bob"] }) as never, () => {}, () => {});
-    expect(result.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true } });
+    expect(result.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true, note: expect.stringMatching(/#7 was already open for a, so the queued PR wasn't opened \(and bob weren't asked\)/) } });
     // Not retargeted to the base it was queued with (out of date by now, perhaps), nor asked again.
     expect(calls).toEqual([]);
     // One an earlier try of the op opened (it says what the op does) gets the reviewers that try missed.

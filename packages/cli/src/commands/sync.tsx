@@ -350,7 +350,7 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
         <Box flexDirection="column">
           <SuccessMessage>Sync complete</SuccessMessage>
           {queueResult &&
-            (queueResult.processed > 0 || queueResult.failed > 0) && (
+            (queueResult.processed > 0 || queueResult.failed > 0 || (queueResult.notes?.length ?? 0) > 0 || (queueResult.drafts?.length ?? 0) > 0) && (
               <Box flexDirection="column" marginTop={1}>
                 <Text color="gray">Pending operations:</Text>
                 <Text color="green">

@@ -119,13 +119,15 @@ export class DraftStore {
    */
   private recover(branch: string): void {
     const folder = this.folder(branch);
-    if (existsSync(folder)) return;
     const stale = this.asides(branch).filter((a) => a.age >= STALLED_UPLOAD_MS);
-    if (stale.length === 0) return;
-    try {
-      renameSync(stale[0].path, folder);
-    } catch {
-      // (Another process got there first.)
+    for (const aside of stale) {
+      try {
+        // (Started again meanwhile, a save say: what's in the aside comes back beside it.)
+        if (existsSync(folder)) this.mergeBack(aside.path, folder);
+        else renameSync(aside.path, folder);
+      } catch {
+        // (Another process got there first.)
+      }
     }
   }
 

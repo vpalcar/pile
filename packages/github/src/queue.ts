@@ -127,7 +127,9 @@ export class OfflineQueueProcessor {
       // now). One an earlier try of this op opened (it says what the op does) still gets the
       // reviewers that try didn't get to.
       const ours = (open.title === payload.title && (open.body ?? "") === String(payload.body ?? "")) || !!this.ownsPR?.(payload.branch as string, open.number);
-      const note = ours ? await this.askReviewers(open.number, payload.reviewers) : undefined;
+      const note = ours
+        ? await this.askReviewers(open.number, payload.reviewers)
+        : `#${open.number} was already open for ${String(payload.branch)}, so the queued PR wasn't opened${Array.isArray(payload.reviewers) && payload.reviewers.length > 0 ? ` (and ${payload.reviewers.join(", ")} weren't asked)` : ""}`;
       this.cache.cachePR(open);
       return { number: open.number, title: open.title, body: open.body, existed: true, ...(note ? { note } : {}) };
     }
