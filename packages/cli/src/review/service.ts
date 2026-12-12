@@ -1566,8 +1566,10 @@ export class ReviewService {
       request = enabled ? await enableAutoMerge(this.octokit!, nodeId, detail.merge.method) : await disableAutoMerge(this.octokit!, nodeId);
     } catch (error) {
       // GitHub knew better than our read (it can be merged now, say): the page reads it anew.
-      // Our own earlier change still stands over lagging reads: no refusal contradicts it
-      // ("can't disable" means it's on, and merging; turning off what's off isn't refused).
+      // Our own earlier change stands over lagging reads, unless the refusal says otherwise:
+      // "can't disable" means it's on (turning off what's off isn't refused), so an earlier
+      // cancel of ours is out of date (someone turned it on again).
+      if (error instanceof PileGitHubError && error.code === "CANT_DISABLE" && this.autoMerges.get(number)?.autoMerge === null) this.autoMerges.delete(number);
       this.invalidate({ kind: "pr", number });
       throw cleanGitHubError(error);
     }

@@ -525,8 +525,9 @@ describe("auto-merge", () => {
   it("doesn't take a rate limit on GraphQL for GraphQL being blocked", () => {
     const limited = Object.assign(new Error("You have exceeded a secondary rate limit - https://docs.github.com/graphql/overview/rate-limits-and-node-limits-for-the-graphql-api"), { status: 403 });
     expect(isGraphQLUnavailable(limited)).toBe(false);
-    const linked = Object.assign(new Error("Resource not accessible - https://docs.github.com/graphql"), { status: 403 });
-    expect(isGraphQLUnavailable(linked)).toBe(false);
+    // (A refusal that names GraphQL only in its link still counts: a proxy may answer so.)
+    const linked = Object.assign(new Error("Forbidden - https://docs.github.com/graphql"), { status: 403 });
+    expect(isGraphQLUnavailable(linked)).toBe(true);
     const named = Object.assign(new Error("GraphQL rate limit exceeded"), { status: 403 });
     expect(isGraphQLUnavailable(named)).toBe(false);
   });

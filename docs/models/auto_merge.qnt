@@ -205,8 +205,9 @@ module auto_merge {
       ov' = { set: true, on: false, at: now }, othersSince' = false, refused' = false, changedSince' = changedSince, mine' = { set: true, at: now },
     } else all {
       hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, refused' = true, changedSince' = false, mine' = mine,
-      // ("Can't disable": it's on, and merging. Nothing against our own change: kept.)
-      ov' = if (DROP_ANY) ov.with("set", false) else ov,
+      // ("Can't disable": it's on, and merging. Our own "on" is kept; our own "off" is out of
+      // date, and dropped.)
+      ov' = if (DROP_ANY or not(ov.on)) ov.with("set", false) else ov,
     },
     page' = page.with("set", false),
     inbox' = inbox,

@@ -879,14 +879,12 @@ describe("auto-merge", () => {
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });
 
-  it("keeps its own cancel when a later cancel is refused", async () => {
+  it("follows GitHub when a later cancel is refused: it's on again (someone turned it back on)", async () => {
     const { fake, service } = await setup();
     await service.setAutoMerge(4, true);
     await service.setAutoMerge(4, false);
-    // Reads still say it's on; a second cancel (another tab) is refused.
-    fake.prs[3].autoMerge = { method: "SQUASH", by: "me", at: "2026-11-01T00:00:00Z" };
-    fake.freezeSearch({ reads: true });
-    fake.prs[3].autoMerge = null;
+    // Turned on again elsewhere; our next cancel is refused (it's merging).
+    fake.prs[3].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
     const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;
     const real = octokit.graphql as (q: string, v: Record<string, unknown>) => Promise<unknown>;
     octokit.graphql = Object.assign((q: string, v: Record<string, unknown>) => {
@@ -895,7 +893,7 @@ describe("auto-merge", () => {
       return Promise.reject(Object.assign(new Error(message), { errors: [{ message }] }));
     }, real);
     await expect(service.setAutoMerge(4, false)).rejects.toMatchObject({ code: "CANT_DISABLE" });
-    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toMatchObject({ enabledBy: "dev1" });
   });
 
   it("doesn't take GitHub's no while it's still working out the merge state", async () => {

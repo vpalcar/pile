@@ -25,9 +25,8 @@ function errorStatus(error: unknown): number | undefined {
  * reject every GraphQL request with a 403, whatever the token.
  */
 export function isGraphQLUnavailable(error: unknown): boolean {
-  // (Not the link Octokit adds to its message, which may be GraphQL's docs; nor a rate
-  // limit, which GitHub also answers with a 403.)
-  const message = (error instanceof Error ? error.message : String(error)).replace(/ - https?:\S*$/, "");
+  // (Not a rate limit, which GitHub also answers with a 403, and whose docs link names GraphQL.)
+  const message = error instanceof Error ? error.message : String(error);
   return errorStatus(error) === 403 && /graphql/i.test(message) && !/rate limit/i.test(message);
 }
 
