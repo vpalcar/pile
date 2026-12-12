@@ -106,6 +106,9 @@ export function useDetail(ref: ItemRef | null) {
     refetchInterval: (query) => {
       if (query.state.data?.refreshing) return 2000;
       if (checksRunning(query.state.data)) return 15_000;
+      // (Until the re-read has happened: a slow first load, or an edit, may have delayed it.)
+      const opened = ref ? openedPages.get(refKey(ref)) : undefined;
+      if (opened && !opened.reread) return Math.max(1000, opened.at + 16_000 - Date.now());
       const sinceOpened = Date.now() - openedAt;
       return sinceOpened < 16_000 ? 16_000 - sinceOpened : 60_000;
     },

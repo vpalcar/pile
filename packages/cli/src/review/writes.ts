@@ -39,12 +39,13 @@ interface Known {
 
 /**
  * What's known about a PR is forgotten this long after it was first seen: by then every
- * read has caught up. Merges are never forgotten, nor our own changes until a newer read
- * has agreed (a cached snapshot from before them may still be served: after a failed
- * rebuild, say).
+ * read has caught up. Merges, and our own changes no newer read has agreed with, are kept
+ * longer: a cached snapshot from before them may still be served (after rebuilds failed
+ * for want of quota, say, which comes back within the hour).
  */
 const KEEP_MS = 10 * 60_000;
-const expired = (known: Known) => Date.now() - known.at > KEEP_MS && !known.mergedAt && (!known.ours || !!known.confirmed);
+const KEEP_LONG_MS = 60 * 60_000;
+const expired = (known: Known) => Date.now() - known.at > (known.mergedAt || (known.ours && !known.confirmed) ? KEEP_LONG_MS : KEEP_MS);
 /**
  * Reads without a time (GitHub's stack listing) can't be ordered: they get our own change
  * only this soon after it was made, the most GitHub's reads were seen to lag.
@@ -107,14 +108,6 @@ export class Writes {
     // (Dated as what it is: the newer state, so whoever compares times picks it.)
     const updated_at = Number.isFinite(known.version) ? (known.updatedAt ?? new Date(known.version).toISOString()) : pr.updated_at;
     return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at };
-  }
-
-  /**
-   * Forgets what reads taught (an explicit refresh reads everything again); keeps our own
-   * changes, and merges (final: a lagging read mustn't bring one back).
-   */
-  forgetReads(): void {
-    for (const [number, known] of this.known) if (!known.ours && !known.mergedAt) this.known.delete(number);
   }
 
   /** Open PRs, as they are now: merged and closed ones drop out. Forgets what's gone quiet. */

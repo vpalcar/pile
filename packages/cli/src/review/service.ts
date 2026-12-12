@@ -67,6 +67,8 @@ const STACK_LINKS_MS = 60_000;
 const OPEN_PRS_MS = 15_000;
 /** After a background refresh fails (quota, outage), the cached answer stands this long. */
 const RETRY_FAILED_MS = 30_000;
+/** How long a read still on its way is shared before another is started. */
+const PENDING_SHARE_MS = 60_000;
 const PENDING_CHECKS_MS = 60_000;
 /** How often the inbox is rebuilt from GitHub; much less often when the quota runs low. */
 const INBOX_FRESH_MS = 20_000;
@@ -305,7 +307,9 @@ export class ReviewService {
     if (failedAt !== undefined && Date.now() - failedAt >= RETRY_FAILED_MS) this.refreshFailed.delete(key);
     const waiting = this.refreshing.has(key) || this.refreshFailed.has(key);
     // (A read still on its way counts as fresh: one read at a time.)
-    if (hit && ((hit.pending && age < staleMs) || age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
+    // A read on its way is shared (rather than starting another), for up to a minute: one
+    // that takes longer has likely hung, and is replaced.
+    if (hit && ((hit.pending && age < Math.min(staleMs, PENDING_SHARE_MS)) || age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
     const next = load();
     const entry: { at: number; value: Promise<unknown>; pending?: boolean } = { at: Date.now(), value: next, pending: true };
     // Its age counts from when it was read, not when reading started (a slow read is fresh).
@@ -361,6 +365,8 @@ export class ReviewService {
       this.recentReads.delete(`pr/${ref.number}`);
       this.recentReads.delete(`reviews/${ref.number}`);
     }
+    // And the open-PR list it's built from (one quick query).
+    this.openPRs = null;
   }
 
   /**
@@ -370,8 +376,6 @@ export class ReviewService {
   refreshAll(): void {
     this.invalidate();
     this.inboxFailedAt = -Infinity;
-    // What reads taught is read again; only our own changes are kept (reads may still lag them).
-    this.writes.forgetReads();
     this.stackLinks.clear();
     this.stackExtras.clear();
     for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/")) this.forget(key);
@@ -541,6 +545,8 @@ export class ReviewService {
   }
 
   private async loadInbox(enrich: boolean): Promise<Inbox> {
+    // (Set again by the GraphQL full pass if it misses checks; no other pass can.)
+    if (enrich) this.inboxIncomplete = false;
     // Over GraphQL the full inbox is the slower second pass (sizes and checks); the
     // quick one is the shared list of your PRs and review requests.
     // The full pass already has everything the quick list has, so it replaces it.
@@ -931,6 +937,9 @@ export class ReviewService {
       const found = entry.ref.kind === "pr" ? byNumber.get(entry.ref.number) : undefined;
       const listed = found && this.writes.apply(found);
       if (!listed || entry.state === "merged" || entry.state === "closed") return entry;
+      // The state the blockers below are judged on (a timed read, through the overlay),
+      // rather than an untimed stack listing's.
+      entry = { ...entry, state: prState(listed) };
       const node = this.inboxNodes.get(listed.number) ?? this.stackNodes.get(listed.number);
       if (node) {
         // From the inbox query: no requests.
