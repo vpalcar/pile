@@ -46,3 +46,14 @@ describe("readiness with required checks", () => {
     expect(readiness({ state: "open", decision: "approved", checks: checks(1, undefined) }).label).toBe("Checks failing");
   });
 });
+
+describe("readiness with checks not all read", () => {
+  it("never says ready when the required checks couldn't be judged", () => {
+    const none = { state: "none", total: 0, passed: 0, failed: 0, pending: 0 } as InboxItem["checks"];
+    expect(readiness({ state: "open", decision: "approved", checks: none }).label).toBe("Ready to merge");
+    const unread = { ...none!, unread: true };
+    const status = readiness({ state: "open", decision: "approved", checks: unread });
+    expect(status.label).toBe("Approved");
+    expect(status.detail).toMatch(/couldn't all be read/);
+  });
+});

@@ -63,7 +63,7 @@ export const checksRunning = (detail: Detail | undefined) =>
   // (Only checks actually running: a required one that never reports, a renamed job
   // GitHub keeps "expected", would keep the page polling for good. The minute's poll
   // finds one that starts late.)
-  !!detail && (detail.checks.some((c) => c.state === "pending") || detail.stack.some((e) => e.checks?.state === "pending"));
+  !!detail && (detail.checks.some((c) => c.state === "pending" && !c.expected) || detail.stack.some((e) => e.checks?.state === "pending"));
 
 /**
  * A PR or branch page. An invalidated one (after a change, or a manual refresh) asks

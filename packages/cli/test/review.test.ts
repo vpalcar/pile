@@ -1464,7 +1464,11 @@ describe("required checks (as GitHub merges)", () => {
     withChecks(fake, 1, [["build", "success"], ["test", "failure"]]);
     expect((await page(fake, 1)).merge!.single.blockers).toEqual(["Required check failing: test"]);
     withChecks(fake, 1, [["build", "success"], ["test", "success"]]);
-    expect((await page(fake, 1)).merge!.single.blockers).toEqual(["Waiting for required check: e2e"]);
+    const detail = await page(fake, 1);
+    expect(detail.merge!.single.blockers).toEqual(["Waiting for required check: e2e"]);
+    // Listed among its checks, as GitHub lists it ("Expected"), without counting as reported.
+    expect(detail.checks.filter((c) => c.expected)).toEqual([expect.objectContaining({ name: "e2e", state: "pending", required: true })]);
+    expect(detail.checksSummary.total).toBe(2);
   });
 
   it("judges each PR of a stack by the trunk's required checks", async () => {
@@ -1505,9 +1509,50 @@ describe("required checks (as GitHub merges)", () => {
     const detail = await page(fake, 2);
     // Not blocked as a PR (its CI runs once it's on the trunk)...
     expect(detail.merge!.single.blockers).toEqual([]);
+    expect(detail.checks.filter((c) => c.expected)).toEqual([expect.objectContaining({ name: "build", state: "none" })]);
     expect(detail.merge!.stack!.warnings.join(" ")).toContain("not run yet");
     // ...but merged one by one, GitHub would refuse it right after moving it: say so.
     expect(detail.merge!.stack!.blockers).toEqual(["#2: Required check not run yet: build (merge from the bottom, one PR at a time)"]);
+  });
+
+  it("waits for required checks never run on a PR in a GitHub stack, on its page and its inbox row (GitHub judges it as on the trunk)", async () => {
+    // #2 sits on #1 in a GitHub stack; its CI (only for PRs into main) never ran.
+    const fake = fakeGitHub({ prs: 12, required: ["build"], nativeStacks: [[1, 2, 3]] });
+    withChecks(fake, 1, [["build", "success"]]);
+    withChecks(fake, 2, []);
+    for (const p of fake.prs.slice(0, 3)) p.author = "me";
+    const detail = await page(fake, 2);
+    expect(detail.checksSummary.required).toMatchObject({ waiting: ["build"] });
+    expect(detail.merge!.stack!.blockers).toEqual(["#2: Waiting for required check: build"]);
+    // ...and as a PR below the one whose page it is.
+    withChecks(fake, 3, [["build", "success"]]);
+    expect((await page(fake, 3)).merge!.stack!.blockers).toEqual(["#2: Waiting for required check: build"]);
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    await service.inbox();
+    const row = (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 2)!;
+    expect(row.checks?.required).toMatchObject({ waiting: ["build"] });
+    expect(row.checks?.required?.unreported).toBeUndefined();
+  });
+
+  it("re-reads an inbox row in a GitHub stack waiting on a required check, and sees it pass (REST inbox)", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build"], nativeStacks: [[1, 2, 3]], graphql: false });
+    withChecks(fake, 1, [["build", "success"]]);
+    withChecks(fake, 2, []);
+    for (const p of fake.prs.slice(0, 3)) p.author = "me";
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const row = async () => (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 2)!;
+    await service.inbox();
+    expect((await row()).checks?.required?.waiting).toEqual(["build"]);
+    // It reports on the same head commit: nothing else about the PR changes. (A PR last
+    // changed long ago is looked at again every few minutes.)
+    withChecks(fake, 2, [["build", "success"]]);
+    const realNow = Date.now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 5 * 60_000 + 1_000);
+    try {
+      expect((await row()).checks?.required?.waiting).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("reads check names right when GitHub answers 'not modified' (a cached, paginated list)", async () => {
@@ -1602,6 +1647,74 @@ describe("required checks (as GitHub merges)", () => {
     await service.inbox();
     const row = (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!;
     expect(row.checks?.required?.waiting ?? []).toEqual([]);
+    fake.recover();
+  });
+
+  it("counts an inbox row's optional failures by name, as its page does, where GitHub's merge state settled it", async () => {
+    // lint (optional) fails in two runs (matrix legs): one check by name, not two.
+    const fake = fakeGitHub({ prs: 12, required: ["build"] });
+    withChecks(fake, 1, [["build", "success"], ["lint", "failure"], ["lint", "failure"]]);
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    await service.inbox();
+    const row = (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!;
+    // (Still settled by GitHub's merge state: mergeable.)
+    expect(row.checks?.required).toEqual({ failing: [], waiting: [], optionalFailing: 1 });
+    expect((await page(fake, 1)).merge!.single.warnings).toEqual(["1 optional check failing (not required to merge)"]);
+  });
+
+  it("reads the trunk's rules alongside the inbox's PR list, not after it", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build"] });
+    const events: string[] = [];
+    fake.github.client.api.hook.wrap("request", async (request, options) => {
+      const name = String(options.url).includes("/branches/") ? "rules" : String(options.url).includes("graphql") || String(options.url).endsWith("/pulls") ? "list" : "other";
+      events.push(`${name}:start`);
+      try {
+        return await request(options);
+      } finally {
+        events.push(`${name}:end`);
+      }
+    });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    await service.inbox({ fresh: true });
+    const lastList = events.lastIndexOf("list:end");
+    expect(events.indexOf("rules:start")).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf("rules:start")).toBeLessThan(lastList);
+  });
+
+  it("judges an inbox row into a release branch by that branch's rules, as its page does", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build"] });
+    fake.prs[0].base = "release/1";
+    withChecks(fake, 1, [["build", "success"], ["lint", "failure"]]);
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    await service.inbox();
+    const row = (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!;
+    expect(row.checks?.required).toMatchObject({ failing: [], waiting: [] });
+    const detail = await page(fake, 1);
+    expect(detail.checksSummary.required).toMatchObject({ failing: [], waiting: [] });
+  });
+
+  it("doesn't call an inbox row's or page's checks judged when they couldn't be read (rules requiring some)", async () => {
+    // GitHub: BLOCKED (here: the required check isn't known to have passed). Check runs refused.
+    const fake = fakeGitHub({ prs: 12, required: ["build"] });
+    withChecks(fake, 1, []);
+    fake.prs[0].mergeState = "BLOCKED";
+    fake.failOnce(`/repos/o/r/commits/${fake.prs[0].sha}/check-runs`, 403, 1000);
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    await service.inbox();
+    const row = (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!;
+    expect(row.checks?.unread).toBe(true);
+    const rest = fakeGitHub({ prs: 12, required: ["build"], graphql: false });
+    withChecks(rest, 1, [["build", "success"]]);
+    rest.failOnce(`/repos/o/r/commits/${rest.prs[0].sha}/check-runs`, 403, 1000);
+    expect((await page(rest, 1)).checksSummary.unread).toBe(true);
+    // (The inbox over REST too.)
+    const restService = new ReviewService(await createPile(createCliRepo().dir), rest.github);
+    await restService.inbox();
+    expect((await restService.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!.checks?.unread).toBe(true);
+    // Nothing required: nothing to judge, so not marked.
+    const open = fakeGitHub({ prs: 12, graphql: false });
+    open.failOnce(`/repos/o/r/commits/${open.prs[0].sha}/check-runs`, 403, 1000);
+    expect((await page(open, 1)).checksSummary.unread).toBeUndefined();
     fake.recover();
   });
 

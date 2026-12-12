@@ -30,7 +30,7 @@ export interface FakePR {
   merged?: boolean;
   /** Set once someone turns on auto-merge (merge when ready). */
   autoMerge?: { method: "MERGE" | "SQUASH" | "REBASE"; by: string; at: string } | null;
-  checks: Array<{ name: string; status: "completed" | "in_progress"; conclusion: string | null }>;
+  checks: Array<{ name: string; status: "completed" | "in_progress"; conclusion: string | null; /** The reporting app's id. */ app?: number }>;
 }
 
 export function fakeGitHub(options: {
@@ -43,6 +43,8 @@ export function fakeGitHub(options: {
   nativeStacks?: number[][];
   /** The trunk's required checks (branch protection); null: hidden from this token. Default: unprotected. */
   required?: string[] | null;
+  /** The app that must report a required check, by name (branch protection's `checks[].app_id`). */
+  requiredApps?: Record<string, number>;
   /** The repository's "Allow auto-merge" setting (default: allowed). */
   allowAutoMerge?: boolean;
   /** GraphQL down (a 502) rather than blocked (a 403). */
@@ -95,7 +97,7 @@ export function fakeGitHub(options: {
     updated_at: p.updatedAt,
     created_at: p.updatedAt,
     html_url: `https://github.com/o/r/pull/${p.number}`,
-    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: mergeState(p) !== "DIRTY", mergeable_state: mergeState(p).toLowerCase(), stack: null } : {}),
+    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: mergeState(p) !== "DIRTY", mergeable_state: mergeState(p).toLowerCase(), stack: stackOf(p.number) } : {}),
   });
 
   /** GitHub's search index trails writes: while set, searches answer from this snapshot. */
@@ -110,6 +112,13 @@ export function fakeGitHub(options: {
       base: { ref: trunk },
       pull_requests: numbers.map((n) => ({ number: n, title: `PR ${n}`, state: "open", draft: !!stackView()[n - 1].draft, merged_at: null, head: { ref: prs[n - 1].head } })),
     }));
+  /** The native stack a PR is in, as REST's PR read gives it. */
+  const stackOf = (number: number) => {
+    const i = (options.nativeStacks ?? []).findIndex((numbers) => numbers.includes(number));
+    if (i < 0) return null;
+    const numbers = options.nativeStacks![i];
+    return { number: 100 + i, position: numbers.indexOf(number) + 1, size: numbers.length, base: { ref: trunk } };
+  };
   const failures = new Map<string, { status: number; times: number }>();
   const failOnce = (path: string, status: number, times = 1) => failures.set(path, { status, times });
   const routes: Array<[RegExp, (m: RegExpMatchArray, url: URL) => unknown]> = [
@@ -120,7 +129,7 @@ export function fakeGitHub(options: {
         ? { protected: false }
         : options.required === null
           ? { protected: true }
-          : { protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: "non_admins", contexts: options.required } } }],
+          : { protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: "non_admins", contexts: options.required, checks: options.required.map((context) => ({ context, app_id: options.requiredApps?.[context] ?? null })) } } }],
     [/^\/repos\/o\/r\/rules\/branches\/([^/]+)$/, () => []],
     [/^\/repos\/o\/r$/, () => ({ allow_auto_merge: allowAutoMerge, default_branch: trunk })],
     // A file at a commit that isn't local (JSON: with its blob sha).
@@ -139,7 +148,7 @@ export function fakeGitHub(options: {
     [/^\/repos\/o\/r\/issues\/(\d+)\/comments$/, () => []],
     [/^\/repos\/o\/r\/commits\/([^/]+)\/check-runs$/, (m) => {
       const p = prs.find((x) => x.sha === m[1]);
-      return { total_count: p?.checks.length ?? 0, check_runs: (p?.checks ?? []).map((c, i) => ({ id: i + 1, name: c.name, status: c.status, conclusion: c.conclusion, started_at: null, completed_at: null, output: { title: null }, html_url: null, details_url: null, app: { slug: "github-actions" } })) };
+      return { total_count: p?.checks.length ?? 0, check_runs: (p?.checks ?? []).map((c, i) => ({ id: i + 1, name: c.name, status: c.status, conclusion: c.conclusion, started_at: null, completed_at: null, output: { title: null }, html_url: null, details_url: null, app: { slug: "github-actions", ...(c.app && { id: c.app }) } })) };
     }],
     [/^\/repos\/o\/r\/commits\/([^/]+)\/status$/, () => ({ state: "success", statuses: [] })],
     // Native GitHub stacks (numbered 100, 101, …), bottom first.
@@ -186,14 +195,14 @@ export function fakeGitHub(options: {
 
   /**
    * GitHub's mergeStateStatus: blocked while an approval is wanted or a required check (of a PR into
-   * the trunk, the only one it applies to) is missing, running or failing; unstable when only an optional check fails; otherwise clean
+   * the trunk or in a GitHub stack, the only ones it applies to) is missing, running or failing; unstable when only an optional check fails; otherwise clean
    * (what a test sets wins).
    */
   const mergeState = (p: FakePR): NonNullable<FakePR["mergeState"]> =>
     p.mergeState ??
     (p.draft
       ? "DRAFT"
-      : p.reviewRequired || (p.base === trunk && (options.required ?? []).some((name) => !p.checks.some((c) => c.name.startsWith(name) && c.status === "completed" && c.conclusion === "success")))
+      : p.reviewRequired || ((p.base === trunk || stackOf(p.number)) && (options.required ?? []).some((name) => !p.checks.some((c) => c.name.startsWith(name) && c.status === "completed" && c.conclusion === "success")))
       ? "BLOCKED"
       : p.checks.some((c) => c.conclusion === "failure")
         ? "UNSTABLE"
@@ -292,7 +301,7 @@ export function fakeGitHub(options: {
             commits: { nodes: [] },
             reviewThreads: { nodes: [] },
             lastCommit: {
-              nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: p.checks.map((c, i) => ({ __typename: "CheckRun", databaseId: i + 1, name: c.name, status: c.status.toUpperCase(), conclusion: c.conclusion?.toUpperCase() ?? null, startedAt: null, completedAt: null, detailsUrl: null, url: null, title: null, checkSuite: { app: { slug: "github-actions" } } })) } } } }],
+              nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: p.checks.map((c, i) => ({ __typename: "CheckRun", databaseId: i + 1, name: c.name, status: c.status.toUpperCase(), conclusion: c.conclusion?.toUpperCase() ?? null, startedAt: null, completedAt: null, detailsUrl: null, url: null, title: null, checkSuite: { app: { slug: "github-actions", ...(c.app && { databaseId: c.app }) } } })) } } } }],
             },
           },
         },

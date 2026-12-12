@@ -112,7 +112,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
     mutationFn: (check?: CheckRun) => api.rerun(detail.number!, { jobId: check?.jobId ?? undefined }),
     onSuccess: (_fresh, check) => {
       // GitHub queues the job a moment later; show it running now. Polling takes over from here.
-      const hit = (c: CheckRun) => (check ? c.name === check.name : c.state === "failure" && c.jobId !== null);
+      const hit = (c: CheckRun) => !c.expected && (check ? c.name === check.name && c.app === check.app : c.state === "failure" && c.jobId !== null);
       queryClient.setQueryData<DetailData>(key, (d) => d && { ...d, checks: d.checks.map((c) => (hit(c) ? { ...c, state: "pending", durationSeconds: null } : c)) });
       toast(check ? `Re-running ${check.name}` : "Re-running failed checks", { key: "rerun" });
     },
@@ -933,15 +933,17 @@ interface RailActions {
 }
 
 function Rail({ detail, status, actions }: { detail: DetailData; status: Readiness; actions: RailActions }) {
-  // Count and bar come from the same list as the rows below, so they always agree.
+  // Count and bar come from the same list as the rows below, so they always agree; the
+  // required checks never reported (listed, "expected") aren't counted as checks run.
+  const reported = detail.checks.filter((c) => !c.expected);
   const summary =
-    detail.checks.length > 0
+    reported.length > 0
       ? {
-          total: detail.checks.length,
-          passed: detail.checks.filter((c) => c.state === "success").length,
-          failed: detail.checks.filter((c) => c.state === "failure").length,
-          pending: detail.checks.filter((c) => c.state === "pending").length,
-          skipped: detail.checks.filter((c) => c.state === "neutral").length,
+          total: reported.length,
+          passed: reported.filter((c) => c.state === "success").length,
+          failed: reported.filter((c) => c.state === "failure").length,
+          pending: reported.filter((c) => c.state === "pending").length,
+          skipped: reported.filter((c) => c.state === "neutral" || c.state === "none").length,
         }
       : null;
   const row = "-mx-1.5 flex min-h-7 items-center gap-2 rounded-md px-1.5 text-fg no-underline";
@@ -1404,18 +1406,25 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
 function ChecksList({ checks, row, busy, onRerun }: { checks: CheckRun[]; row: string; busy: string | null; onRerun: (check: CheckRun) => void }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   if (checks.length === 0) return <span className="text-xs text-fg-3">No checks reported.</span>;
-  const fold = checks.length > 6;
+  // (Required checks never reported aren't counted toward folding: they haven't run.)
+  const fold = checks.filter((c) => !c.expected).length > 6;
   const groups: Array<{ key: string; label: string; state: CheckRun["state"]; items: CheckRun[] }> = [
     { key: "passed", label: "passed", state: "success", items: checks.filter((c) => c.state === "success") },
-    { key: "skipped", label: "skipped", state: "neutral", items: checks.filter((c) => c.state === "neutral" || c.state === "none") },
+    { key: "skipped", label: "skipped", state: "neutral", items: checks.filter((c) => !c.expected && (c.state === "neutral" || c.state === "none")) },
   ];
-  const urgent = checks.filter((c) => c.state === "failure" || c.state === "pending");
+  // (Required checks never reported stay in sight, not folded with the skipped ones.)
+  const urgent = checks.filter((c) => c.state === "failure" || c.state === "pending" || c.expected);
   const item = (check: CheckRun) => (
-    <div key={check.name} className={cx(row, "group/check relative hover:bg-hover")} data-tip={check.summary ?? undefined} data-check={check.state}>
+    <div key={`${check.name}/${check.app ?? ""}/${check.expected ? "expected" : ""}`} className={cx(row, "group/check relative hover:bg-hover")} data-tip={check.summary ?? undefined} data-check={check.state}>
       <CheckIcon state={check.state} />
       <a className="min-w-0 flex-1 truncate text-fg no-underline after:absolute after:inset-0" href={check.url ?? undefined} target="_blank" rel="noreferrer">
         {check.name}
       </a>
+      {check.expected && (
+        <span className="shrink-0 text-[11.5px] text-fg-3" data-expected-check>
+          {check.state === "pending" ? "expected" : "not run here"}
+        </span>
+      )}
       {check.required && (
         <span className="shrink-0 rounded-sm border border-line px-1 text-[10.5px] leading-4 text-fg-3" data-tip="Required to merge into the trunk" data-required-check>
           required

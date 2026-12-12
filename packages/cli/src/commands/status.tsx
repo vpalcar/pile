@@ -154,7 +154,8 @@ export function StatusCommand({
                   state: r.state,
                   submittedAt: r.submitted_at,
                 })),
-                checks: pr.checks,
+                // (The counts: each check by name is for judging merges, not this output.)
+                checks: { state: pr.checks.state, total: pr.checks.total, passed: pr.checks.passed, failed: pr.checks.failed, pending: pr.checks.pending },
               })
             )
           );

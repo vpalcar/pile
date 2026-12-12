@@ -14,8 +14,9 @@ export {
 } from "./types.js";
 
 // Merge rules
-export { blockingReasons, getBlockingReasons, mergeWarnings, type BlockingReason, type MergeSignals } from "./merge-rules.js";
-export { fetchRequiredChecks, requiredSummary, type CheckOutcome, type NamedCheck, type RequiredSummary } from "./required-checks.js";
+export { blockingReasons, getBlockingReasons, judgeChecks, mergeWarnings, notRunReason, unreadReason, type BlockingReason, type MergeSignals } from "./merge-rules.js";
+export { asOnTrunk, fetchRequiredChecks, isRequired, requiredSummary, type CheckOutcome, type NamedCheck, type RequiredChecks, type RequiredSummary } from "./required-checks.js";
+export { checkRunOutcome, readCommitChecks, statusOutcome, type RawCheckRun, type RawStatus } from "./checks.js";
 
 // Client
 export {

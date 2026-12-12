@@ -3,9 +3,10 @@ import { Octokit } from "@octokit/rest";
 import { createGitHubClient, parseGitRemote } from "../src/client.js";
 import { PROperations } from "../src/pr.js";
 import { PileGitHubError, isGraphQLUnavailable, parsePRNumber } from "../src/errors.js";
-import { blockingReasons, mergeWarnings } from "../src/merge-rules.js";
+import { blockingReasons, judgeChecks, mergeWarnings } from "../src/merge-rules.js";
 import { fetchRequiredChecks, requiredSummary } from "../src/required-checks.js";
 import { syncStack } from "../src/stacks.js";
+import { readCommitChecks } from "../src/checks.js";
 import { disableAutoMerge, enableAutoMerge } from "../src/auto-merge.js";
 
 type Handler = (url: URL, init: RequestInit) => { status?: number; body: unknown } | undefined;
@@ -98,22 +99,36 @@ describe("PROperations", () => {
           body: {
             total_count: 3,
             check_runs: [
-              { status: "completed", conclusion: "success" },
-              { status: "completed", conclusion: "skipped" },
-              { status: "in_progress", conclusion: null },
+              { name: "build", status: "completed", conclusion: "success", app: { id: 15368 } },
+              { name: "docs", status: "completed", conclusion: "skipped" },
+              { name: "test", status: "in_progress", conclusion: null },
             ],
           },
         };
       }
       if (url.pathname === "/repos/o/r/commits/sha7/status") {
-        return { body: { state: "failure", statuses: [{ state: "failure" }] } };
+        return { body: { state: "failure", total_count: 1, statuses: [{ context: "ci/lint", state: "failure" }] } };
       }
       return undefined;
     });
 
     const pr = await prs.getEnriched(7);
     expect(pr.reviews.map((r) => r.state)).toEqual(["APPROVED"]);
-    expect(pr.checks).toEqual({ state: "pending", total: 4, passed: 2, failed: 1, pending: 1 });
+    // (Failing wins over running, as on the review app's pages.)
+    expect(pr.checks).toEqual({
+      state: "failure",
+      total: 4,
+      passed: 2,
+      failed: 1,
+      pending: 1,
+      complete: true,
+      named: [
+        { name: "build", state: "success", app: 15368 },
+        { name: "docs", state: "neutral", app: null },
+        { name: "test", state: "pending", app: null },
+        { name: "ci/lint", state: "failure" },
+      ],
+    });
     expect(maxInFlight).toBeGreaterThanOrEqual(2);
   });
 
@@ -475,6 +490,73 @@ describe("fetchRequiredChecks", () => {
   it("does without rulesets where GitHub has none (404)", async () => {
     expect(await read({ protected: false }, 404)).toEqual([]);
   });
+
+  it("knows which app must report a check, where every rule requiring it names the same one", async () => {
+    const protectedMain = {
+      protected: true,
+      protection: {
+        enabled: true,
+        required_status_checks: {
+          enforcement_level: "non_admins",
+          contexts: ["build", "deploy", "docs", "e2e"],
+          checks: [
+            { context: "build", app_id: 15368 },
+            { context: "deploy", app_id: -1 },
+            { context: "docs", app_id: null },
+            { context: "e2e", app_id: 15368 },
+          ],
+        },
+      },
+    };
+    const rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "unit tests", integration_id: 15368 }, { context: "e2e", integration_id: 42 }] } }];
+    const required = await fetchRequiredChecks(api(protectedMain, rules), "o", "r", "main");
+    expect([...required!].sort()).toEqual(["build", "deploy", "docs", "e2e", "unit tests"]);
+    // (-1 and none: any app; two rules naming different apps for e2e: by name only.)
+    expect(Object.fromEntries(required!.apps!)).toEqual({ build: 15368, "unit tests": 15368 });
+    // A rule taking any app doesn't undo another's pin: the pinned app's run meets both.
+    const both = await fetchRequiredChecks(
+      api(
+        { protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: "non_admins", contexts: ["build"], checks: [{ context: "build", app_id: 15368 }] } } },
+        [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }],
+      ),
+      "o",
+      "r",
+      "main",
+    );
+    expect(Object.fromEntries(both!.apps!)).toEqual({ build: 15368 });
+  });
+});
+
+describe("judging checks by the required ones", () => {
+  const status = (named: Array<{ name: string; state: "success" | "failure" | "pending"; app?: number | null }>, complete = true) => ({
+    state: "success" as const,
+    total: named.length,
+    passed: 0,
+    failed: named.filter((c) => c.state === "failure").length,
+    pending: 0,
+    named,
+    complete,
+  });
+
+  it("counts a required check only from the app the rules name (others' of that name are optional)", () => {
+    const required = Object.assign(new Set(["build"]), { apps: new Map([["build", 15368]]) });
+    // Another app's "build" passed: the required one hasn't reported.
+    expect(requiredSummary([{ name: "build", state: "success", app: 7 }], required)).toMatchObject({ failing: [], waiting: ["build"] });
+    // ...or failed: it's optional, and the required one passed.
+    expect(requiredSummary([{ name: "build", state: "failure", app: 7 }, { name: "build", state: "success", app: 15368 }], required)).toEqual({ failing: [], waiting: [], optionalFailing: 1 });
+    // A commit status (no app known: Vercel, CircleCI) counts by name, or it'd be waited for for good.
+    expect(requiredSummary([{ name: "build", state: "success" }], required)).toMatchObject({ failing: [], waiting: [] });
+  });
+
+  it("judges only checks read in full, against rules that require some", () => {
+    const required = new Set(["build"]);
+    expect(judgeChecks(status([{ name: "lint", state: "failure" }]), required, true).required).toMatchObject({ failing: [], waiting: ["build"], optionalFailing: 1 });
+    // Not every check read: one not read would look "not reported". Every check counts.
+    expect(judgeChecks(status([{ name: "lint", state: "failure" }], false), required, true).required).toBeNull();
+    // Rules unknown, or requiring none: every check counts.
+    expect(judgeChecks(status([{ name: "lint", state: "failure" }]), null, true).required).toBeNull();
+    expect(judgeChecks(status([{ name: "lint", state: "failure" }]), new Set(), true).required).toBeNull();
+  });
 });
 
 describe("auto-merge", () => {
@@ -546,5 +628,61 @@ describe("auto-merge", () => {
   it("passes any other message through", async () => {
     const error = await enableAutoMerge(octokitAnswering(["Something else went wrong"]), "PR_1", "rebase").catch((e) => e);
     expect(error).toMatchObject({ code: "AUTO_MERGE_FAILED", message: "Something else went wrong" });
+  });
+});
+
+describe("readCommitChecks", () => {
+  /** Check runs answer `status` (and count their requests); statuses answer empty. */
+  const api = (status: number, headers: Record<string, string> = {}) => {
+    let runs = 0;
+    const octokit = new Octokit({
+      request: {
+        retries: 0,
+        fetch: async (url: string) => {
+          const path = new URL(url).pathname;
+          const json = (body: unknown, code = 200, extra: Record<string, string> = {}) => new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json", ...extra } });
+          if (path.endsWith("/check-runs")) {
+            runs++;
+            return json({ message: "Resource not accessible by personal access token" }, status, headers);
+          }
+          return json({ state: "success", total_count: 0, statuses: [] });
+        },
+      },
+    });
+    return { octokit, runs: () => runs };
+  };
+
+  it("doesn't ask again when GitHub refuses the token (no Checks access), and says so", async () => {
+    const { octokit, runs } = api(403);
+    const read = await readCommitChecks(octokit, { owner: "o", repo: "r" }, "sha");
+    expect(read).toMatchObject({ complete: false, denied: true });
+    expect(runs()).toBe(1);
+  });
+
+  it("tries the first page alone after a failure that may pass, and doesn't call it refused", async () => {
+    const { octokit, runs } = api(502);
+    expect(await readCommitChecks(octokit, { owner: "o", repo: "r" }, "sha")).toMatchObject({ complete: false, denied: false });
+    expect(runs()).toBe(2);
+    // A rate limit (a 403 too) will pass.
+    const limited = api(403, { "x-ratelimit-remaining": "0" });
+    expect(await readCommitChecks(limited.octokit, { owner: "o", repo: "r" }, "sha")).toMatchObject({ complete: false, denied: false });
+  });
+});
+
+
+describe("merging at the head judged", () => {
+  it("sends the head commit, so GitHub refuses a branch that moved since", async () => {
+    const bodies: unknown[] = [];
+    const octokit = new Octokit({
+      request: {
+        fetch: async (_url: string, init: RequestInit = {}) => {
+          bodies.push(JSON.parse(String(init.body ?? "{}")));
+          return new Response(JSON.stringify({ merged: true }), { status: 200, headers: { "content-type": "application/json" } });
+        },
+      },
+    });
+    const prs = new PROperations(createGitHubClient({ token: "", owner: "o", repo: "r", octokit }));
+    await prs.merge(7, "squash", "abc123");
+    expect(bodies[0]).toMatchObject({ merge_method: "squash", sha: "abc123" });
   });
 });

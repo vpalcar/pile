@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Octokit } from "@octokit/rest";
 import { mapLimit } from "@pile/core";
-import { requiredSummary } from "@pile/github";
+import { checkRunOutcome, readCommitChecks, requiredSummary, statusOutcome, type RawCheckRun, type RawStatus, type RequiredChecks } from "@pile/github";
 import type {
   CheckRun,
   CheckState,
@@ -213,82 +213,18 @@ export async function fetchReviews(octokit: Octokit, repo: Repo, number: number)
   return data;
 }
 
-function checkState(status: string | null, conclusion: string | null): CheckState {
-  if (status && status !== "completed") return "pending";
-  switch (conclusion) {
-    case "success":
-      return "success";
-    case "neutral":
-    case "skipped":
-      return "neutral";
-    case null:
-      return "pending";
-    default:
-      return "failure";
-  }
-}
-
 export async function fetchChecks(octokit: Octokit, repo: Repo, ref: string): Promise<CheckRun[]> {
   return (await readChecks(octokit, repo, ref)).checks;
 }
 
 /**
- * A commit's checks, and whether that's all of them: a read (or a page of one) that
- * failed gives what it could, marked incomplete. Judging required checks by name needs
- * to tell "not reported" from "not read".
+ * A commit's checks, and whether that's all of them (see readCommitChecks: the same read
+ * `pile merge` judges by).
  */
-export async function readChecks(octokit: Octokit, repo: Repo, ref: string): Promise<{ checks: CheckRun[]; complete: boolean }> {
-  let failed = false;
-  const failedRead = () => {
-    failed = true;
-    return [];
-  };
-  const [runs, statuses] = await Promise.all([
-    // (Every page: a required check past the first hundred must still be seen. If any
-    // page fails, the first hundred at least.)
-    octokit
-      .paginate(octokit.checks.listForRef, { ...repo, ref, per_page: 100 })
-      // (Any failure, no access included (a token without Checks: read): what wasn't read
-      // can't be judged, so it's incomplete. Readers re-read those only now and then.)
-      .catch(() =>
-        (failed = true) &&
-        octokit.checks
-          .listForRef({ ...repo, ref, per_page: 100 })
-          .then(({ data }) => data.check_runs)
-          .catch(failedRead),
-      ),
-    octokit.repos
-      .getCombinedStatusForRef({ ...repo, ref, per_page: 100 })
-      .then(async ({ data }) => {
-        if (!(data.total_count > data.statuses.length)) return data.statuses;
-        // More contexts than one page: every status, newest first, the latest per context.
-        const all = await octokit.paginate(octokit.repos.listCommitStatusesForRef, { ...repo, ref, per_page: 100 }).catch(() => null);
-        if (!all) {
-          failed = true;
-          return data.statuses;
-        }
-        const latest = new Map<string, (typeof all)[number]>();
-        for (const status of all) if (!latest.has(status.context)) latest.set(status.context, status);
-        return [...latest.values()] as unknown as typeof data.statuses;
-      })
-      .catch(failedRead),
-  ]);
-  return { checks: mapChecks(runs, statuses), complete: !failed };
+export async function readChecks(octokit: Octokit, repo: Repo, ref: string): Promise<{ checks: CheckRun[]; complete: boolean; denied: boolean }> {
+  const { runs, statuses, complete, denied } = await readCommitChecks(octokit, repo, ref);
+  return { checks: mapChecks(runs, statuses), complete, denied };
 }
-
-type RawCheckRun = {
-  id: number;
-  name: string;
-  status: string | null;
-  conclusion: string | null;
-  started_at?: string | null;
-  completed_at?: string | null;
-  output?: { title?: string | null } | null;
-  html_url?: string | null;
-  details_url?: string | null;
-  app?: { slug?: string } | null;
-};
-type RawStatus = { context: string; state: string; description?: string | null; target_url?: string | null };
 
 /** Check runs and commit statuses (REST shapes; GraphQL's are converted to them). */
 export function mapChecks(runs: RawCheckRun[], statuses: RawStatus[]): CheckRun[] {
@@ -297,19 +233,20 @@ export function mapChecks(runs: RawCheckRun[], statuses: RawStatus[]): CheckRun[
     const done = run.completed_at ? Date.parse(run.completed_at) : null;
     return {
       name: run.name,
-      state: checkState(run.status, run.conclusion),
+      state: checkRunOutcome(run.status, run.conclusion),
       summary: run.output?.title ?? null,
       url: run.html_url ?? run.details_url ?? null,
       durationSeconds: started && done ? Math.round((done - started) / 1000) : null,
       // An Actions check run's id is its job's id.
       jobId: run.app?.slug === "github-actions" ? run.id : null,
+      // (Which app reported it: the rules may require a check from one app.)
+      ...(run.app?.id != null && { app: run.app.id }),
     };
   });
   for (const status of statuses) {
     checks.push({
       name: status.context,
-      // ("expected": GitHub waits for it, as for a pending one.)
-      state: status.state === "success" ? "success" : status.state === "pending" || status.state === "expected" ? "pending" : "failure",
+      state: statusOutcome(status.state),
       summary: status.description ?? null,
       url: status.target_url ?? null,
       durationSeconds: null,
@@ -322,7 +259,7 @@ export function mapChecks(runs: RawCheckRun[], statuses: RawStatus[]): CheckRun[
 const order = (state: CheckState) => ({ failure: 0, pending: 1, success: 2, neutral: 3, none: 4 })[state];
 
 /** Counts of a PR's checks; with the trunk's required ones (when known), which of those stand in the way. */
-export function summarizeChecks(checks: CheckRun[], required?: Set<string> | null, onTrunk = true): ChecksSummary {
+export function summarizeChecks(checks: CheckRun[], required?: RequiredChecks | null, onTrunk = true): ChecksSummary {
   const failed = checks.filter((c) => c.state === "failure").length;
   const pending = checks.filter((c) => c.state === "pending").length;
   const passed = checks.filter((c) => c.state === "success" || c.state === "neutral").length;
@@ -332,7 +269,7 @@ export function summarizeChecks(checks: CheckRun[], required?: Set<string> | nul
     passed,
     failed,
     pending,
-    ...(required?.size && { required: requiredSummary(checks.map((c) => ({ name: c.name, state: c.state === "none" ? "pending" : c.state })), required, onTrunk) }),
+    ...(required?.size && { required: requiredSummary(checks.map((c) => ({ name: c.name, state: c.state === "none" ? "pending" : c.state, app: c.app })), required, onTrunk) }),
   };
 }
 
