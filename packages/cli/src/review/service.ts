@@ -1185,13 +1185,18 @@ export class ReviewService {
         stack_number: pr.stack.number,
       });
       const entries = (data as { pull_requests: Array<{ number: number; title?: string; state: string; draft?: boolean; merged_at: string | null; head: { ref: string } }> }).pull_requests;
-      const titles = new Map((await this.listOpenPRs()).map((p) => [p.number, p.title]));
+      const open = await this.listOpenPRs();
+      const titles = new Map(open.map((p) => [p.number, p.title]));
+      // The bottom's own base (a release branch, say: its rules are the ones that apply);
+      // the default branch when it isn't to be read.
+      const bottom = entries[0]?.number === pr.number ? pr : open.find((p) => p.number === entries[0]?.number);
+      const bottomBase = (entries[0] as { base?: { ref?: string } } | undefined)?.base?.ref ?? bottom?.base.ref ?? pr.base.repo.default_branch;
       // A native stack is a straight line: each PR is based on the one before it.
       return entries.map((e, i) => ({
         ref: { kind: "pr" as const, number: e.number },
         title: e.title ?? titles.get(e.number) ?? `#${e.number}`,
         branch: e.head.ref,
-        base: i === 0 ? pr.base.repo.default_branch : entries[i - 1].head.ref,
+        base: i === 0 ? bottomBase : entries[i - 1].head.ref,
         state: prState(this.writes.apply(e)),
         reviewDecision: null,
         isCurrent: e.number === pr.number,

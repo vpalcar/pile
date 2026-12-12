@@ -768,6 +768,16 @@ describe("required checks (as GitHub merges)", () => {
     expect(detail.merge!.single.blockers.join(" ")).not.toMatch(/required check/i);
   });
 
+  it("takes no access to check runs (403) as none to read, not a failed read", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build"], graphql: false });
+    withChecks(fake, 1, [["build", "success"]]);
+    fake.failOnce(`/repos/o/r/commits/${fake.prs[0].sha}/check-runs`, 403, 100);
+    const detail = await page(fake, 1);
+    fake.recover();
+    // Judged by the rules (complete): the required check isn't there, so it's waited for.
+    expect(detail.merge!.single.blockers.join(" ")).toMatch(/required check/i);
+  });
+
   it("doesn't take a checks read that failed for 'none reported' in the inbox", async () => {
     const fake = fakeGitHub({ prs: 12, required: ["build", "e2e"] });
     withChecks(fake, 1, [["build", "success"], ["e2e", "success"]]);

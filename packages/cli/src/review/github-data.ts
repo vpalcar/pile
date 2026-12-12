@@ -248,8 +248,12 @@ export async function readChecks(octokit: Octokit, repo: Repo, ref: string): Pro
     // page fails, the first hundred at least.)
     octokit
       .paginate(octokit.checks.listForRef, { ...repo, ref, per_page: 100 })
-      .catch(() =>
-        (failed = true) &&
+      // (No access to check runs (a token without Checks: read, say): there are none to
+      // read, for good; that's complete, not a failed read to retry every minute.)
+      .catch((error: { status?: number; response?: { headers?: Record<string, string> } }) =>
+        (error.status === 403 || error.status === 404) && error.response?.headers?.["x-ratelimit-remaining"] !== "0" && !error.response?.headers?.["retry-after"]
+          ? []
+          : (failed = true) &&
         octokit.checks
           .listForRef({ ...repo, ref, per_page: 100 })
           .then(({ data }) => data.check_runs)
