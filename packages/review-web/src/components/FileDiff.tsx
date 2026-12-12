@@ -18,42 +18,26 @@ const WHOLE_FILE_MAX_CHARS = 300_000;
 const WHOLE_FILE_MAX_BYTES = 2 * WHOLE_FILE_MAX_CHARS;
 /** How long highlighting waits for the whole files before going hunk by hunk. */
 const WHOLE_FILE_WAIT_MS = 500;
+/** The last line of the hunks on one side (no spread of every line number, which a huge diff overflows). */
+const lastLine = (hunks: Hunk[], side: "old" | "new") =>
+  hunks.reduce((n, h) => Math.max(n, side === "old" ? h.oldStart + h.oldLines - 1 : h.newStart + h.newLines - 1), 0);
+
 /**
- * Lines above each hunk highlighted with it, for what's open where it starts: all of
- * them (a window could start inside a docstring and get every quote after it wrong;
- * whole files are capped, so it's bounded).
+ * Tokens by line number for a file's first `upTo` lines (from line 1: starting later
+ * could start inside a docstring and get every quote after it wrong; whole files are
+ * capped, so it's bounded). A chunk at a time, between frames, so a long file or
+ * several near the viewport don't hold the page; given up when `stop` says so. Null if
+ * the highlighter can't.
  */
-const HIGHLIGHT_WINDOW = Infinity;
-
-/** The line ranges (1-based, inclusive) to highlight on one side: each hunk with a window above, joined where they meet. */
-function hunkSpans(hunks: Hunk[], side: "old" | "new", window: number): Array<[number, number]> {
-  const spans: Array<[number, number]> = [];
-  for (const h of hunks) {
-    const start = side === "old" ? h.oldStart : h.newStart;
-    const end = start + (side === "old" ? h.oldLines : h.newLines) - 1;
-    if (end < start) continue;
-    const from = Math.max(1, start - window);
-    const lastSpan = spans[spans.length - 1];
-    if (lastSpan && from <= lastSpan[1] + 1) lastSpan[1] = Math.max(lastSpan[1], end);
-    else spans.push([from, end]);
-  }
-  return spans;
-}
-
-const idle = () =>
-  new Promise<void>((resolve) => (typeof requestIdleCallback === "function" ? requestIdleCallback(() => resolve(), { timeout: 200 }) : setTimeout(resolve, 0)));
-
-/** Tokens by line number for those ranges of a file; null if the highlighter can't. */
-async function highlightSpans(lines: string[], spans: Array<[number, number]>, lang: string | null): Promise<Map<number, Token[]> | null> {
-  const map = new Map<number, Token[]>();
-  for (const [from, to] of spans) {
-    // (A chunk at a time, between frames: a long file, or several near the viewport,
-    // don't hold the page.)
-    const tokens = await highlightLinesChunked(lines.slice(from - 1, to), lang, idle);
-    if (!tokens) return null;
-    tokens.forEach((t, i) => map.set(from + i, t));
-  }
-  return map;
+async function highlightFrom1(lines: string[], upTo: number, lang: string | null, stop: () => boolean): Promise<Map<number, Token[]> | null> {
+  const between = () =>
+    new Promise<void>((resolve, reject) => {
+      const go = () => (stop() ? reject(new Error("stopped")) : resolve());
+      if (typeof requestIdleCallback === "function") requestIdleCallback(go, { timeout: 200 });
+      else setTimeout(go, 0);
+    });
+  const tokens = await highlightLinesChunked(lines.slice(0, upTo), lang, between).catch(() => null);
+  return tokens && new Map(tokens.map((t, i) => [i + 1, t]));
 }
 /** Whole files read for highlighting, by commit and path (a file is the same at a commit). */
 const wholeFiles = new Map<string, Promise<string[] | null>>();
@@ -315,7 +299,7 @@ function DiffBody(props: Props) {
     const { baseSha, headSha } = props;
     const read = (sha: string, path: string, side: "old" | "new") =>
       // (The base side where the diff was taken from: its merge base with the head.)
-      readWholeFile(sha, path, side === "old" ? headSha : undefined).then((lines) => (lines && fitsWhole(lines) && agreesWithPatch(hunks, lines, side) ? lines : null));
+      readWholeFile(sha, path, side === "old" ? headSha : undefined).then((lines) => (lines && agreesWithPatch(hunks, lines, side) ? lines : null));
     // (The base side's tokens are shown only on removed lines: none, no read.)
     const removes = hunks.some((h) => h.lines.some((l) => l.kind === "del"));
     void Promise.all([removes ? read(baseSha, file.previousPath ?? file.path, "old") : null, read(headSha, file.path, "new")]).then(([oldLines, newLines]) => {
@@ -352,11 +336,11 @@ function DiffBody(props: Props) {
     // Otherwise the whole file from its first line to the last hunk's end.
     const oldSource = wholeNow?.old ?? null;
     const newSource = wholeNow?.new ?? null;
-    const windowed = (lines: string[] | null, side: "old" | "new") =>
-      lines ? highlightSpans(lines, hunkSpans(hunks, side, HIGHLIGHT_WINDOW), lang) : Promise.resolve(null);
+    const stop = () => cancelled;
+    const whole = (lines: string[] | null, upTo: number) => (lines ? highlightFrom1(lines, upTo, lang, stop) : Promise.resolve(null));
     // (Where there's none, or the highlighter can't do it: hunk by hunk.)
     const blocks = (b: DiffLine[][]) => highlightBlocks(b.map((lines) => lines.map((l) => l.text)), lang);
-    Promise.all([windowed(oldSource, "old"), revealedLines ? highlightLines(revealedLines, lang).then((t) => t && new Map(t.map((line, i) => [i + 1, line]))) : windowed(newSource, "new")])
+    Promise.all([whole(oldSource, lastLine(hunks, "old")), revealedLines ? whole(revealedLines, revealedLines.length) : whole(newSource, lastLine(hunks, "new"))])
       .then(async ([wholeOld, wholeNew]) => [wholeOld, wholeOld ? null : await blocks(oldBlocks), wholeNew, wholeNew ? null : await blocks(newBlocks)] as const)
       .then(([wholeOld, oldTokens, wholeNew, newTokens]) => {
       if (cancelled) return;
