@@ -41,6 +41,13 @@ export function startMockServer(port = 0) {
       ...detail,
       ...(state.dirty === detail.number ? { mergeableState: "dirty" } : {}),
       ...(state.autoMergeOff === detail.number && detail.merge ? { merge: { ...detail.merge, auto: { possible: false, reason: "Merge when ready is off for this repository (Settings → General → Allow auto-merge)", explain: true } } } : {}),
+      // (/__state?rebase113=true: #113's head and base moved; report.py's patch is the same.)
+      ...(state.rebase113 && detail.number === 113 && { headSha: "head113b", baseSha: "base113b", files: detail.files.map((f) => (f.path === "scripts/report.py" ? { ...f, sha: "report-v3" } : f)) }),
+      // (/__state?push113=true: #113's head moved; report.py didn't change.)
+      ...(state.push113 && detail.number === 113 && { headSha: "head113c" }),
+      // (/__state?midPush113=true: read mid-push: report.py's entry (blob "a…") is the new
+      // head's, the head still the old one, whose file (blob "b…") agrees with the patch.)
+      ...(state.midPush113 && detail.number === 113 && { files: detail.files.map((f) => (f.path === "scripts/report.py" ? { ...f, sha: `${"a".repeat(40)}:${f.patch.length}` } : f)) }),
       ...state.edits[detail.number],
       stack: detail.stack.map((e) => (e.ref.kind === "pr" && state.edits[e.ref.number]?.state ? { ...e, state: state.edits[e.ref.number].state } : e)),
     };
@@ -99,6 +106,11 @@ export function startMockServer(port = 0) {
     if (path === "/media/pic.png") {
       const { exp, n } = signed(url.searchParams.get("jwt"));
       state.picRequests = (state.picRequests ?? 0) + 1;
+      // (/__state?picDown=true: GitHub's down: good signatures fail too.)
+      if (state.picDown) {
+        res.writeHead(503, { "content-type": "text/plain" });
+        return res.end("Unavailable");
+      }
       if (!exp || exp * 1000 < Date.now() || n <= (state.revokedUpTo ?? 0)) {
         state.picRejected = (state.picRejected ?? 0) + 1;
         res.writeHead(403, { "content-type": "text/plain" });
@@ -157,7 +169,9 @@ export function startMockServer(port = 0) {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
       // (revoke: every signature handed out so far runs out, now.)
       if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0, notesReadDelay: 0, notesReadsStarted: 0 });
+      // (#113's head moving or moving back: its page isn't answered from the cache.)
+      if (url.searchParams.has("rebase113") || url.searchParams.has("push113") || url.searchParams.has("midPush113") || url.searchParams.has("headUnread113")) delete state.served[113];
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0, notesReadDelay: 0, notesReadsStarted: 0, rebase113: false, push113: false, fileDelayMs: 0, picDown: false, midPush113: false, headUnread113: false });
       return json(res, 200, { ok: true });
     }
 
@@ -390,8 +404,12 @@ export function startMockServer(port = 0) {
       }
       if (api === "/file" && state.fileDown) return json(res, 500, { error: "git show failed", code: "ERROR" });
       if (api === "/file") {
+        // (/__state?headUnread113=true: #113's head isn't here: its files can't be read.)
+        if (state.headUnread113 && url.searchParams.get("ref") === "head113") return json(res, 404, { error: "Not here", code: "FILE_NOT_FOUND" });
+        // (/__state?fileDelayMs=N: reads at the rebased #113 take that long.)
+        if (/113[bc]$/.test(url.searchParams.get("ref") ?? "")) await new Promise((r) => setTimeout(r, state.fileDelayMs ?? 0));
         const lines = fileContents[`${url.searchParams.get("ref")}:${url.searchParams.get("path")}`] ?? fileContents[url.searchParams.get("path")];
-        return lines ? json(res, 200, { path: url.searchParams.get("path"), ref: url.searchParams.get("ref"), lines }) : json(res, 404, { error: "Not found", code: "FILE_NOT_FOUND" });
+        return lines ? json(res, 200, { path: url.searchParams.get("path"), ref: url.searchParams.get("ref"), lines, ...(state.midPush113 && { blob: "b".repeat(40) }) }) : json(res, 404, { error: "Not found", code: "FILE_NOT_FOUND" });
       }
       if (req.method === "POST" && (m = api.match(/^\/pr\/(\d+)\/comments$/))) {
         const body = await readBody(req);

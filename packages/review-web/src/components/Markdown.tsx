@@ -180,7 +180,12 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
     // Whether a video is meant to play, and where it has got to (seeks included).
     const track = (event: Event) => {
       const media = event.target;
-      if (event.type === "load" || event.type === "loadeddata") stuck.current.delete(media as Media);
+      // (Loaded, after all: not stuck, and not resting either, or the next read would load
+      // it again.)
+      if (event.type === "load" || event.type === "loadeddata") {
+        stuck.current.delete(media as Media);
+        resting.current.delete(media as Media);
+      }
       // (Loaded, or played to the end: whatever failed before is behind it.)
       if (event.type === "load" || event.type === "ended") failures.current.delete(media as Element);
       if (!(media instanceof HTMLVideoElement)) return;

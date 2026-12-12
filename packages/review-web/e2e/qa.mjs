@@ -1082,6 +1082,117 @@ await check("a hunk that starts inside a docstring highlights the code after it 
   expect(colors.defs.length >= 2 && colors.defs.every((c) => c === colors.def), `both sides colored as code (${colors.defs.join(", ")})`);
   await shot("docstring hunk");
 });
+await check("after a push that keeps a file's patch but changes the file, its old colors aren't shown", async () => {
+  try {
+    await open("#/pr/113");
+    await detailReady();
+    const report = page.locator("[data-path='scripts/report.py']");
+    await report.scrollIntoViewIfNeeded();
+    // The new side's `def average(rows):`: its first token's color.
+    const sample = () => {
+      const row = [...document.querySelectorAll("[data-path='scripts/report.py'] td.code")].filter((td) => td.textContent === "def average(rows):").pop();
+      return row ? row.querySelector("span")?.style.getPropertyValue("--shiki-dark") || "plain" : "none";
+    };
+    await page.waitForFunction(`!["plain", "none"].includes((${sample})())`, null, { timeout: 5000 });
+    const keyword = await page.evaluate(`(${sample})()`);
+    // Context above the hunk revealed: highlighting then reads that file.
+    await report.getByRole("button", { name: /Show \d+ more lines?/ }).first().click();
+    await page.waitForFunction(() => [...document.querySelectorAll("[data-path='scripts/report.py'] td.code")].some((td) => td.textContent === "def total(rows):"), null, { timeout: 5000 });
+    // Each color with when it showed, and when the new read of the PR came.
+    await page.evaluate(`window.__colors = []; window.__detailAt = null;
+      const f = window.fetch; window.__fetch = f;
+      window.fetch = async (...a) => { const r = await f(...a); if (String(a[0]).includes("/api/pr/113")) r.clone().json().then((d) => d.headSha === "head113b" && (window.__detailAt ??= performance.now())); return r; };
+      (function tick() { const c = (${sample})(); if (window.__colors.at(-1)?.[0] !== c) window.__colors.push([c, performance.now()]); window.__raf = requestAnimationFrame(tick); })()`);
+    // Rebased: the same patch on another file (the first line opens a string the
+    // docstring's quotes close, so the hunk's quotes open one); the new files read slowly.
+    await setState("rebase113=true&fileDelayMs=3000");
+    await page.keyboard.press("Shift+R");
+    await page.waitForFunction(`window.__detailAt !== null && (${sample})() !== ${JSON.stringify(keyword)}`, null, { timeout: 8000 });
+    const { colors, detailAt } = await page.evaluate("cancelAnimationFrame(window.__raf), window.fetch = window.__fetch, { colors: window.__colors, detailAt: window.__detailAt }");
+    const changed = colors.find(([c, t]) => c !== keyword && t >= detailAt - 50);
+    // (Before: the old head's context colored it until the wait for the new files gave up.)
+    expect(changed && changed[1] - detailAt < 300, `old colors shown ${changed ? Math.round(changed[1] - detailAt) : "?"}ms after the push: ${colors.map(([c]) => c).join(" → ")}`);
+  } finally {
+    // (A check that failed midway leaves its wrappers: put the page back.)
+    await page.evaluate("window.__raf && cancelAnimationFrame(window.__raf), window.__fetch && (window.fetch = window.__fetch)").catch(() => {});
+    await setState("rebase113=false&fileDelayMs=0");
+  }
+});
+await check("after a push to another file, a file's colors stay as they were (not hunk by hunk meanwhile)", async () => {
+  try {
+    await open("#/pr/113");
+    await detailReady();
+    const report = page.locator("[data-path='scripts/report.py']");
+    await report.scrollIntoViewIfNeeded();
+    const sample = () => {
+      const row = [...document.querySelectorAll("[data-path='scripts/report.py'] td.code")].filter((td) => td.textContent === "def average(rows):").pop();
+      return row ? row.querySelector("span")?.style.getPropertyValue("--shiki-dark") || "plain" : "none";
+    };
+    await page.waitForFunction(`!["plain", "none"].includes((${sample})())`, null, { timeout: 5000 });
+    const keyword = await page.evaluate(`(${sample})()`);
+    await page.evaluate(`window.__colors = []; window.__detailAt = null;
+      const f = window.fetch; window.__fetch = f;
+      window.fetch = async (...a) => { const r = await f(...a); if (String(a[0]).includes("/api/pr/113")) r.clone().json().then((d) => d.headSha === "head113c" && (window.__detailAt ??= performance.now())); return r; };
+      (function tick() { const c = (${sample})(); if (window.__colors.at(-1) !== c) window.__colors.push(c); window.__raf = requestAnimationFrame(tick); })()`);
+    // The new head's files are read slowly: the old colors are right meanwhile (the file is
+    // the same), and the hunk on its own (inside a docstring) would color it as a string.
+    await setState("push113=true&fileDelayMs=1500");
+    await page.keyboard.press("Shift+R");
+    await page.waitForFunction("window.__detailAt !== null", null, { timeout: 8000 });
+    await page.waitForTimeout(2500);
+    const colors = await page.evaluate("cancelAnimationFrame(window.__raf), window.fetch = window.__fetch, window.__colors");
+    expect(colors.length === 1 && colors[0] === keyword, `colors after the push: ${colors.join(" → ")}`);
+  } finally {
+    // (A check that failed midway leaves its wrappers: put the page back.)
+    await page.evaluate("window.__raf && cancelAnimationFrame(window.__raf), window.__fetch && (window.fetch = window.__fetch)").catch(() => {});
+    await setState("push113=false&fileDelayMs=0");
+  }
+});
+await check("a page read mid-push doesn't color a file from a head file that isn't the diff's", async () => {
+  try {
+    await setState("midPush113=true");
+    await open("#/pr/113");
+    await detailReady();
+    const report = page.locator("[data-path='scripts/report.py']");
+    await report.scrollIntoViewIfNeeded();
+    const sample = () => {
+      const row = [...document.querySelectorAll("[data-path='scripts/report.py'] td.code")].filter((td) => td.textContent === "def average(rows):").pop();
+      return row ? row.querySelector("span")?.style.getPropertyValue("--shiki-dark") || "plain" : "none";
+    };
+    await page.waitForFunction(`!["plain", "none"].includes((${sample})())`, null, { timeout: 5000 });
+    await page.waitForTimeout(1000);
+    // The file read isn't file.sha's blob: hunk by hunk (the hunk's quotes open a string),
+    // not the old head's file (where they close one, so `def` is a keyword).
+    const quotes = await report.evaluate((el) => [...el.querySelectorAll("span")].find((s) => s.textContent?.trim() === '"""')?.style.getPropertyValue("--shiki-dark"));
+    const color = await page.evaluate(`(${sample})()`);
+    expect(color === quotes, `def average colored ${color} (the string's ${quotes})`);
+    // Nor reveal context from it.
+    await report.getByRole("button", { name: /Show \d+ more lines?/ }).first().click();
+    await toast(/changed since this page was read/);
+    expect(!(await report.evaluate((el) => [...el.querySelectorAll("td.code")].some((td) => td.textContent === "def total(rows):"))), "no context from the other file");
+  } finally {
+    await setState("midPush113=false");
+  }
+});
+await check("a page read mid-push whose head file can't be read doesn't color removed lines from an unchecked base", async () => {
+  try {
+    await setState("midPush113=true&headUnread113=true");
+    await open("#/pr/113");
+    await detailReady();
+    const report = page.locator("[data-path='scripts/report.py']");
+    await report.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1500);
+    // The removed line, hunk by hunk (after the hunk's quotes, which open a string on their
+    // own), not from the base file read at a merge base that may not be the diff's.
+    const { removed, quotes } = await report.evaluate((el) => {
+      const td = [...el.querySelectorAll("td.code")].find((td) => td.textContent === "    return sum(r.amount for r in rows)");
+      return { removed: [...(td?.querySelectorAll("span") ?? [])].find((s) => s.textContent.trim())?.style.getPropertyValue("--shiki-dark"), quotes: [...el.querySelectorAll("span")].find((s) => s.textContent?.trim() === '"""')?.style.getPropertyValue("--shiki-dark") };
+    });
+    expect(removed && removed === quotes, `removed line colored ${removed} (the string's ${quotes})`);
+  } finally {
+    await setState("midPush113=false&headUnread113=false");
+  }
+});
 await check("PR with nothing filled in", async () => {
   await page.goto(`${server.url}/#/pr/110`);
   await detailReady();
@@ -1441,6 +1552,42 @@ await check("an image whose signature ran out asks for a current one and loads",
     await setState("video=0");
     // Away from the page, so nothing loads with a revoked signature any more; errors
     // from requests on their way may still arrive.
+    await open("#/pr/101");
+    await page.waitForTimeout(300);
+    mediaForbidden = false;
+  }
+});
+await check("an image that loads after its tries ran out isn't loaded again by the next read", async () => {
+  mediaForbidden = true;
+  try {
+    await setState("video=300&picDown=true");
+    await open("#/pr/103");
+    await detailReady();
+    const image = page.locator("[data-test-image]");
+    await image.waitFor({ state: "attached" });
+    // GitHub's down: each read's new signature is tried, three times, then it rests.
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press("Shift+R");
+      await page.waitForTimeout(700);
+    }
+    // Back up; the browser loads it after all (another candidate, a retry of its own).
+    await setState("picDown=false");
+    await image.evaluate((img) => {
+      const src = img.getAttribute("src");
+      img.removeAttribute("src");
+      img.setAttribute("src", src);
+    });
+    await page.waitForFunction(() => document.querySelector("[data-test-image]")?.naturalWidth > 0, null, { timeout: 5000 });
+    const loadedWith = await image.getAttribute("src");
+    const before = await fetch(`${server.url}/__media`).then((r) => r.json());
+    await page.keyboard.press("Shift+R");
+    await page.waitForTimeout(1500);
+    const after = await fetch(`${server.url}/__media`).then((r) => r.json());
+    expect((await image.getAttribute("src")) === loadedWith, "kept the signature it loaded with");
+    // (The <picture>'s image rests too and is loaded by the read: only ours is counted.)
+    expect(after.picRequests - before.picRequests <= 1, `loaded again: ${after.picRequests - before.picRequests} requests`);
+  } finally {
+    await setState("video=0&picDown=false");
     await open("#/pr/101");
     await page.waitForTimeout(300);
     mediaForbidden = false;

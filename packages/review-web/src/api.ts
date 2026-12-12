@@ -348,6 +348,11 @@ export interface FileContent {
   path: string;
   ref: string;
   lines: string[];
+  /**
+   * The file's blob (what a GitHub diff's file.sha starts with), whenever the server knows
+   * it: the page checks a head file read against it before showing or coloring from it.
+   */
+  blob?: string;
 }
 
 /** An image or video waiting to be uploaded with a description or comment. */

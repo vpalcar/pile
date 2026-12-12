@@ -172,6 +172,66 @@ describe("files for highlighting", () => {
     expect((await service.file(at("main"), "a.py", { maxBytes: 10_000, mergeBaseWith: head })).lines).toEqual(["def f():", "    pass"]);
     await expect(service.file(head, "a.py", { maxBytes: 5 })).rejects.toMatchObject({ status: 413 });
     await expect(service.file(head, "missing.py", { maxBytes: 10_000 })).rejects.toMatchObject({ status: 404 });
+    // With its blob, which the page checks against the diff's file.sha.
+    expect((await service.file(head, "a.py", { maxBytes: 10_000 })).blob).toBe(at(`${head}:a.py`));
+    expect((await service.file(head, "a.py")).blob).toBe(at(`${head}:a.py`));
+    // (Nor is a directory a file to show as context.)
+    await expect(service.file(head, ".")).rejects.toMatchObject({ status: 404 });
+    // (A directory there is no file to highlight.)
+    execFileSync("git", ["checkout", "-q", "feature"], { cwd: repo.dir });
+    execFileSync("mkdir", ["-p", "dir"], { cwd: repo.dir });
+    repo.commitFile("dir/x.py", "x = 1\n", "a directory");
+    await expect(service.file(at("HEAD"), "dir", { maxBytes: 10_000 })).rejects.toMatchObject({ status: 404 });
+    // (Nor "dir/" or ".", which ls-tree would answer with what's inside.)
+    for (const path of ["dir/", ".", "dir"]) {
+      await expect(service.file(at("HEAD"), path, { maxBytes: 10_000 })).rejects.toMatchObject({ status: 404 });
+      await expect(service.file(at("HEAD"), path)).rejects.toMatchObject({ status: 404 });
+    }
+    expect((await service.file(at("HEAD"), "dir/x.py")).lines).toEqual(["x = 1"]);
+    // (Whatever the shell's pathspec settings: the path is part of a revision, not a pathspec.)
+    for (const variable of ["GIT_LITERAL_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS"]) {
+      process.env[variable] = "1";
+      try {
+        expect((await service.file(at("HEAD"), "dir/x.py", { maxBytes: 10_000 })).lines).toEqual(["x = 1"]);
+      } finally {
+        delete process.env[variable];
+      }
+    }
+  });
+
+  it("reads a file at a commit that isn't local from GitHub, with its blob", async () => {
+    const fake = fakeGitHub({ prs: 1 });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const read = await service.file("c".repeat(40), "remote.py");
+    expect(read.lines).toEqual(["def f():", "    return 1"]);
+    expect(read.blob).toBe("b".repeat(40));
+  });
+
+  it("doesn't take a directory or a missing path on GitHub for a file", async () => {
+    const fake = fakeGitHub({ prs: 1 });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    await expect(service.file("c".repeat(40), "remote-dir")).rejects.toMatchObject({ status: 404 });
+    await expect(service.file("c".repeat(40), "missing.py")).rejects.toMatchObject({ status: 404 });
+    // (A symlink comes back as its target: not the file the diff is of.)
+    await expect(service.file("c".repeat(40), "remote-link")).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("reads one file in a partial clone without fetching the rest of its directory", async () => {
+    const repo = createCliRepo();
+    execFileSync("mkdir", ["-p", "dir"], { cwd: repo.dir });
+    for (let i = 0; i < 5; i++) repo.commitFile(`dir/f${i}.py`, `x = ${i}\n`, `f${i}`);
+    execFileSync("git", ["config", "uploadpack.allowFilter", "true"], { cwd: repo.dir });
+    const clone = createCliRepo().dir;
+    execFileSync("rm", ["-rf", clone]);
+    execFileSync("git", ["clone", "-q", "--filter=blob:none", "--no-checkout", `file://${repo.dir}`, clone]);
+    const missing = () => execFileSync("git", ["rev-list", "--objects", "--missing=print", "HEAD"], { cwd: clone, encoding: "utf8" }).split("\n").filter((l) => l.startsWith("?")).length;
+    const before = missing();
+    const service = new ReviewService(await createPile(clone), null);
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: clone, encoding: "utf8" }).trim();
+    expect((await service.file(head, "dir/f2.py", { maxBytes: 10_000 })).lines).toEqual(["x = 2"]);
+    expect((await service.file(head, "dir/f3.py")).lines).toEqual(["x = 3"]);
+    // (Those two fetched, not the directory's other files.)
+    expect(before - missing()).toBe(2);
   });
 
   it("keeps a file's blank last line (only the final newline ends a line)", async () => {

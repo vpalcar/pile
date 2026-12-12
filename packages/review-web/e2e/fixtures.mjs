@@ -260,7 +260,18 @@ export const reportFile = {
 };
 
 /** File contents by path, or by "ref:path" where a revision differs. */
-export const fileContents = { "src/api/limit.ts": SOURCE, "scripts/report.py": REPORT_HEAD, "base113:scripts/report.py": REPORT_BASE };
+// #113 after a rebase (/__state?rebase113=true): the same patch, on a file whose first
+// line now opens a string the docstring's quotes close, so the hunk's `"""` opens one.
+const REBASED = (lines) => lines.map((l, i) => (i === 0 ? 'NOTE = """' : l));
+export const fileContents = {
+  "src/api/limit.ts": SOURCE,
+  "scripts/report.py": REPORT_HEAD,
+  "base113:scripts/report.py": REPORT_BASE,
+  "head113b:scripts/report.py": REBASED(REPORT_HEAD),
+  "base113b:scripts/report.py": REBASED(REPORT_BASE),
+  // (/__state?push113=true: a push to another file: report.py is the same at the new head.)
+  "head113c:scripts/report.py": REPORT_HEAD,
+};
 
 // -----------------------------------------------------------------------------
 // Details
