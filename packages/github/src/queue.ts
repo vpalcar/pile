@@ -92,15 +92,12 @@ export class OfflineQueueProcessor {
       case "push":
         // Push operations are handled by git, not here
         break;
-      case "merge": {
-        const outcome = await this.prs.merge(
+      case "merge":
+        await this.prs.merge(
           payload.prNumber as number,
           (payload.method as "merge" | "squash" | "rebase") ?? "squash"
         );
-        // Queued or unfinished isn't merged: the operation isn't done.
-        if (outcome !== "merged") throw new Error(`PR #${payload.prNumber} not merged yet (${outcome})`);
         break;
-      }
       case "submit_review":
         // Review submission would go here
         break;

@@ -101,9 +101,12 @@ export class Writes {
     return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at };
   }
 
-  /** Forgets what reads taught (an explicit refresh reads everything again); keeps our own changes. */
+  /**
+   * Forgets what reads taught (an explicit refresh reads everything again); keeps our own
+   * changes, and merges (final: a lagging read mustn't bring one back).
+   */
   forgetReads(): void {
-    for (const [number, known] of this.known) if (!known.ours) this.known.delete(number);
+    for (const [number, known] of this.known) if (!known.ours && !known.mergedAt) this.known.delete(number);
   }
 
   /** Open PRs, as they are now: merged and closed ones drop out. Forgets what's gone quiet. */
