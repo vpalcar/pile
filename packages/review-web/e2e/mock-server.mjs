@@ -31,12 +31,7 @@ export function startMockServer(port = 0) {
     detail && {
       ...detail,
       ...state.edits[detail.number],
-      // Like the server, entries carry GitHub's update time for their state.
-      stack: detail.stack.map((e) => {
-        const edit = e.ref.kind === "pr" ? state.edits[e.ref.number] : undefined;
-        const item = inbox.groups.flatMap((g) => g.items).find((i) => i.id === (e.ref.kind === "pr" ? `pr-${e.ref.number}` : `branch-${e.ref.name}`));
-        return { ...e, updatedAt: edit?.updatedAt ?? item?.updatedAt, ...(edit?.state && { state: edit.state }) };
-      }),
+      stack: detail.stack.map((e) => (e.ref.kind === "pr" && state.edits[e.ref.number]?.state ? { ...e, state: state.edits[e.ref.number].state } : e)),
     };
   // Like the real server, a page once served is answered from its cache until asked `?fresh`.
   const cachedDetail = (number, fresh) => {

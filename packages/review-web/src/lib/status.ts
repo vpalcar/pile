@@ -58,20 +58,15 @@ export const detailReadiness = (detail: Detail): Readiness =>
 /**
  * Stack entries carry their own checks and review state (fetched with the PR page);
  * the inbox only fills in for entries without them, such as local branches. The state
- * (draft, open, merged) is the newer of the entry's and the inbox row's, by GitHub's
- * update time: the two are polled apart, and either can be a minute behind.
+ * (draft, open, merged) is always the entry's: the page keeps its own stack current
+ * (see share.ts and the server's writes.ts), while the inbox is polled on its own.
  */
 export function entryReadiness(entry: StackEntry, items: InboxItem[]): Readiness {
   const item = items.find((i) =>
     entry.ref.kind === "pr" ? i.ref.kind === "pr" && i.ref.number === entry.ref.number : i.ref.kind === "branch" && i.ref.name === entry.ref.name,
   );
-  // The state is the inbox row's when that's newer (the page was read a while ago) or the
-  // entry's time isn't known; the entry's otherwise. (Changes made in the app reach both
-  // at once: see share.ts.) Checks are the entry's own when it has them.
-  const inboxNewer = !!item && (!entry.updatedAt || (!!item.updatedAt && Date.parse(item.updatedAt) > Date.parse(entry.updatedAt)));
-  const state = inboxNewer ? item!.state : entry.state;
   if (entry.checks !== undefined || !item) {
-    return readiness({ state, decision: entry.reviewDecision, checks: entry.checks ?? null, unpushed: item?.local?.unpushed });
+    return readiness({ state: entry.state, decision: entry.reviewDecision, checks: entry.checks ?? null, unpushed: item?.local?.unpushed });
   }
-  return itemReadiness({ ...item, state, reviewDecision: entry.reviewDecision ?? item.reviewDecision });
+  return itemReadiness({ ...item, state: entry.state, reviewDecision: entry.reviewDecision ?? item.reviewDecision });
 }

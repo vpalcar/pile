@@ -201,7 +201,8 @@ export class ReviewService {
       // A PR already known in a newer version (read since this query started) keeps it.
       this.inboxNodes = new Map(nodes.map((n) => {
         const known = this.inboxNodes.get(n.number);
-        return [n.number, known && known.updatedAt > n.updatedAt ? known : n];
+        // (A newer quick read has no checks or sizes: those come from this one.)
+        return [n.number, known && known.updatedAt > n.updatedAt ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: known.commits ?? n.commits } : n];
       }));
       const listed = nodes.map((n) => listedFromNode(n, defaultBranch) as unknown as ListedPR);
       // PR pages share this list (their stacks) instead of asking again, unless something
@@ -470,11 +471,27 @@ export class ReviewService {
     if (fresh) {
       // A rebuild that started before the latest change has its old state: wait for the next.
       if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
-      return (await this.refreshInbox()) ?? (full.value as Promise<Inbox>);
+      return this.current((await this.refreshInbox()) ?? ((await full.value) as Inbox));
     }
     if (stale && Date.now() - this.inboxFailedAt > RETRY_FAILED_MS) this.refreshInbox();
-    const inbox = (await full.value) as Inbox;
+    const inbox = this.current((await full.value) as Inbox);
     return this.inboxRefresh && !this.lowOnQuota() ? { ...inbox, refreshing: true } : inbox;
+  }
+
+  /**
+   * An inbox as things are now: rows of PRs merged or closed since it was built drop out,
+   * and states are the newest known (see writes.ts). Cached inboxes are served through it.
+   */
+  private current(inbox: Inbox): Inbox {
+    const now = (item: InboxItem) => {
+      if (item.ref.kind !== "pr" || item.state === "local") return item;
+      const pr = this.writes.apply({ number: item.ref.number, state: item.state === "merged" || item.state === "closed" ? "closed" : "open", draft: item.state === "draft", merged_at: item.state === "merged" ? item.updatedAt : null, updated_at: item.updatedAt ?? undefined });
+      return { ...item, state: prState(pr) };
+    };
+    return {
+      ...inbox,
+      groups: inbox.groups.map((g) => ({ ...g, items: g.items.map(now).filter((i) => i.state === "open" || i.state === "draft" || i.state === "local") })),
+    };
   }
 
   /** Bumped by every change; a full inbox built from an older version is stale. */
@@ -984,11 +1001,7 @@ export class ReviewService {
         title: e.title ?? titles.get(e.number) ?? `#${e.number}`,
         branch: e.head.ref,
         base: i === 0 ? pr.base.repo.default_branch : entries[i - 1].head.ref,
-        ...(() => {
-          // GitHub's stack listing has no update time: the newest known one, when it's this state.
-          const p = this.writes.apply({ ...e, number: e.number });
-          return { state: prState(p), updatedAt: this.writes.timeOf(p) };
-        })(),
+        state: prState(this.writes.apply(e)),
         reviewDecision: null,
         isCurrent: e.number === pr.number,
       }));
@@ -1054,7 +1067,6 @@ export class ReviewService {
         branch: p.head.ref,
         base: p.base.ref,
         state: prState(p),
-        updatedAt: p.updated_at,
         reviewDecision: null,
         isCurrent: p.number === pr.number,
       };

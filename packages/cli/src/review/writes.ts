@@ -79,11 +79,10 @@ export class Writes {
       return pr;
     }
     if (!known || sameState(known, read)) return pr;
-    // A read that shows it merged or closed, against a known open or draft state, is never
-    // overruled (whatever its time): taken and remembered. A merge is final.
-    if ((read.state !== "open" || read.mergedAt) && known.state === "open") {
-      const at = read.mergedAt ? Infinity : Math.max(Number.isFinite(version) ? version : -Infinity, known.version);
-      this.known.set(pr.number, { ...read, version: at, updatedAt: pr.updated_at, at: Date.now(), ours: false });
+    // A read that shows it merged, whatever its time, is taken and remembered: a merge is
+    // final. (Closed and open are ordered by time like any state: a PR can be reopened.)
+    if (read.mergedAt && !known.mergedAt) {
+      this.known.set(pr.number, { ...read, version: Infinity, updatedAt: pr.updated_at, at: Date.now(), ours: false });
       return pr;
     }
     // A read from the same second: ours stands (it may be the later change in that
@@ -98,14 +97,6 @@ export class Writes {
     // (Dated as what it is: the newer state, so whoever compares times picks it.)
     const updated_at = Number.isFinite(known.version) ? (known.updatedAt ?? new Date(known.version).toISOString()) : pr.updated_at;
     return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at };
-  }
-
-  /** GitHub's time for this PR's state, when what's known is that state (for reads without one). */
-  timeOf(pr: PRStateFields): string | undefined {
-    if (pr.updated_at) return pr.updated_at;
-    const known = this.known.get(pr.number);
-    if (!known || !Number.isFinite(known.version)) return undefined;
-    return sameState(known, { state: pr.state, draft: !!pr.draft, mergedAt: pr.merged_at ?? null }) ? (known.updatedAt ?? new Date(known.version).toISOString()) : undefined;
   }
 
   /** Open PRs, as they are now: merged and closed ones drop out. Forgets what's gone quiet. */

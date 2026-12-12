@@ -91,13 +91,6 @@ describe("Writes", () => {
     expect(w.apply(pr({ updated_at: "2026-12-12T10:00:00Z", draft: true })).draft).toBe(false);
   });
 
-  it("gives a read without a time the known time when it's the known state", () => {
-    const w = new Writes();
-    w.draft(1, false, "2026-12-12T10:05:00Z");
-    expect(w.timeOf({ number: 1, state: "open", draft: false })).toBe("2026-12-12T10:05:00Z");
-    expect(w.timeOf({ number: 1, state: "open", draft: true })).toBeUndefined();
-  });
-
   it("never lets our own draft change hide a merge seen elsewhere", () => {
     const w = new Writes();
     w.draft(1, false, "2026-12-12T10:05:00Z");
@@ -105,6 +98,13 @@ describe("Writes", () => {
     const merged = { number: 1, state: "closed", draft: false, merged_at: "2026-12-12T10:05:10Z" };
     expect(w.apply(merged)).toBe(merged);
     expect(w.open([pr({ updated_at: "2026-12-12T10:00:00Z" })])).toEqual([]);
+  });
+
+  it("lets a reopen stand against a late read from before it (closed isn't final)", () => {
+    const w = new Writes();
+    w.apply(pr({ state: "open", draft: false, updated_at: "2026-12-12T10:05:00Z" })); // reopened
+    const late = pr({ state: "closed", draft: false, updated_at: "2026-12-12T10:01:00Z" });
+    expect(w.apply(late).state).toBe("open");
   });
 
   it("settles same-second changes for our own latest change", () => {

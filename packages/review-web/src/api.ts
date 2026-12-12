@@ -143,8 +143,6 @@ export interface StackEntry {
   reviewDecision: InboxItem["reviewDecision"];
   /** The entry's own checks, so the stack shows real statuses without the inbox. */
   checks?: ChecksSummary | null;
-  /** GitHub's update time for the state above, when the page knew it. */
-  updatedAt?: string;
   /** Why pile wouldn't merge this entry now (empty when nothing blocks it). */
   blockers?: string[];
   isCurrent: boolean;

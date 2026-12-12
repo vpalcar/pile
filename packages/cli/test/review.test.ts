@@ -574,6 +574,15 @@ describe("status after a change", () => {
     expect(await entryState(2, 1)).toBe("open");
   });
 
+  it("serves a cached inbox as things are now (a merged PR drops out)", async () => {
+    const { service } = await setup();
+    await service.inbox();
+    await service.inbox({ fresh: true });
+    (service as unknown as { writes: { merged(n: number): void } }).writes.merged(1);
+    const numbers = (await service.inbox()).groups.flatMap((g) => g.items).map((i) => (i.ref.kind === "pr" ? i.ref.number : 0));
+    expect(numbers).not.toContain(1);
+  });
+
   it("re-reads one page without the cost of a change (inbox and PR list stay)", async () => {
     const { service } = await setup();
     await service.detail({ kind: "pr", number: 2 });
