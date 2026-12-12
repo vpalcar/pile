@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createContext, forwardRef, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode } from "react";
 import {
   Check,
   CircleDashed,
@@ -88,9 +88,9 @@ const TONES: Record<Tone, string> = {
   gray: "bg-panel-2 text-fg-2 border-line",
 };
 
-export function Pill({ tone = "gray", children, className }: { tone?: Tone; children: ReactNode; className?: string }) {
+export function Pill({ tone = "gray", children, className, ...rest }: { tone?: Tone; children: ReactNode; className?: string } & Omit<HTMLAttributes<HTMLSpanElement>, "className" | "children">) {
   return (
-    <span className={cx("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-2 text-[11px] font-medium leading-none", TONES[tone], className)}>
+    <span {...rest} className={cx("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-2 text-[11px] font-medium leading-none", TONES[tone], className)}>
       {children}
     </span>
   );

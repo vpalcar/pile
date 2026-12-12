@@ -318,8 +318,18 @@ function mergeInfo(item, stack) {
     below.unshift(e);
   }
   const optional = item.checks?.required ? item.checks.failed - item.checks.required.failing.length : 0;
+  // GitHub refuses "merge when ready" for a PR that can be merged now, a draft, or one not into main.
+  const auto =
+    item.state === "draft"
+      ? { possible: false, reason: "PR is still a draft" }
+      : item.base !== "main"
+        ? { possible: false, reason: `Based on ${item.base}, not main` }
+        : own.length === 0
+          ? { possible: false, reason: "It can be merged now" }
+          : { possible: true };
   return {
     method: "squash",
+    auto,
     single: { possible: item.base === "main", blockers: own, warnings: optional > 0 ? [`${optional} optional check${optional > 1 ? "s" : ""} failing (not required to merge)`] : [] },
     stack: below.length
       ? { count: below.length + 1, blockers: [...below.flatMap((e) => e.blockers.map((b) => `#${e.ref.number}: ${b}`)), ...own.map((b) => `#${item.ref.number}: ${b}`)] }
@@ -374,6 +384,7 @@ function buildDetail(number) {
     local: item.local,
     can: { review: item.author?.login !== VIEWER.login, comment: true, merge: true, draft: item.author?.login === VIEWER.login, edit: true },
     merge: null,
+    autoMerge: null,
   };
   const stack = [longStack, searchTree].find((s) => s.some((p) => p.ref.number === number));
   if (stack) {
@@ -509,6 +520,8 @@ export function branchDetail(name) {
     files: name === "wip" ? [] : [files[1], files[6]],
     local: item.local,
     can: { review: false, comment: false, merge: false, draft: false, edit: false },
+    merge: null,
+    autoMerge: null,
   };
 }
 

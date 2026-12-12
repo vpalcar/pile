@@ -22,6 +22,7 @@ const RATE = "rateLimit { cost remaining limit resetAt }";
  */
 const PR_FAST = `number title url state isDraft mergedAt isCrossRepository createdAt updatedAt totalCommentsCount reviewDecision
   headRefName headRefOid baseRefName baseRefOid
+  autoMergeRequest { enabledAt }
   author { ${USER} }
   ${REQUESTED}
   latestReviews(first: 30) { nodes { author { ${USER} } state submittedAt } }
@@ -49,7 +50,10 @@ const PR = `query PilePR($owner: String!, $name: String!, $number: Int!) {
   ${RATE}
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
+    autoMergeAllowed
     pullRequest(number: $number) {
+      id
+      autoMergeRequest { enabledAt mergeMethod enabledBy { login } }
       number title url state isDraft merged mergedAt createdAt updatedAt body bodyHTML additions deletions viewerCanUpdate
       headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus reviewDecision
       author { ${USER} }
@@ -99,6 +103,7 @@ export interface InboxNode {
   headRefOid: string;
   baseRefName: string;
   baseRefOid: string;
+  autoMergeRequest?: { enabledAt: string | null } | null;
   author: User;
   reviewRequests: Requested;
   latestReviews: { nodes: Review[] };
@@ -232,6 +237,7 @@ export function listedFromNode(node: InboxNode, defaultBranch: string) {
     labels: [],
     assignees: [],
     review_decision: node.reviewDecision ?? null,
+    auto_merge: node.autoMergeRequest ? { enabled_at: node.autoMergeRequest.enabledAt } : null,
   };
 }
 
@@ -266,7 +272,10 @@ export function checksFromNode(node: InboxNode): ChecksSummary | null {
 type PRData = {
   repository: {
     defaultBranchRef: { name: string } | null;
+    autoMergeAllowed: boolean;
     pullRequest: null | {
+      id: string;
+      autoMergeRequest: { enabledAt: string | null; mergeMethod: "MERGE" | "SQUASH" | "REBASE"; enabledBy: { login: string } | null } | null;
       number: number;
       title: string;
       url: string;
@@ -334,7 +343,10 @@ export async function fetchPRGraphQL(octokit: Octokit, repo: Repo, number: numbe
   const p = data.repository.pullRequest;
   if (!p) return null;
   const defaultBranch = data.repository.defaultBranchRef?.name ?? "main";
+  const auto = p.autoMergeRequest;
   const pr = {
+    node_id: p.id,
+    auto_merge: auto ? { merge_method: auto.mergeMethod.toLowerCase(), enabled_by: auto.enabledBy, enabled_at: auto.enabledAt } : null,
     number: p.number,
     title: p.title,
     html_url: p.url,
@@ -343,7 +355,7 @@ export async function fetchPRGraphQL(octokit: Octokit, repo: Repo, number: numbe
     merged_at: p.merged ? (p.mergedAt ?? p.updatedAt) : null,
     user: restUser(p.author),
     head: { ref: p.headRefName, sha: p.headRefOid },
-    base: { ref: p.baseRefName, sha: p.baseRefOid, repo: { default_branch: defaultBranch } },
+    base: { ref: p.baseRefName, sha: p.baseRefOid, repo: { default_branch: defaultBranch, allow_auto_merge: data.repository.autoMergeAllowed } },
     body: p.body,
     body_html: p.bodyHTML,
     viewer_can_update: p.viewerCanUpdate,

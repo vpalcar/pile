@@ -113,6 +113,8 @@ export interface InboxItem {
   local: LocalState | null;
   url: string | null;
   comments: number;
+  /** Merges by itself once checks and reviews pass. */
+  autoMerge?: boolean;
 }
 
 export interface InboxGroup {
@@ -260,6 +262,14 @@ export interface Detail {
   filesUnavailable?: string;
   /** What merging from here would do; null for local branches and finished PRs. */
   merge: MergeInfo | null;
+  /** Set when GitHub will merge the PR by itself once checks and reviews pass. */
+  autoMerge: AutoMerge | null;
+}
+
+export interface AutoMerge {
+  method: "merge" | "squash" | "rebase";
+  enabledBy: string | null;
+  enabledAt: string | null;
 }
 
 export interface MergeInfo {
@@ -268,6 +278,8 @@ export interface MergeInfo {
   single: { possible: boolean; blockers: string[]; warnings?: string[] };
   /** Merging every open PR from the bottom of the stack up to this one. */
   stack: { count: number; blockers: string[]; warnings?: string[] } | null;
+  /** "Merge when ready": possible while something blocks a merge now (GitHub refuses it on a clean PR). */
+  auto: { possible: boolean; reason?: string };
 }
 
 export interface MergeRequest {

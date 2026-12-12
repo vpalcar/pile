@@ -6,6 +6,7 @@ import { PileGitHubError, isGraphQLUnavailable, parsePRNumber } from "../src/err
 import { blockingReasons, mergeWarnings } from "../src/merge-rules.js";
 import { fetchRequiredChecks, requiredSummary } from "../src/required-checks.js";
 import { syncStack } from "../src/stacks.js";
+import { disableAutoMerge, enableAutoMerge } from "../src/auto-merge.js";
 
 type Handler = (url: URL, init: RequestInit) => { status?: number; body: unknown } | undefined;
 
@@ -473,5 +474,60 @@ describe("fetchRequiredChecks", () => {
 
   it("does without rulesets where GitHub has none (404)", async () => {
     expect(await read({ protected: false }, 404)).toEqual([]);
+  });
+});
+
+describe("auto-merge", () => {
+  /** An Octokit whose GraphQL endpoint answers with the given errors (HTTP 200, like GitHub). */
+  const octokitAnswering = (messages: string[] | null, sent: Array<{ query: string; variables: Record<string, unknown> }> = []) =>
+    new Octokit({
+      auth: "token",
+      request: {
+        fetch: async (_input: string | URL, init: RequestInit = {}) => {
+          sent.push(JSON.parse(String(init.body)));
+          const body = messages ? { data: null, errors: messages.map((message) => ({ message })) } : { data: {} };
+          return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+        },
+      },
+    });
+
+  it("sends the merge method in GitHub's spelling, and turns it off by node id", async () => {
+    const sent: Array<{ query: string; variables: Record<string, unknown> }> = [];
+    await enableAutoMerge(octokitAnswering(null, sent), "PR_1", "squash");
+    await disableAutoMerge(octokitAnswering(null, sent), "PR_1");
+    expect(sent[0].query).toContain("enablePullRequestAutoMerge");
+    expect(sent[0].variables).toEqual({ id: "PR_1", mergeMethod: "SQUASH" });
+    expect(sent[1].query).toContain("disablePullRequestAutoMerge");
+    expect(sent[1].variables).toEqual({ id: "PR_1" });
+  });
+
+  it("answers with what GitHub says the PR's auto-merge is now", async () => {
+    const answering = (data: unknown) =>
+      new Octokit({ auth: "token", request: { fetch: async () => new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } }) } });
+    const request = { enabledAt: "2026-11-01T00:00:00Z", mergeMethod: "REBASE", enabledBy: { login: "me" } };
+    expect(await enableAutoMerge(answering({ enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: request } } }), "PR_1", "rebase")).toEqual({ method: "rebase", enabledBy: "me", enabledAt: "2026-11-01T00:00:00Z" });
+    expect(await disableAutoMerge(answering({ disablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: null } } }), "PR_1")).toBeNull();
+  });
+
+  it("says when the repository doesn't allow auto-merge", async () => {
+    const error = await enableAutoMerge(octokitAnswering(["Pull request Auto merge is not allowed for this repository"]), "PR_1", "merge").catch((e) => e);
+    expect(error).toBeInstanceOf(PileGitHubError);
+    expect(error).toMatchObject({ code: "AUTO_MERGE_NOT_ALLOWED", message: "Auto-merge isn't allowed in this repository (Settings → Allow auto-merge)" });
+  });
+
+  it("says when the PR can be merged right now", async () => {
+    const error = await enableAutoMerge(octokitAnswering(["Pull request is in clean status"]), "PR_1", "merge").catch((e) => e);
+    expect(error).toMatchObject({ code: "ALREADY_CLEAN", message: "It can be merged now" });
+  });
+
+  it("treats an unstable or has-hooks PR as mergeable now too", async () => {
+    for (const message of ["Pull request is in unstable status", "Pull request is in has_hooks status"]) {
+      expect(await enableAutoMerge(octokitAnswering([message]), "PR_1", "merge").catch((e) => e)).toMatchObject({ code: "ALREADY_CLEAN", message: "It can be merged now" });
+    }
+  });
+
+  it("passes any other message through", async () => {
+    const error = await enableAutoMerge(octokitAnswering(["Something else went wrong"]), "PR_1", "rebase").catch((e) => e);
+    expect(error).toMatchObject({ code: "AUTO_MERGE_FAILED", message: "Something else went wrong" });
   });
 });

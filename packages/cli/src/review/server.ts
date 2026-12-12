@@ -163,6 +163,11 @@ export async function startReviewServer(options: {
     if (method === "POST" && (match = path.match(/^\/pr\/(\d+)\/merge$/))) {
       return send(res, 200, await service.merge(Number(match[1]), (await readBody(req)) as MergeRequest));
     }
+    if (method === "POST" && (match = path.match(/^\/pr\/(\d+)\/auto-merge$/))) {
+      const body = (await readBody(req)) as { enabled?: unknown } | null;
+      if (typeof body?.enabled !== "boolean") return send(res, 400, { error: "Missing enabled (true or false)", code: "BAD_REQUEST" });
+      return send(res, 200, await service.setAutoMerge(Number(match[1]), body.enabled));
+    }
     if (method === "POST" && (match = path.match(/^\/pr\/(\d+)\/checks\/rerun$/))) {
       return send(res, 200, await service.rerun(Number(match[1]), (await readBody(req)) as RerunRequest));
     }
