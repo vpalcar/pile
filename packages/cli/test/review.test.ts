@@ -269,6 +269,9 @@ describe("notes about the whole PR", () => {
     expect(service.updateNote(note.id, { body: "  Cover the empty and the huge case.  " })).toMatchObject({ body: "Cover the empty and the huge case.", done: false });
     expect(() => service.updateNote(note.id, { body: "  " })).toThrow(expect.objectContaining({ code: "EMPTY_NOTE", status: 400 }));
     expect(service.notes("feature")[0].body).toBe("Cover the empty and the huge case.");
+    // Rewording a note the agent finished asks for more work, as a reply does.
+    service.updateNote(note.id, { done: true });
+    expect(service.updateNote(note.id, { body: "Cover the empty case again." }).done).toBe(false);
   });
 
   it("creates, edits and deletes one over HTTP with path null", async () => {
@@ -289,6 +292,7 @@ describe("notes about the whole PR", () => {
       expect(edited.status).toBe(200);
       expect(JSON.parse((await call("/notes?branch=feature", "GET")).body)).toMatchObject([{ id, path: null, body: "Edited" }]);
       expect((await call(`/notes/${id}`, "PATCH", { body: "" })).status).toBe(400);
+      expect((await call(`/notes/${id}`, "PATCH", { body: 5 })).status).toBe(400);
 
       expect((await call(`/notes/${id}`, "DELETE")).status).toBe(200);
       expect(JSON.parse((await call("/notes?branch=feature", "GET")).body)).toEqual([]);

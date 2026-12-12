@@ -83,8 +83,10 @@ export function NotesProvider({ detail, currentBranch, children }: { detail: Det
   });
   const edit = useMutation({
     mutationFn: ({ id, body }: { id: string; body: string }) => api.updateNote(id, { body }),
+    onMutate: () => queryClient.cancelQueries({ queryKey: key }),
     onSuccess: (note) => queryClient.setQueryData<AgentNote[]>(key, (all = []) => all.map((n) => (n.id === note.id ? note : n))),
     onError: fail,
+    onSettled: refresh,
   });
   const remove = useMutation({
     mutationFn: (id: string) => api.removeNote(id),
@@ -241,9 +243,10 @@ function NoteThread({ note }: { note: AgentNote }) {
  * Notes about the PR or branch as a whole, first thing on the page: a collapsed
  * composer, and a count of the line notes that sit in the diff.
  */
-export function PrNotes() {
+export function PrNotes({ local }: { local: boolean }) {
   const notes = useNotes();
   const [adding, setAdding] = useState(false);
+  const toast = useToast();
   if (!notes) return null;
   const general = notes.notes.filter((n) => !n.path);
   const lines = notes.notes.length - general.length;
@@ -253,6 +256,7 @@ export function PrNotes() {
         <div className="flex h-9 items-center gap-2 border-b border-line px-3.5 text-[13px] font-medium text-fg-2">
           <Bot size={14} className="text-merged" /> Notes for your agent
           <span className="flex-1" />
+          {(notes.notes.length > 0 || local) && <CopyCommand command={notes.command} toast={toast} />}
           {lines > 0 && (
             <Button
               variant="ghost"
@@ -295,13 +299,30 @@ export function PrNotes() {
   );
 }
 
+/** How the agent reads the notes. */
+function CopyCommand({ command, toast }: { command: string; toast: ReturnType<typeof useToast> }) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={() => {
+        copy(command);
+        toast(`Copied “${command}”`, { key: "copy" });
+      }}
+      data-tip="Your agent reads the notes with this"
+    >
+      <Copy size={12} /> {command}
+    </Button>
+  );
+}
+
 /** The notes on lines of the diff, all in one place, and how the agent gets them. */
 export function NotesSection() {
   const notes = useNotes();
   const toast = useToast();
   const lines = notes?.notes.filter((n) => n.path) ?? [];
   if (!notes || lines.length === 0) return null;
-  const open = notes.notes.filter((n) => !n.done).length;
+  const open = lines.filter((n) => !n.done).length;
   const jump = (note: AgentNote) => {
     const file = note.path ? document.getElementById(fileAnchor(note.path)) : null;
     file?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -313,17 +334,7 @@ export function NotesSection() {
         <Bot size={14} className="text-merged" /> Notes on lines
         <span className="font-normal text-fg-3 tabular">{open ? `${open} open` : "all done"}</span>
         <span className="flex-1" />
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            copy(notes.command);
-            toast(`Copied “${notes.command}”`, { key: "copy" });
-          }}
-          data-tip="Your agent reads the notes with this"
-        >
-          <Copy size={12} /> {notes.command}
-        </Button>
+        <CopyCommand command={notes.command} toast={toast} />
       </div>
       <div className="overflow-hidden rounded-xl border border-line bg-panel">
         {lines.map((note) => (
