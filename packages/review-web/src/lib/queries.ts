@@ -78,9 +78,11 @@ const fetchDetail = (ref: ItemRef) => {
   if (current && !invalidated(key) && queryClient.isMutating({ mutationKey: ["update", refKey(ref)] }) > 0) return Promise.resolve(current);
   const opened = openedPages.get(refKey(ref));
   const reread = !!opened && !opened.reread && Date.now() - opened.at >= 15_000;
-  if (reread) opened.reread = true;
   // While checks run, poll past the server's cache so progress shows up live.
-  return api.detail(ref, reread || invalidated(key) || checksRunning(current));
+  const answer = api.detail(ref, reread || invalidated(key) || checksRunning(current));
+  // (Done once it has answered: a failed one is tried again by the next poll.)
+  if (reread) void answer.then(() => (opened.reread = true), () => {});
+  return answer;
 };
 
 /** When each page was opened, and whether its one re-read has gone (see useDetail). */

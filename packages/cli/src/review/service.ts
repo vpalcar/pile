@@ -348,7 +348,8 @@ export class ReviewService {
       this.refreshStarted.set(key, Date.now());
       next
         .then(
-          () => this.memo.get(key) === hit && this.memo.set(key, entry),
+          // (Only the latest refresh: one let go as hung may still land, later and older.)
+          () => this.memo.get(key) === hit && this.refreshing.get(key) === next && this.memo.set(key, entry),
           // (Unless the key was forgotten meanwhile: its new entry has nothing to do with it.)
           () => this.refreshing.get(key) === next && this.refreshFailed.set(key, Date.now()),
         )
@@ -396,7 +397,6 @@ export class ReviewService {
    */
   refreshAll(): void {
     this.invalidate();
-    this.writes.settle();
     this.inboxFailedAt = -Infinity;
     this.stackLinks.clear();
     this.stackExtras.clear();

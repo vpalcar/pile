@@ -90,12 +90,8 @@ export class Writes {
       this.known.set(pr.number, known && sameState(known, read) ? { ...known, version, updatedAt: pr.updated_at, confirmed: true } : { ...read, version, updatedAt: pr.updated_at, at: Date.now(), ours: null });
       return pr;
     }
-    if (!known) return pr;
-    if (sameState(known, read)) {
-      // GitHub's own read says what we changed it to: every read path will, from now on.
-      if (known.ours && !known.confirmed && Number.isFinite(version) && version >= known.ours.version) this.known.set(pr.number, { ...known, confirmed: true });
-      return pr;
-    }
+    // (Agreeing reads teach nothing: they may be this overlay's own output, read again.)
+    if (!known || sameState(known, read)) return pr;
     // A merge is final: no read, untimed, same-second or late, brings the PR back.
     if (known.mergedAt) return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at: known.updatedAt ?? pr.updated_at };
     // A read that shows it merged, whatever its time, is taken and remembered: a merge is
@@ -106,21 +102,15 @@ export class Writes {
     }
     // A read from the same second as what's known, saying something else: there's no
     // telling which came last, so what's known stands (ours, or the first seen), and every
-    // page shows the same until GitHub's next change. (As modelled: only newer reads teach.)
+    // page shows the same until GitHub's next change. (As modelled: only newer reads teach.
+    // So a change elsewhere in the very second of ours shows once anything else changes
+    // the PR, or the hour is up: rare enough to accept for pages that never flip-flop.)
     // A read without a time (fresh, as far as anyone knows) gives way only to our own
     // change, and only just after it.
     if (!Number.isFinite(version) && (!known.ours || Date.now() - known.at > UNTIMED_MS)) return pr;
     // (Dated as what it is: the newer state, so whoever compares times picks it.)
     const updated_at = Number.isFinite(known.version) ? (known.updatedAt ?? new Date(known.version).toISOString()) : pr.updated_at;
     return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at };
-  }
-
-  /**
-   * An explicit refresh: our own changes that no read has agreed with are let go once
-   * reads have had time to catch up (a same-second change elsewhere can then show).
-   */
-  settle(): void {
-    for (const [number, known] of this.known) if (known.ours && !known.confirmed && !known.mergedAt && Date.now() - known.at > UNTIMED_MS) this.known.delete(number);
   }
 
   /** Open PRs, as they are now: merged and closed ones drop out. Forgets what's gone quiet. */

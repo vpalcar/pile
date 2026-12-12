@@ -119,31 +119,6 @@ describe("Writes", () => {
     vi.useRealTimers();
   });
 
-  it("lets an explicit refresh settle our unconfirmed change once reads have caught up", () => {
-    vi.useFakeTimers({ now: Date.parse("2026-12-12T12:00:00Z") });
-    const w = new Writes();
-    w.draft(1, false, "2026-12-12T12:00:00Z");
-    // A bot turned it back in the same second: every read ties with ours.
-    w.settle(); // too soon: kept
-    expect(w.apply(pr({ updated_at: "2026-12-12T12:00:00Z", draft: true })).draft).toBe(false);
-    vi.advanceTimersByTime(30_000);
-    w.settle();
-    expect(w.apply(pr({ updated_at: "2026-12-12T12:00:00Z", draft: true })).draft).toBe(true);
-    vi.useRealTimers();
-  });
-
-  it("keeps our change through a refresh once a read of its own second agreed", () => {
-    vi.useFakeTimers({ now: Date.parse("2026-12-12T12:00:00Z") });
-    const w = new Writes();
-    w.draft(1, false, "2026-12-12T12:00:00Z");
-    w.apply(pr({ updated_at: "2026-12-12T12:00:00Z", draft: false })); // GitHub agrees
-    vi.advanceTimersByTime(30_000);
-    w.settle();
-    // A snapshot from before the change is still corrected.
-    expect(w.apply(pr({ updated_at: "2026-12-12T11:00:00Z", draft: true })).draft).toBe(false);
-    vi.useRealTimers();
-  });
-
   it("keeps a merge final against any later read, timed or not", () => {
     vi.useFakeTimers({ now: Date.parse("2026-12-12T10:05:00Z") });
     const w = new Writes();
