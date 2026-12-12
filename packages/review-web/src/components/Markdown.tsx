@@ -272,8 +272,10 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
       });
       return;
     }
-    const link = target.closest<HTMLAnchorElement>("a[href^='#']");
+    const link = target.closest<HTMLAnchorElement>("a[href^='#']:not([href^='#/'])");
     if (!link || !root.current) return;
+    // (Never left to the browser: the page's routing would take "#setup" for a page.)
+    event.preventDefault();
     const raw = link.getAttribute("href")!.slice(1);
     let id = raw;
     try {
@@ -283,9 +285,7 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
     }
     // (GitHub prefixes ids with user-content-; a hand-written link may not.)
     const to = root.current.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"], [id="${CSS.escape(`user-content-${id}`)}"]`);
-    // (Nowhere on the page to go: left to the browser.)
     if (!to) return;
-    event.preventDefault();
     to.scrollIntoView({ block: "center", behavior: "smooth" });
     to.classList.add("md-flash");
     setTimeout(() => to.classList.remove("md-flash"), 1500);

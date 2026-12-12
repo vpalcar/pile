@@ -745,7 +745,9 @@ export class ReviewService {
     const running = item.checks?.state === "pending" || incomplete;
     const waiting = !!item.checks?.required?.waiting.length;
     const fresh = Date.now() - Date.parse(pr.updated_at) < AWAIT_REQUIRED_MS;
-    this.enriched.set(pr.number, { version, item, pending: running || waiting, recheckMs: running || fresh ? PENDING_CHECKS_MS : SLOW_RECHECK_MS, incomplete, at });
+    // (An incomplete read (no access to check runs, say, which won't change) is retried
+    // every few minutes, not every minute.)
+    this.enriched.set(pr.number, { version, item, pending: running || waiting, recheckMs: (running && !incomplete) || (waiting && fresh) ? PENDING_CHECKS_MS : SLOW_RECHECK_MS, incomplete, at });
     return item;
   }
 
