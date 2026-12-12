@@ -237,6 +237,17 @@ describe("DraftStore", () => {
     expect(drafts.save("a", { title: "t", body: "saves again", base: first.rev }).body).toBe("saves again");
   });
 
+  it("isn't taken for one a killed submit left, while it's being removed, however old the draft", () => {
+    const drafts = store();
+    drafts.save("a", { title: "t", body: "old draft" });
+    const long = new Date(Date.now() - 10 * 60_000);
+    utimesSync(drafts.folder("a"), long, long);
+    const seen = drafts.get("a");
+    // (The page reads the draft while it's aside: it must not be put back.)
+    expect(drafts.removeIfUnchanged("a", seen, () => void drafts.get("a"))).toBe(true);
+    expect(existsSync(drafts.folder("a"))).toBe(false);
+  });
+
   it("notes the PR it was opened as, until the draft goes", () => {
     const drafts = store();
     drafts.save("a", { title: "t", body: "b" });
@@ -744,6 +755,21 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
   });
 });
 
+describe("a draft step failing on the disk", () => {
+  it("keeps the draft and says why, rather than failing the submit", async () => {
+    const drafts = store();
+    drafts.save("a", { title: "T", body: "text" });
+    const seen = drafts.get("a");
+    // (The folder can't be moved: a file of that name is in the way.)
+    const outcome = await finishDraft({
+      drafts: Object.assign(Object.create(Object.getPrototypeOf(drafts)), drafts, { removeIfUnchanged: () => { throw new Error("EACCES: permission denied"); } }),
+      branch: "a", seen, content: chooseContent({ draft: seen, template: "", fallbackTitle: "a" }), posted: { title: "T", body: "text" }, number: 1, repo: "o/r",
+      prs: { get: async () => ({ body: "" }), update: async () => {} },
+    });
+    expect(outcome).toEqual({ used: false, kept: expect.stringMatching(/^EACCES: permission denied; the draft is kept in /) });
+  });
+});
+
 describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)", () => {
   it("brings the PR up to the draft as it is now, uploads its files, then deletes it", async () => {
     const drafts = store();
@@ -862,8 +888,8 @@ describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)",
       prs: { get: async () => ({ body: "" }), update: async () => ((during = drafts.submitted("a")), Promise.reject(new Error("HTTP 502"))) },
     });
     expect(during).toMatchObject({ pr: 8 });
-    // Finished (the title kept the draft): nothing of its description left for a later submit.
-    expect(drafts.submitted("a")).toBeNull();
+    // The title is still to set: noted, for a later submit.
+    expect(drafts.submitted("a")).toMatchObject({ pr: 8 });
   });
 
   it("never puts the draft's description over one a queued --body opened the PR with", async () => {

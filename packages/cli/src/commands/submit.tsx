@@ -391,8 +391,12 @@ export function SubmitCommand({
               });
               // (Noted first, so a submit cut off from here on picks up where this one stopped.)
               if (saved && bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: createBody, title: prTitle, ...(content.titleFrom === "flag" ? { titleByFlag: true } : {}) });
+              // (The PR exists: a reviewer request that fails is said, not taken for a failed create.)
+              let warning: string | undefined;
               if (reviewers && reviewers.length > 0) {
-                await github.prs.requestReviewers(pr.number, reviewers);
+                await github.prs.requestReviewers(pr.number, reviewers).catch((error: unknown) => {
+                  warning = `Couldn't request ${reviewers.join(", ")} on #${pr.number}: ${error instanceof Error ? error.message : String(error)}`;
+                });
               }
               github.cache.cachePR(pr);
               if (shouldOpenPR) {
@@ -400,7 +404,7 @@ export function SubmitCommand({
               }
               // The PR exists now: the draft has done its job, unless part of it isn't on the PR.
               const spent = saved ? await finishDraft({ drafts, branch, seen: saved, content, posted: { title: prTitle, body: createBody }, number: pr.number, repo, prs: github.prs }) : undefined;
-              return { branch, prNumber: pr.number, prUrl: pr.html_url, created: true, ...(spent ? { draft: spent } : {}) };
+              return { branch, prNumber: pr.number, prUrl: pr.html_url, created: true, ...(spent ? { draft: spent } : {}), ...(warning ? { warning } : {}) };
             } catch (prErr) {
               // Back online by the create, for a branch whose PR the lookup missed: that PR is the one.
               if (unknown.has(branch) && /already exists/i.test(prErr instanceof Error ? prErr.message : "")) {
@@ -437,7 +441,7 @@ export function SubmitCommand({
               pile.state.queueOperation({
                 type: existingPR ? "update_pr" : "create_pr",
                 payload: existingPR
-                  ? { prNumber: existingPR.number, base: baseBranch }
+                  ? { prNumber: existingPR.number, base: baseBranch, ...(branch === current && body !== undefined ? { body } : {}) }
                   : {
                       branch,
                       title: prTitle,

@@ -76,7 +76,7 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
  * `seen` is the draft as it was read when the PR's content was chosen; `posted` is what the
  * PR says now (pile just opened it, or a queued create just ran).
  */
-export async function finishDraft(
+async function finishDraftUnguarded(
   options: {
     drafts: DraftStore;
     branch: string;
@@ -157,7 +157,7 @@ export async function finishDraft(
     }
   }
   // (The description isn't the draft's: a later submit has nothing of it to put on the PR.)
-  if (content.bodyFrom !== "draft") drafts.unmarkSubmitted(branch);
+  if (content.bodyFrom !== "draft" && !titleFailed) drafts.unmarkSubmitted(branch);
   // (Used: its title, or its description, went into the PR.)
   if (reasons.length > 0) return { used: content.titleFrom === "draft" || content.bodyFrom === "draft", kept: `${reasons.join("; ")}; ${where}` };
   if (!drafts.removeIfUnchanged(branch, seen)) return { used: true, kept: `it was changed while the PR was being opened, so the PR has the earlier version; ${where}` };
@@ -185,7 +185,7 @@ export function queuedContent(drafts: DraftStore, payload: Record<string, unknow
   return { content, files: content.bodyFrom === "draft" ? usedAssets(content.body, seen.assets).length : 0 };
 }
 
-export async function finishQueuedDraft(
+async function finishQueuedDraftUnguarded(
   options: {
     drafts: DraftStore;
     payload: Record<string, unknown>;
@@ -210,7 +210,7 @@ export async function finishQueuedDraft(
   if (pr.existed) {
     // Pile's own, half finished by an earlier replay that was cut off: picked up from its note.
     if (drafts.submitted(branch)?.pr === pr.number) {
-      const resumed = await resumeDraft({ ...options, branch, seen, content, pr });
+      const resumed = await resumeDraftUnguarded({ ...options, branch, seen, content, pr });
       if (resumed) return { branch, outcome: resumed };
     }
     // One that says what the queue does is pile's own too (an earlier try opened it); any
@@ -222,7 +222,7 @@ export async function finishQueuedDraft(
   const posted = { title: pr.title, body: pr.body ?? "" };
   // (Noted whatever it takes from the draft, so a replay cut off from here knows the PR for pile's.)
   drafts.markSubmitted(branch, { pr: pr.number, body: posted.body, title: posted.title, ...(from.titleFrom === "flag" ? { titleByFlag: true } : {}), ...(from.bodyFrom === "flag" ? { bodyByFlag: true } : {}) });
-  return { branch, outcome: await finishDraft({ ...options, branch, seen, content, posted, number: pr.number }) };
+  return { branch, outcome: await finishDraftUnguarded({ ...options, branch, seen, content, posted, number: pr.number }) };
 }
 
 /**
@@ -230,7 +230,7 @@ export async function finishQueuedDraft(
  * it (an upload cut off, gh failing): finishes it, if the PR still says what pile opened it
  * with. null when there is nothing to finish for this PR.
  */
-export async function resumeDraft(
+async function resumeDraftUnguarded(
   options: {
     drafts: DraftStore;
     branch: string;
@@ -277,5 +277,28 @@ export async function resumeDraft(
   // (Nothing left to take from the draft's description: no note for a later submit.)
   if (content.bodyFrom !== "draft") drafts.unmarkSubmitted(branch);
   const resume = { uploaded, titleChanged: mark.title !== undefined && pr.title !== mark.title, openedWith: mark.body, openedTitle: mark.title, titleByFlag: mark.titleByFlag };
-  return finishDraft({ ...options, content, posted: { title: pr.title, body: pr.body ?? "" }, number: pr.number, resume });
+  return finishDraftUnguarded({ ...options, content, posted: { title: pr.title, body: pr.body ?? "" }, number: pr.number, resume });
 }
+
+/**
+ * The draft's own steps (its note, its folder) can fail on the disk after the PR exists: that
+ * keeps the draft and says why, rather than failing the submit and losing what it did for
+ * other branches.
+ */
+function guarded<A extends { drafts: DraftStore }, R>(run: (options: A) => Promise<R>, kept: (options: A, why: string) => R) {
+  return async (options: A): Promise<R> => {
+    try {
+      return await run(options);
+    } catch (error) {
+      return kept(options, error instanceof Error ? error.message : String(error));
+    }
+  };
+}
+const keptBecause = (drafts: DraftStore, branch: string, why: string): DraftOutcome => ({ used: false, kept: `${why}; the draft is kept in ${drafts.folder(branch)}` });
+
+export const finishDraft = guarded(finishDraftUnguarded, (o, why) => keptBecause(o.drafts, o.branch, why));
+export const resumeDraft = guarded(resumeDraftUnguarded, (o, why) => keptBecause(o.drafts, o.branch, why));
+export const finishQueuedDraft = guarded(finishQueuedDraftUnguarded, (o, why) => {
+  const branch = typeof o.payload.branch === "string" ? o.payload.branch : "";
+  return branch ? { branch, outcome: keptBecause(o.drafts, branch, why) } : null;
+});

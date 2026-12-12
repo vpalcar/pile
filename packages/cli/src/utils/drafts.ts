@@ -1,6 +1,6 @@
 import { ignorePileDir } from "@pile/core";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { join, resolve, sep } from "node:path";
 import { attachmentName, kindOfName, streamToFile, type AttachmentKind } from "../review/attachments.js";
@@ -255,6 +255,10 @@ export class DraftStore {
     const aside = `${folder}.removing-${randomBytes(4).toString("hex")}`;
     try {
       renameSync(folder, aside);
+      // (A rename keeps the folder's time: stamped now, so it reads as being removed, not as
+      // one a killed submit left long ago.)
+      const now = new Date();
+      utimesSync(aside, now, now);
     } catch {
       return !existsSync(folder);
     }
