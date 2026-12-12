@@ -147,7 +147,10 @@ export async function finishDraft(
       reasons.push(`${unused.map((a) => a.name).join(", ")} ${plural(unused.length, "isn't", "aren't")} in its description, so ${plural(unused.length, "it wasn't", "they weren't")} added`);
     }
   }
-  if (reasons.length > 0) return { used: content.bodyFrom !== "flag" || content.titleFrom !== "flag", kept: `${reasons.join("; ")}; ${where}` };
+  // (The description isn't the draft's: a later submit has nothing of it to put on the PR.)
+  if (content.bodyFrom !== "draft") drafts.unmarkSubmitted(branch);
+  // (Used: its title, or its description, went into the PR.)
+  if (reasons.length > 0) return { used: content.titleFrom === "draft" || content.bodyFrom === "draft", kept: `${reasons.join("; ")}; ${where}` };
   if (!drafts.removeIfUnchanged(branch, seen)) return { used: true, kept: `it was changed while the PR was being opened, so the PR has the earlier version; ${where}` };
   return { used: true };
 }
@@ -157,6 +160,22 @@ export async function finishDraft(
  * branch's draft as it is now (the queue holds the text of its day, without the files).
  * null when the queued PR wasn't made from a draft, or the draft is gone.
  */
+/** What a queued create from a draft finishes with now: its flags as queued, the draft as it is. */
+export function queuedContent(drafts: DraftStore, payload: Record<string, unknown>): { content: ReturnType<typeof chooseContent>; files: number } | null {
+  const from = payload.fromDraft as { titleFrom?: unknown; bodyFrom?: unknown } | undefined;
+  const branch = payload.branch;
+  if (!from || typeof branch !== "string" || !drafts.exists(branch)) return null;
+  const seen = drafts.get(branch);
+  const content = chooseContent({
+    draft: seen,
+    titleFlag: from.titleFrom === "flag" ? String(payload.title ?? "") : undefined,
+    bodyFlag: from.bodyFrom === "flag" ? String(payload.body ?? "") : undefined,
+    template: from.bodyFrom === "template" ? String(payload.body ?? "") : "",
+    fallbackTitle: String(payload.title ?? ""),
+  });
+  return { content, files: content.bodyFrom === "draft" ? usedAssets(content.body, seen.assets).length : 0 };
+}
+
 export async function finishQueuedDraft(
   options: {
     drafts: DraftStore;
@@ -193,7 +212,7 @@ export async function finishQueuedDraft(
   }
   const posted = { title: pr.title, body: pr.body ?? "" };
   // (Noted whatever it takes from the draft, so a replay cut off from here knows the PR for pile's.)
-  drafts.markSubmitted(branch, { pr: pr.number, body: posted.body, title: posted.title, ...(from.titleFrom === "flag" ? { titleByFlag: true } : {}) });
+  drafts.markSubmitted(branch, { pr: pr.number, body: posted.body, title: posted.title, ...(from.titleFrom === "flag" ? { titleByFlag: true } : {}), ...(from.bodyFrom === "flag" ? { bodyByFlag: true } : {}) });
   return { branch, outcome: await finishDraft({ ...options, branch, seen, content, posted, number: pr.number }) };
 }
 
@@ -215,6 +234,11 @@ export async function resumeDraft(
   const { drafts, branch, pr } = options;
   const mark = drafts.submitted(branch);
   if (!mark || mark.pr !== pr.number) return null;
+  // (Opened with --body: the description is the user's, not the draft's to put on it.)
+  if (mark.bodyByFlag) {
+    drafts.unmarkSubmitted(branch);
+    return null;
+  }
   // (Edited on GitHub since: rewriting it with the draft would undo that. Once gh has
   // uploaded the files, the description is its rewrite: only the read back is left.)
   // (gh's rewrite of the draft is an upload that went through, though pile was cut off

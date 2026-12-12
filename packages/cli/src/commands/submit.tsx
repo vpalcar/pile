@@ -6,7 +6,7 @@ import { stackChain, type KnownPR } from "../utils/stack-chain.js";
 import { readPRTemplate } from "../utils/pr-template.js";
 import { DraftStore } from "../utils/drafts.js";
 import { chooseContent, usedAssets, withoutAssets, type PRContent } from "../utils/draft-submit.js";
-import { finishDraft, finishQueuedDraft, resumeDraft, type DraftOutcome } from "../utils/draft-upload.js";
+import { finishDraft, finishQueuedDraft, queuedContent, resumeDraft, type DraftOutcome } from "../utils/draft-upload.js";
 import { ghAttachProblem } from "../review/attachments.js";
 import { Spinner } from "../components/Spinner.js";
 import { Link } from "../components/Link.js";
@@ -324,14 +324,15 @@ export function SubmitCommand({
         // Files go up with gh: without it, stop before opening a PR that would lack them.
         // (Not for a resume whose files are up already. A create after a lookup GitHub didn't
         // answer is checked too: GitHub may be back for it.)
-        // (A queued create finishes with what it was queued with: its files only if its description was the draft's.)
-        const queuedFromDraft = (branch: string) =>
+        // (A queued create finishes with its flags as queued and the draft as it is now.)
+        const queuedFiles = (branch: string) =>
           pile.state
             .getPendingOps()
-            .operations.some((op) => op.type === "create_pr" && (op.payload as { branch?: string }).branch === branch && (op.payload as { fromDraft?: { bodyFrom?: unknown } }).fromDraft?.bodyFrom === "draft");
+            .operations.filter((op) => op.type === "create_pr" && (op.payload as { branch?: string }).branch === branch)
+            .reduce((n, op) => Math.max(n, queuedContent(drafts, op.payload as Record<string, unknown>)?.files ?? 0), 0);
         const needGh = plans.filter(({ branch, existingPR }) =>
           existingPR
-            ? ((resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded) || queuedFromDraft(branch)) && contentFor(branch).files > 0
+            ? (resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded && contentFor(branch).files > 0) || queuedFiles(branch) > 0
             : contentFor(branch).files > 0,
         );
         if (needGh.length > 0) {

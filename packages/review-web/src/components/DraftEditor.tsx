@@ -64,7 +64,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const restored = useRef<string | null>(null);
   const stash = () => {
     try {
-      localStorage.setItem(stashKey, JSON.stringify({ ...wanted(), why: conflicted.current ? "changed" : "unsaved", id: nextId.current }));
+      localStorage.setItem(stashKey, JSON.stringify({ ...wanted(), why: conflicted.current ? conflictWhy.current : "unsaved", id: nextId.current }));
     } catch {
       // (Storage off: nothing more to do.)
     }
@@ -89,6 +89,21 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
     const mine = restored.current !== null && kept.id === restored.current;
     if (!mine && (!text || kept.title !== text.title || kept.body !== text.body)) return;
     if (mine) restored.current = null;
+    try {
+      localStorage.removeItem(stashKey);
+    } catch {
+      // (Storage off.)
+    }
+  };
+
+  /**
+   * Drops kept text whose save is among the draft's last ones: it landed after all (a keepalive
+   * on the way out). Done whenever a tab hears the draft, so it happens long before that id
+   * ages out of the list.
+   */
+  const dropLanded = (saveIds: string[] | undefined) => {
+    const kept = stashed();
+    if (!kept || !kept.id || !(saveIds ?? []).includes(kept.id)) return;
     try {
       localStorage.removeItem(stashKey);
     } catch {
@@ -169,6 +184,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           rev.current = draft.rev;
           failed.current = false;
           unstash(next);
+          dropLanded(draft.saveIds);
         })
         .catch((error: Error) => {
           failed.current = true;
@@ -239,6 +255,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
       api
         .draft(branch)
         .then((draft) => {
+          dropLanded(draft.saveIds);
           if (clean() && (draft.rev !== rev.current || draft.title !== saved.current.title || draft.body !== saved.current.body)) adopt(draft);
           else if (clean()) setAssets(draft.assets);
         })

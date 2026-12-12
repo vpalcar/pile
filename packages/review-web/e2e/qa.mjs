@@ -1266,6 +1266,11 @@ await check("draft: two tabs on one draft: a tab coming back shows the other's t
   await page.waitForSelector("[data-draft-editor] [data-draft-title]");
   await page.waitForTimeout(300);
   expect((await count("[data-draft-conflict]")) === 0 && (await page.locator("[data-draft-title]").inputValue()) === "Later, from another tab", "a landed save isn't brought back");
+  // And any tab hearing the draft drops it at once (not left until its id ages out of the list).
+  await page.evaluate(() => localStorage.setItem("pile-draft-unsaved:spike/parser-errors", JSON.stringify({ title: "Landed on the way out", body: "", why: "unsaved", id: "landed-1" })));
+  await page.fill("[data-draft-title]", "One more save");
+  await page.waitForSelector("[data-draft-state=saved]");
+  expect((await page.evaluate(() => localStorage.getItem("pile-draft-unsaved:spike/parser-errors"))) === null, "landed text dropped on the next save");
 
   await page.bringToFront();
 });

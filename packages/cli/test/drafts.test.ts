@@ -158,6 +158,30 @@ describe("DraftStore", () => {
     expect(existsSync(drafts.folder("a"))).toBe(false);
   });
 
+  it("keeps a save that lands while it's being removed (another process), with the draft's files", async () => {
+    const drafts = store();
+    const shot = await drafts.addAsset("a", "shot.png", upload(3));
+    drafts.save("a", { title: "t", body: "b" });
+    const seen = drafts.get("a");
+    // Unchanged when moved aside, then the editor's autosave lands: it starts the folder again.
+    expect(drafts.removeIfUnchanged("a", seen, () => drafts.save("a", { title: "t", body: "typed as it went" }))).toBe(true);
+    expect(drafts.get("a").body).toBe("typed as it went");
+    // Changed before it was moved: put back whole.
+    const again = drafts.get("a");
+    drafts.save("a", { title: "t", body: "more" });
+    expect(drafts.removeIfUnchanged("a", again)).toBe(false);
+    expect(drafts.get("a").body).toBe("more");
+    // Changed, and a save after the move too: the newer text stays, the files come back beside it.
+    await drafts.addAsset("a", "late.png", upload(2));
+    const before = drafts.get("a");
+    drafts.save("a", { title: "t", body: "changed" });
+    expect(drafts.removeIfUnchanged("a", before, () => drafts.save("a", { title: "t", body: "newest" }))).toBe(false);
+    expect(drafts.get("a").body).toBe("newest");
+    expect(drafts.get("a").assets.map((f) => f.name).sort()).toEqual(before.assets.map((f) => f.name).sort());
+    expect(readdirSync(drafts.dir).filter((n) => n.includes(".removing-"))).toEqual([]);
+    void shot;
+  });
+
   it("notes the PR it was opened as, until the draft goes", () => {
     const drafts = store();
     drafts.save("a", { title: "t", body: "b" });
@@ -758,12 +782,47 @@ describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)",
   it("notes a queued PR opened from a title-only draft too (a replay cut off later knows it for pile's)", async () => {
     const drafts = store();
     drafts.save("a", { title: "New", body: "" });
+    let during: unknown = null;
     await finishQueuedDraft({
       drafts, payload: { branch: "a", title: "Old", body: "## T", fromDraft: { titleFrom: "draft", bodyFrom: "template" } },
       pr: { number: 8, title: "Old", body: "## T" }, repo: "o/r",
-      prs: { get: async () => ({ body: "" }), update: async () => Promise.reject(new Error("HTTP 502")) },
+      // (Noted while it's being finished: a replay cut off here knows the PR for pile's.)
+      prs: { get: async () => ({ body: "" }), update: async () => ((during = drafts.submitted("a")), Promise.reject(new Error("HTTP 502"))) },
     });
-    expect(drafts.submitted("a")).toMatchObject({ pr: 8 });
+    expect(during).toMatchObject({ pr: 8 });
+    // Finished (the title kept the draft): nothing of its description left for a later submit.
+    expect(drafts.submitted("a")).toBeNull();
+  });
+
+  it("never puts the draft's description over one a queued --body opened the PR with", async () => {
+    const drafts = store();
+    const shot = await drafts.addAsset("a", "shot.png", upload(2));
+    drafts.save("a", { title: "T", body: `Draft text ![s](./${shot.name})` });
+    const done = await finishQueuedDraft({
+      drafts, payload: { branch: "a", title: "T", body: "Hand-written", fromDraft: { titleFrom: "draft", bodyFrom: "flag" } },
+      pr: { number: 9, title: "T", body: "Hand-written" }, repo: "o/r",
+      prs: { get: async () => ({ body: "Hand-written" }), update: async () => {} },
+    });
+    expect(done?.outcome).toMatchObject({ used: true, kept: expect.stringMatching(/--body was given/) });
+    expect(drafts.submitted("a")).toBeNull();
+    // Even if a cut-off replay had left its note: a later submit doesn't take it for a draft to finish.
+    drafts.markSubmitted("a", { pr: 9, body: "Hand-written", title: "T", bodyByFlag: true });
+    const seen = drafts.get("a");
+    const never = async () => {
+      throw new Error("must not touch the PR");
+    };
+    expect(await resumeDraft({ drafts, branch: "a", seen, content: chooseContent({ draft: seen, template: "", fallbackTitle: "a" }), pr: { number: 9, title: "T", body: "Hand-written" }, repo: "o/r", prs: { get: never, update: never }, upload: never })).toBeNull();
+  });
+
+  it("isn't reported used when neither its title nor its description went in", async () => {
+    const drafts = store();
+    drafts.save("a", { title: "", body: "draft text" });
+    const seen = drafts.get("a");
+    const outcome = await finishDraft({
+      drafts, branch: "a", seen, content: chooseContent({ draft: seen, bodyFlag: "flag text", template: "", fallbackTitle: "a" }),
+      posted: { title: "a", body: "flag text" }, number: 1, repo: "o/r", prs: { get: async () => ({ body: "" }), update: async () => {} },
+    });
+    expect(outcome.used).toBe(false);
   });
 
   it("leaves alone a queued PR that wasn't made from a draft, and a draft that's gone", async () => {

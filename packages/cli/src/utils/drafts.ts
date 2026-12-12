@@ -47,6 +47,8 @@ export interface Submitted {
   title?: string;
   /** That title came from --title: a later finish leaves it be. */
   titleByFlag?: boolean;
+  /** The description came from --body: nothing of the draft's is left to put on it. */
+  bodyByFlag?: boolean;
   /** gh has put the files up (and rewritten the description): only reading it back is left. */
   uploaded?: boolean;
   /** The draft's description gh was given then (with the files). */
@@ -87,16 +89,21 @@ export class DraftStore {
 
   /** The saved draft, or an empty one when the branch has none. */
   get(branch: string): Draft {
+    return this.readAt(this.folder(branch));
+  }
+
+  /** The draft in `folder` (the branch's, or one moved aside to be deleted). */
+  private readAt(folder: string): Draft {
     let saved: { title?: unknown; body?: unknown; updatedAt?: unknown; rev?: unknown; saveIds?: unknown } = {};
     try {
-      saved = JSON.parse(readFileSync(join(this.folder(branch), "draft.json"), "utf8"));
+      saved = JSON.parse(readFileSync(join(folder, "draft.json"), "utf8"));
     } catch {
       // No draft yet, or an unreadable one: start over rather than block the branch.
     }
     return {
       title: typeof saved.title === "string" ? saved.title : "",
       body: typeof saved.body === "string" ? saved.body : "",
-      assets: this.assets(branch),
+      assets: this.assetsAt(join(folder, "assets")),
       updatedAt: typeof saved.updatedAt === "string" ? saved.updatedAt : null,
       rev: typeof saved.rev === "string" ? saved.rev : "",
       saveIds: Array.isArray(saved.saveIds) ? saved.saveIds.filter((id): id is string => typeof id === "string") : [],
@@ -175,11 +182,35 @@ export class DraftStore {
    * Removes the draft only if it is still the one `seen` (what the PR was made from): text
    * typed, or a file added or removed, while the PR was being made keeps it. Says whether it went.
    */
-  removeIfUnchanged(branch: string, seen: Draft): boolean {
+  removeIfUnchanged(branch: string, seen: Draft, aside_?: () => void): boolean {
+    // The review server saves from another process: the folder is moved aside first (one
+    // atomic step), so a save from then on starts a new one rather than being deleted with it.
+    const folder = this.folder(branch);
+    const aside = `${folder}.removing-${randomBytes(4).toString("hex")}`;
+    try {
+      renameSync(folder, aside);
+    } catch {
+      return !existsSync(folder);
+    }
+    aside_?.(); // (tests: a save landing just now)
     // (A file still going up isn't listed yet, but it is being added.)
-    if (!sameDraft(this.get(branch), seen) || this.uploading(branch)) return false;
-    this.remove(branch);
-    return true;
+    if (sameDraft(this.readAt(aside), seen) && !this.uploadingAt(join(aside, "assets"))) {
+      rmSync(aside, { recursive: true, force: true });
+      return true;
+    }
+    // Changed: put back, unless a save has started the folder again meanwhile (its text is
+    // newer; the files come back beside it).
+    if (!existsSync(folder)) renameSync(aside, folder);
+    else {
+      const assets = join(aside, "assets");
+      if (existsSync(assets)) {
+        mkdirSync(join(folder, "assets"), { recursive: true });
+        for (const name of readdirSync(assets)) if (!existsSync(join(folder, "assets", name))) renameSync(join(assets, name), join(folder, "assets", name));
+      }
+      if (!existsSync(join(folder, "submitted.json")) && existsSync(join(aside, "submitted.json"))) renameSync(join(aside, "submitted.json"), join(folder, "submitted.json"));
+      rmSync(aside, { recursive: true, force: true });
+    }
+    return false;
   }
 
   /**
@@ -187,7 +218,10 @@ export class DraftStore {
    * left by a server that stopped mid-upload goes quiet, and doesn't keep the draft for good.
    */
   uploading(branch: string, now = Date.now()): boolean {
-    const dir = this.assetsDir(branch);
+    return this.uploadingAt(this.assetsDir(branch), now);
+  }
+
+  private uploadingAt(dir: string, now = Date.now()): boolean {
     try {
       return readdirSync(dir).some((name) => {
         if (!name.startsWith(".") || !name.endsWith(".part")) return false;
@@ -220,18 +254,18 @@ export class DraftStore {
   /** The PR this draft was opened as, when its files didn't all go up. */
   submitted(branch: string): Submitted | null {
     try {
-      const saved = JSON.parse(readFileSync(join(this.folder(branch), "submitted.json"), "utf8")) as { pr?: unknown; body?: unknown; title?: unknown; titleByFlag?: unknown; uploaded?: unknown; sent?: unknown };
+      const saved = JSON.parse(readFileSync(join(this.folder(branch), "submitted.json"), "utf8")) as { pr?: unknown; body?: unknown; title?: unknown; titleByFlag?: unknown; bodyByFlag?: unknown; uploaded?: unknown; sent?: unknown };
       if (typeof saved.pr !== "number" || typeof saved.body !== "string") return null;
-      return { pr: saved.pr, body: saved.body, ...(typeof saved.title === "string" ? { title: saved.title } : {}), ...(saved.titleByFlag === true ? { titleByFlag: true } : {}), ...(saved.uploaded === true && typeof saved.sent === "string" ? { uploaded: true, sent: saved.sent } : {}) };
+      return { pr: saved.pr, body: saved.body, ...(typeof saved.title === "string" ? { title: saved.title } : {}), ...(saved.titleByFlag === true ? { titleByFlag: true } : {}), ...(saved.bodyByFlag === true ? { bodyByFlag: true } : {}), ...(saved.uploaded === true && typeof saved.sent === "string" ? { uploaded: true, sent: saved.sent } : {}) };
     } catch {
       return null;
     }
   }
 
-  private assets(branch: string): DraftAsset[] {
+  private assetsAt(dir: string): DraftAsset[] {
     let names: string[];
     try {
-      names = readdirSync(this.assetsDir(branch)).sort();
+      names = readdirSync(dir).sort();
     } catch {
       return [];
     }
@@ -239,7 +273,7 @@ export class DraftStore {
       const kind = kindOfName(name);
       if (!kind || !ASSET_NAME.test(name)) return [];
       try {
-        const stat = statSync(join(this.assetsDir(branch), name));
+        const stat = statSync(join(dir, name));
         return stat.isFile() ? [{ name, kind, size: stat.size }] : [];
       } catch {
         return []; // gone since the listing
