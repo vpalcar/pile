@@ -37,6 +37,7 @@ export async function shareDetail(client: QueryClient, detail: Detail): Promise<
                 ...(own?.checks !== undefined && { checks: own.checks }),
                 ...(own?.reviewDecision != null && { reviewDecision: own.reviewDecision }),
                 ...(own?.blockers !== undefined && { blockers: own.blockers }),
+                ...(own?.warnings !== undefined && { warnings: own.warnings }),
                 state: detail.state,
                 title: detail.title,
                 isCurrent: false,

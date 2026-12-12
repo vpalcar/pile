@@ -27,7 +27,17 @@ export interface FakePR {
   checks: Array<{ name: string; status: "completed" | "in_progress"; conclusion: string | null }>;
 }
 
-export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: string; graphql?: boolean; searchBroken?: boolean; teams?: string[]; nativeStacks?: number[][] }) {
+export function fakeGitHub(options: {
+  prs: number;
+  viewer?: string;
+  trunk?: string;
+  graphql?: boolean;
+  searchBroken?: boolean;
+  teams?: string[];
+  nativeStacks?: number[][];
+  /** The trunk's required checks (branch protection); null: hidden from this token. Default: unprotected. */
+  required?: string[] | null;
+}) {
   const graphqlEnabled = options.graphql ?? true;
   const viewer = options.viewer ?? "me";
   const trunk = options.trunk ?? "main";
@@ -83,8 +93,18 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
       base: { ref: trunk },
       pull_requests: numbers.map((n) => ({ number: n, title: `PR ${n}`, state: "open", draft: !!stackView()[n - 1].draft, merged_at: null, head: { ref: prs[n - 1].head } })),
     }));
+  const failures = new Map<string, { status: number; times: number }>();
+  const failOnce = (path: string, status: number, times = 1) => failures.set(path, { status, times });
   const routes: Array<[RegExp, (m: RegExpMatchArray, url: URL) => unknown]> = [
     [/^\/user$/, () => user(viewer)],
+    // The trunk's protection, as a collaborator sees it.
+    [/^\/repos\/o\/r\/branches\/([^/]+)$/, () =>
+      options.required === undefined
+        ? { protected: false }
+        : options.required === null
+          ? { protected: true }
+          : { protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: "non_admins", contexts: options.required } } }],
+    [/^\/repos\/o\/r\/rules\/branches\/([^/]+)$/, () => []],
     [/^\/user\/teams$/, () => (options.teams ?? []).map((slug) => ({ slug, name: slug, organization: { login: "o" } }))],
     [/^\/repos\/o\/r\/pulls$/, (_m, url) => {
       const page = Number(url.searchParams.get("page") ?? 1);
@@ -128,6 +148,7 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     deletions: 2,
     totalCommentsCount: 0,
     reviewDecision: p.decision ?? null,
+    mergeStateStatus: p.reviewRequired ? "BLOCKED" : p.checks.some((c) => c.conclusion === "failure") ? "UNSTABLE" : "CLEAN",
     headRefName: p.head,
     headRefOid: p.sha,
     baseRefName: p.base,
@@ -227,6 +248,12 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
       return new Response(JSON.stringify(graphql(query, variables)), { status: 200, headers: { "content-type": "application/json" } });
     }
     const route = routes.find(([re]) => re.test(url.pathname));
+    // failOnce(path, status, times): the next requests for that path fail (an outage, say).
+    const failing = failures.get(url.pathname);
+    if (failing) {
+      if (--failing.times <= 0) failures.delete(url.pathname);
+      return new Response(JSON.stringify({ message: "Server error" }), { status: failing.status, headers: { "content-type": "application/json" } });
+    }
     if (!route) return new Response(JSON.stringify({ message: `Not faked: ${url.pathname}` }), { status: 404 });
     const body = JSON.stringify(route[1](url.pathname.match(route[0])!, url));
     const etag = `"${createHash("sha1").update(body).digest("hex")}"`;
@@ -274,5 +301,7 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     searchIndex = null;
     readsLag = false;
   };
-  return { github, client, prs, tick, setDraft, freezeSearch, catchUp };
+  /** The outage is over: every path answers again. */
+  const recover = () => failures.clear();
+  return { github, client, prs, tick, setDraft, freezeSearch, catchUp, failOnce, recover };
 }

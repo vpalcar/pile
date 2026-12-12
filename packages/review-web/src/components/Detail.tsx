@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ArrowRight, Check, ChevronDown, CircleAlert, Copy, ExternalLink, Eye, GitMerge, Layers, MessageSquare, MoreHorizontal, Pencil, PencilLine, RotateCw, Tag, UploadCloud, UserPlus } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, ChevronDown, CircleAlert, Copy, ExternalLink, Eye, GitMerge, Info, Layers, MessageSquare, MoreHorizontal, Pencil, PencilLine, RotateCw, Tag, UploadCloud, UserPlus } from "lucide-react";
 import type { CheckRun, Inbox, Session, Detail as DetailData, InboxItem, ItemRef, PRUpdate, ReviewRequest, StackEntry, TimelineEntry } from "../api";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "../lib/client";
@@ -1132,7 +1132,7 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
   const options = merge
     ? ([merge.single.possible && { stack: false, label: `Merge #${detail.number}`, ...merge.single }, merge.stack && { stack: true, label: `Merge stack (${merge.stack.count})`, ...merge.stack }].filter(
         Boolean,
-      ) as Array<{ stack: boolean; label: string; blockers: string[] }>)
+      ) as Array<{ stack: boolean; label: string; blockers: string[]; warnings?: string[] }>)
     : [];
   // Prefer an option that can go now; the whole stack when both can.
   const [choice, setChoice] = useState<boolean | null>(null);
@@ -1297,6 +1297,16 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
                 ))}
               </ul>
             )}
+            {option.blockers.length === 0 && !!option.warnings?.length && (
+              <ul className="mt-2 grid gap-1 text-[11.5px] leading-4 text-fg-3" aria-label="Worth knowing before merging" data-merge-warnings>
+                {option.warnings.map((w) => (
+                  <li key={w} className="flex gap-1.5">
+                    <Info size={12} className="mt-0.5 shrink-0 text-fg-3" />
+                    {w}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         )
       )}
@@ -1324,6 +1334,11 @@ function ChecksList({ checks, row, busy, onRerun }: { checks: CheckRun[]; row: s
       <a className="min-w-0 flex-1 truncate text-fg no-underline after:absolute after:inset-0" href={check.url ?? undefined} target="_blank" rel="noreferrer">
         {check.name}
       </a>
+      {check.required && (
+        <span className="shrink-0 rounded-sm border border-line px-1 text-[10.5px] leading-4 text-fg-3" data-tip="Required to merge into the trunk" data-required-check>
+          required
+        </span>
+      )}
       {check.durationSeconds !== null && (
         <span className={cx("shrink-0 text-[11.5px] text-fg-3 tabular", check.jobId !== null && check.state !== "pending" && "group-hover/check:hidden")}>
           {formatDuration(check.durationSeconds)}

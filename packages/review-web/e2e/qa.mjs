@@ -1394,6 +1394,17 @@ await check("a video whose signature runs out mid-play carries on with the curre
     mediaForbidden = false;
   }
 });
+await check("optional checks failing don't block a merge: badge, merge button, required tags", async () => {
+  await open("#/pr/117");
+  await detailReady();
+  expect((await text("[data-page=detail] header")).includes("Ready to merge"), "badge says Ready to merge");
+  expect((await count("[data-required-check]")) === 2, "build and unit tests marked required");
+  const warnings = page.locator("[data-merge-warnings]");
+  await warnings.waitFor();
+  expect((await warnings.innerText()).includes("1 optional check failing (not required to merge)"), "warning shown");
+  expect(await rail().getByRole("button", { name: /Squash and merge|Merge #117/ }).first().isEnabled(), "merge button enabled");
+  await shot("optional check failing, mergeable");
+});
 await check("someone else's PR can't be turned into a draft", async () => {
   await open("#/pr/101");
   await detailReady();

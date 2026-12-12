@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -665,5 +665,161 @@ describe("status after a change", () => {
     fake.catchUp();
     service.invalidate({ kind: "pr", number: 2 });
     expect(await entryState(2, 1)).toBe("draft");
+  });
+});
+
+describe("required checks (as GitHub merges)", () => {
+  const withChecks = (fake: ReturnType<typeof fakeGitHub>, number: number, checks: Array<[string, string | null]>) => {
+    fake.prs[number - 1].checks = checks.map(([name, conclusion]) => ({ name, status: conclusion === null ? "in_progress" : "completed", conclusion }));
+  };
+  const page = async (fake: ReturnType<typeof fakeGitHub>, number: number) =>
+    new ReviewService(await createPile(createCliRepo().dir), fake.github).detail({ kind: "pr", number });
+
+  it("lets a PR merge with only optional checks failing, and says so", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build", "test"] });
+    withChecks(fake, 1, [["build", "success"], ["test", "success"], ["lint", "failure"]]);
+    const detail = await page(fake, 1);
+    expect(detail.merge!.single.blockers).toEqual([]);
+    expect(detail.merge!.single.warnings).toEqual(["1 optional check failing (not required to merge)"]);
+    expect(detail.checks.filter((c) => c.required).map((c) => c.name)).toEqual(["build", "test"]);
+  });
+
+  it("blocks on a required check failing, or not reported yet", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build", "test", "e2e"] });
+    withChecks(fake, 1, [["build", "success"], ["test", "failure"]]);
+    expect((await page(fake, 1)).merge!.single.blockers).toEqual(["Required check failing: test"]);
+    withChecks(fake, 1, [["build", "success"], ["test", "success"]]);
+    expect((await page(fake, 1)).merge!.single.blockers).toEqual(["Waiting for required check: e2e"]);
+  });
+
+  it("judges each PR of a stack by the trunk's required checks", async () => {
+    // #2 sits on #1; #1's only failure is an optional check. Before, the stack was blocked.
+    const fake = fakeGitHub({ prs: 12, required: ["build"] });
+    withChecks(fake, 1, [["build", "success"], ["lint", "failure"]]);
+    withChecks(fake, 2, [["build", "success"]]);
+    for (const p of fake.prs.slice(0, 2)) p.author = "me";
+    const detail = await page(fake, 2);
+    expect(detail.merge!.stack!.blockers).toEqual([]);
+    expect(detail.merge!.stack!.warnings).toEqual(["#1: 1 optional check failing (not required to merge)"]);
+  });
+
+  it("marks inbox rows whose failures aren't required (GitHub's merge state for PRs on the trunk)", async () => {
+    const row = async (required: string[] | null, blocked = false) => {
+      const fake = fakeGitHub({ prs: 12, required });
+      withChecks(fake, 1, [["build", "success"], ["lint", "failure"]]);
+      fake.prs[0].reviewRequired = blocked;
+      const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+      await service.inbox();
+      return (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!.checks;
+    };
+    expect((await row(["build"]))?.required).toEqual({ failing: [], waiting: [] });
+    // Rules that can't be read: GitHub's UNSTABLE could be any failing check, so every
+    // check counts (as on the PR page).
+    expect((await row(null))?.required).toBeUndefined();
+    // BLOCKED (here: needs a review) can't say which checks block: they're read by name,
+    // as on the PR page, so the optional failure isn't shown as failing.
+    expect((await row(["build"], true))?.required).toMatchObject({ failing: [], waiting: [], optionalFailing: 1 });
+  });
+
+  it("doesn't block a stacked PR on required checks its CI never ran off the trunk", async () => {
+    // #2 sits on #1 (not the trunk): CI that runs only for PRs into main never reported.
+    const fake = fakeGitHub({ prs: 12, required: ["build"] });
+    withChecks(fake, 1, [["build", "success"]]);
+    withChecks(fake, 2, []);
+    for (const p of fake.prs.slice(0, 2)) p.author = "me";
+    const detail = await page(fake, 2);
+    // Not blocked as a PR (its CI runs once it's on the trunk)...
+    expect(detail.merge!.single.blockers).toEqual([]);
+    expect(detail.merge!.stack!.warnings.join(" ")).toContain("not run yet");
+    // ...but merged one by one, GitHub would refuse it right after moving it: say so.
+    expect(detail.merge!.stack!.blockers).toEqual(["#2: Required check not run yet: build (merge from the bottom, one PR at a time)"]);
+  });
+
+  it("reads check names right when GitHub answers 'not modified' (a cached, paginated list)", async () => {
+    // #2 sits on #1, so #1's checks are read by name for the stack, twice: the second
+    // time GitHub answers 304 and the cached list is used.
+    const fake = fakeGitHub({ prs: 12, required: ["build"] });
+    withChecks(fake, 1, [["build", "success"], ["lint", "failure"]]);
+    withChecks(fake, 2, [["build", "success"]]);
+    for (const p of fake.prs.slice(0, 2)) p.author = "me";
+    const pile = await createPile(createCliRepo().dir);
+    expect((await new ReviewService(pile, fake.github).detail({ kind: "pr", number: 2 })).merge!.stack!.blockers).toEqual([]);
+    // (A new service: nothing remembered but the ETags, as after a restart.)
+    expect((await new ReviewService(pile, fake.github).detail({ kind: "pr", number: 2 })).merge!.stack!.blockers).toEqual([]);
+  });
+
+  it("shows an inbox row waiting on a required check that hasn't started, as its page does", async () => {
+    // build passed; e2e (required) never started: nothing failing or running, yet blocked.
+    const fake = fakeGitHub({ prs: 12, required: ["build", "e2e"] });
+    withChecks(fake, 1, [["build", "success"]]);
+    fake.prs[0].reviewRequired = true; // GitHub: BLOCKED
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    await service.inbox();
+    const row = (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!;
+    expect(row.checks?.required?.waiting).toEqual(["e2e"]);
+  });
+
+  it("doesn't take a checks read that failed for 'none reported' on the page", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build"], graphql: false }); // (checks over REST)
+    withChecks(fake, 1, [["build", "success"]]);
+    fake.failOnce(`/repos/o/r/commits/${fake.prs[0].sha}/check-runs`, 502, 100);
+    const detail = await page(fake, 1);
+    fake.recover();
+    expect(detail.merge!.single.blockers.join(" ")).not.toMatch(/required check/i);
+  });
+
+  it("takes no access to check runs (403) as none to read, not a failed read", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build"], graphql: false });
+    withChecks(fake, 1, [["build", "success"]]);
+    fake.failOnce(`/repos/o/r/commits/${fake.prs[0].sha}/check-runs`, 403, 100);
+    const detail = await page(fake, 1);
+    fake.recover();
+    // Judged by the rules (complete): the required check isn't there, so it's waited for.
+    expect(detail.merge!.single.blockers.join(" ")).toMatch(/required check/i);
+  });
+
+  it("doesn't take a checks read that failed for 'none reported' in the inbox", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build", "e2e"] });
+    withChecks(fake, 1, [["build", "success"], ["e2e", "success"]]);
+    fake.prs[0].reviewRequired = true; // GitHub: BLOCKED, so read by name
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    fake.failOnce(`/repos/o/r/commits/${fake.prs[0].sha}/check-runs`, 502, 100);
+    await service.inbox();
+    const row = (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!;
+    expect(row.checks?.required?.waiting ?? []).toEqual([]);
+    fake.recover();
+  });
+
+  it("counts every check when the required ones can't be read", async () => {
+    const fake = fakeGitHub({ prs: 12, required: null });
+    withChecks(fake, 1, [["build", "success"], ["lint", "failure"]]);
+    expect((await page(fake, 1)).merge!.single.blockers).toEqual(["CI checks failing (1/2 failed)"]);
+  });
+
+  it("counts every check on a trunk that requires none (red CI isn't merged just because nothing forbids it)", async () => {
+    const fake = fakeGitHub({ prs: 12 });
+    withChecks(fake, 1, [["lint", "failure"]]);
+    const detail = await page(fake, 1);
+    expect(detail.merge!.single.blockers).toEqual(["CI checks failing (1/1 failed)"]);
+    expect(detail.merge!.single.warnings).toEqual([]);
+  });
+
+  it("tries the rules again after a read that may pass (an outage), rather than keeping 'unknown'", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["build"] });
+    withChecks(fake, 1, [["build", "success"], ["lint", "failure"]]);
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    fake.failOnce("/repos/o/r/branches/main", 502, 100); // past any retries
+    // Judged without the rules (unknown: every check counts)...
+    expect((await service.detail({ kind: "pr", number: 1 })).merge!.single.blockers).toEqual(["CI checks failing (1/2 failed)"]);
+    // ...but not kept: once GitHub answers again, a read after the back-off has them.
+    fake.recover();
+    const realNow = Date.now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 31_000);
+    try {
+      service.reread({ kind: "pr", number: 1 });
+      expect((await service.detail({ kind: "pr", number: 1 })).merge!.single.blockers).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

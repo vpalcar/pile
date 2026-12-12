@@ -150,6 +150,8 @@ export const inbox = {
       items: [
         pr(130, "Dark mode for the dashboard", "ui/dark-mode", { author: person("dave"), reviewDecision: null, checks: checks("none", 0, 0, 0) }),
         pr(131, "Speed up CI with remote caching", "ci/cache", { author: person("erin"), reviewDecision: "commented", comments: 3 }),
+        // Approved; the trunk's required checks pass, an optional one (lint) fails: mergeable.
+        pr(117, "Export reports as CSV", "export/csv", { author: VIEWER, reviewDecision: "approved", checks: { ...checks("failure", 2, 1, 0), required: { failing: [], waiting: [] } } }),
       ],
     },
   ],
@@ -295,7 +297,11 @@ function checkRunsFor(summary) {
 function blockersFor(item) {
   const reasons = [];
   if (item.state === "draft") reasons.push("PR is still a draft");
-  if (item.checks?.state === "failure") reasons.push(`CI checks failing (${item.checks.failed}/${item.checks.total} failed)`);
+  const required = item.checks?.required;
+  if (required) {
+    if (required.failing.length) reasons.push(`Required check${required.failing.length > 1 ? "s" : ""} failing: ${required.failing.join(", ")}`);
+    else if (required.waiting.length) reasons.push(`Waiting for required check${required.waiting.length > 1 ? "s" : ""}: ${required.waiting.join(", ")}`);
+  } else if (item.checks?.state === "failure") reasons.push(`CI checks failing (${item.checks.failed}/${item.checks.total} failed)`);
   else if (item.checks?.state === "pending") reasons.push(`CI checks in progress (${item.checks.pending}/${item.checks.total} pending)`);
   if (item.reviewDecision === "changes_requested") reasons.push("Changes requested by reviewer");
   return reasons;
@@ -311,9 +317,10 @@ function mergeInfo(item, stack) {
     e = byBranch.get(e.base);
     below.unshift(e);
   }
+  const optional = item.checks?.required ? item.checks.failed - item.checks.required.failing.length : 0;
   return {
     method: "squash",
-    single: { possible: item.base === "main", blockers: own },
+    single: { possible: item.base === "main", blockers: own, warnings: optional > 0 ? [`${optional} optional check${optional > 1 ? "s" : ""} failing (not required to merge)`] : [] },
     stack: below.length
       ? { count: below.length + 1, blockers: [...below.flatMap((e) => e.blockers.map((b) => `#${e.ref.number}: ${b}`)), ...own.map((b) => `#${item.ref.number}: ${b}`)] }
       : null,
@@ -435,6 +442,16 @@ function buildDetail(number) {
       ],
       assignees: [person("alice"), person("bob")],
       files,
+    };
+  }
+  if (number === 117) {
+    return {
+      ...base,
+      checks: [
+        { name: "build", state: "success", summary: null, url: null, durationSeconds: 31, jobId: 7001, required: true },
+        { name: "unit tests", state: "success", summary: null, url: null, durationSeconds: 64, jobId: 7002, required: true },
+        { name: "lint", state: "failure", summary: "2 problems", url: null, durationSeconds: 12, jobId: 7003, required: false },
+      ],
     };
   }
   if (number === 110) return { ...base, bodyHtml: null, files: [files[0]], timeline: [], checks: [], checksSummary: null, reviewers: [{ person: person("frank"), state: "approved" }] };

@@ -70,6 +70,11 @@ export interface ChecksSummary {
   passed: number;
   failed: number;
   pending: number;
+  /**
+   * The trunk's required checks among them (GitHub merges once these pass): failing, and
+   * running or not reported yet. Absent when not known: then every check counts.
+   */
+  required?: { failing: string[]; waiting: string[]; unreported?: string[]; optionalFailing?: number } | null;
 }
 
 export interface StackPosition {
@@ -145,6 +150,8 @@ export interface StackEntry {
   checks?: ChecksSummary | null;
   /** Why pile wouldn't merge this entry now (empty when nothing blocks it). */
   blockers?: string[];
+  /** Worth knowing before a merge, without blocking it (optional checks failing). */
+  warnings?: string[];
   isCurrent: boolean;
 }
 
@@ -156,6 +163,8 @@ export interface CheckRun {
   durationSeconds: number | null;
   /** GitHub Actions job behind this check, when it can be re-run from here. */
   jobId: number | null;
+  /** The trunk requires it to pass before merging (absent when that isn't known). */
+  required?: boolean;
 }
 
 export interface ReviewerState {
@@ -256,9 +265,9 @@ export interface Detail {
 export interface MergeInfo {
   method: "merge" | "squash" | "rebase";
   /** Merging only this PR: possible when it's based on the trunk. */
-  single: { possible: boolean; blockers: string[] };
+  single: { possible: boolean; blockers: string[]; warnings?: string[] };
   /** Merging every open PR from the bottom of the stack up to this one. */
-  stack: { count: number; blockers: string[] } | null;
+  stack: { count: number; blockers: string[]; warnings?: string[] } | null;
 }
 
 export interface MergeRequest {
