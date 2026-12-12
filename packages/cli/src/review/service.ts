@@ -219,6 +219,8 @@ export class ReviewService {
         return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: known.commits ?? n.commits } : known];
       }));
       const listed = nodes.map((n) => listedFromNode(this.inboxNodes.get(n.number) ?? n, defaultBranch) as unknown as ListedPR);
+      // (Only open PRs' pushes matter: the rest are let go.)
+      for (const number of this.inboxRebuiltFor.keys()) if (!this.inboxNodes.has(number)) this.inboxRebuiltFor.delete(number);
       // PR pages share this list (their stacks) instead of asking again, unless something
       // changed while it was read (then it's from before the change).
       if (version === this.inboxVersion) this.openPRs = { at: Date.now(), prs: Promise.resolve(listed) };
@@ -961,7 +963,7 @@ export class ReviewService {
       const found = entry.ref.kind === "pr" ? byNumber.get(entry.ref.number) : undefined;
       const listed = found && this.writes.apply(found);
       // (Not found: perhaps a lookup has just shown it merged; the overlay knows.)
-      if (!listed && entry.ref.kind === "pr") return { ...entry, state: prState(this.writes.apply({ number: entry.ref.number, state: entry.state === "merged" || entry.state === "closed" ? "closed" : "open", draft: entry.state === "draft", merged_at: entry.state === "merged" ? "?" : null })) };
+      if (!listed && entry.ref.kind === "pr") return { ...entry, state: prState(this.writes.apply({ number: entry.ref.number, state: entry.state === "merged" || entry.state === "closed" ? "closed" : "open", draft: entry.state === "draft", merged_at: entry.state === "merged" ? new Date().toISOString() : null })) };
       if (!listed || entry.state === "merged" || entry.state === "closed") return entry;
       // The state the blockers below are judged on (a timed read, through the overlay),
       // rather than an untimed stack listing's. Merged or closed: nothing to judge.
