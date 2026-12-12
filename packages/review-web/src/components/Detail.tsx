@@ -89,7 +89,8 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
       // nothing: the change may have gone through, so what's shown stands until GitHub's
       // own state is read, rather than going back and then forward again.
       // (If that read fails too, the server is out of reach: back to what it was.)
-      const lost = !(error instanceof RequestError);
+      // (A 5xx too: the server's call to GitHub failed, perhaps after the change was made.)
+      const lost = !(error instanceof RequestError) || error.status >= 500;
       if (!lost) queryClient.setQueryData(key, context?.previous);
       // Part of the change may have gone through (a draft change, with a label refused):
       // read what GitHub has now, here and on the stack's other pages.

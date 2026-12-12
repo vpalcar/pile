@@ -165,9 +165,10 @@ export class AutoMergeSeen<A extends object> {
     // inbox of them each time it's served, don't push out what changed). It keeps its own
     // details, who turned it on and how, unless it's from before what's known.
     if (known && !!known.autoMerge === !!read) {
-      if (read !== true && readAt >= known.seen) known.autoMerge = read;
+      const newer = readAt >= known.seen;
+      if (read !== true && newer) known.autoMerge = read;
       known.seen = Math.max(known.seen, readAt);
-      return read;
+      return newer || read === true ? read : known.autoMerge;
     }
     // From after what's known, even if it trails as far as it may: a change since.
     if (!known || readAt - lag >= known.seen) {

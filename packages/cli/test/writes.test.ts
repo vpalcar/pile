@@ -215,6 +215,13 @@ describe("AutoMergeSeen", () => {
     expect(seen.apply(1, null, Date.now())).toBe(on);
   });
 
+  it("shows the newest details known over an older read that agrees", () => {
+    const seen = new AutoMergeSeen<{ method: string }>();
+    const ours = { method: "squash" };
+    seen.ours(1, ours);
+    expect(seen.apply(1, { method: "merge" }, Date.now() - 30_000)).toBe(ours);
+  });
+
   it("leaves other PRs alone", () => {
     const seen = new AutoMergeSeen<typeof on>();
     seen.ours(1, on);

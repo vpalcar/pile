@@ -940,6 +940,18 @@ describe("auto-merge", () => {
     expect((await inboxItem(4))!.autoMerge).toBe(true);
   });
 
+  it("allows search's REST fallback the search lag too: its shared list may come from the search", async () => {
+    const fake = fakeGitHub({ prs: 12, graphql: false });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    fake.prs[0].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
+    expect((await service.detail({ kind: "pr", number: 1 })).autoMerge).toMatchObject({ enabledBy: "dev1" });
+    // The shared list read seconds later says off: it may be trailing that page read.
+    fake.prs[0].autoMerge = null;
+    later(2 * READ_LAG_MS);
+    service.refreshAll();
+    expect((await service.search("PR 1")).find((i) => i.ref.kind === "pr" && i.ref.number === 1)?.autoMerge).toBe(true);
+  });
+
   it("is off once our PR is a draft again, even while reads still have it on", async () => {
     const { fake, service, inboxItem } = await setup();
     await service.setAutoMerge(4, true);

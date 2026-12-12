@@ -286,7 +286,8 @@ export class ReviewService {
       }
     }
     const q = text.trim().toLowerCase();
-    // (Auto-merge as of when the shared list was asked for, as in the inbox.)
+    // (Auto-merge as of when the shared list was asked for, as in the inbox: it may be the
+    // search-based one.)
     const listed = this.listOpenPRs();
     const readAt = this.openPRs?.readAt ?? Date.now();
     return (await listed)
@@ -294,7 +295,7 @@ export class ReviewService {
       .slice(0, 25)
       .map((pr) => {
         const { autoMerge: _, ...item } = this.basicPRItem(pr);
-        return this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt) ? { ...item, autoMerge: true } : item;
+        return this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt, SEARCH_LAG_MS) ? { ...item, autoMerge: true } : item;
       });
   }
 
@@ -1944,7 +1945,6 @@ export class ReviewService {
     if (labels) tasks.push(api.issues.setLabels({ ...repo, issue_number: number, labels }));
     if ((body !== undefined && !viaGh) || title !== undefined) tasks.push(api.pulls.update({ ...repo, pull_number: number, body: viaGh ? undefined : body, title }));
     // GitHub's answer to the mutation itself: a read right after it can still say the old state.
-    let drafted: { draft: boolean; updatedAt: string } | undefined;
     if (draft !== undefined) {
       // One PR's draft changes run in order, so the last answer is the last change
       // (GitHub's times are to the second: two quick toggles can't be told apart).
@@ -1954,7 +1954,6 @@ export class ReviewService {
         .then(() => (draft ? this.github!.prs.convertToDraft(number) : this.github!.prs.markReadyForReview(number)))
         .then((r) => {
           // Recorded as soon as GitHub answers, in the order the changes ran.
-          drafted = r;
           this.writes.draft(number, r.draft, r.updatedAt);
           // Pages from before it go now: one asked for meanwhile waits for this (see detail),
           // not for the rest of the edit.
