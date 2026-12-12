@@ -354,6 +354,8 @@ export class ReviewService {
    */
   reread(ref: ItemRef): void {
     this.forget(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
+    // Its stack's entries (checks running below it, say) are read again too.
+    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/")) this.forget(key);
     if (ref.kind === "pr") {
       this.recentReads.delete(`pr/${ref.number}`);
       this.recentReads.delete(`reviews/${ref.number}`);
@@ -367,6 +369,8 @@ export class ReviewService {
   refreshAll(): void {
     this.invalidate();
     this.inboxFailedAt = -Infinity;
+    // What reads taught is read again; only our own changes are kept (reads may still lag them).
+    this.writes.forgetReads();
     this.stackLinks.clear();
     this.stackExtras.clear();
     for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/")) this.forget(key);
@@ -979,7 +983,7 @@ export class ReviewService {
         }
       }
       const prs = await Promise.all(numbers.map((n) => this.octokit!.pulls.get({ ...this.repo!, pull_number: n }).then((r) => r.data as unknown as ListedPR, () => null)));
-      return prs.filter((p): p is ListedPR => !!p && p.state === "open");
+      return this.writes.open(prs.filter((p): p is ListedPR => !!p));
     });
   }
 
@@ -1267,7 +1271,8 @@ export class ReviewService {
       if (native) {
         // One atomic merge of everything below and including this PR.
         const result = await github.prs.mergeAsyncAndWait(number, info.method, { sha: detail.headSha });
-        if (result.status === "enqueued") return { merged: [], queued: true };
+        // Queued, or not finished yet: nothing is known to be merged.
+        if (result.status !== "merged") return { merged: [], queued: true };
         // GitHub says merged: every PR up to this one is (a read right after can still lag).
         for (const n of numbers) this.writes.merged(n);
         const merged = new Set([...numbers, ...(await github.prs.getMergedInStack(native.number)).map((m) => m.number)]);
@@ -1279,8 +1284,9 @@ export class ReviewService {
       for (const [i, entry] of chain.entries()) {
         const n = numbers[i];
         const { data: pr } = await this.octokit!.pulls.get({ ...this.repo!, pull_number: n });
-        // A merge queue may take it instead: that's not merged (yet), nor are those above.
-        if ((await github.prs.merge(n, info.method)) === "enqueued") return { merged, queued: true };
+        // A merge queue may take it instead (or GitHub not finish yet): that's not merged
+        // (yet), nor are those above.
+        if ((await github.prs.merge(n, info.method)) !== "merged") return { merged, queued: true };
         merged.push(n);
         this.writes.merged(n);
         // PRs that were based on the merged branch move onto its base.
@@ -1471,7 +1477,7 @@ export class ReviewService {
   private changed(number: number): void {
     this.invalidate({ kind: "pr", number });
     for (const key of [...this.memo.keys()]) {
-      if (key.startsWith("pr/") || key.startsWith("prs/")) this.forget(key);
+      if (key.startsWith("pr/") || key.startsWith("prs/") || key.startsWith("branch/")) this.forget(key);
     }
   }
 

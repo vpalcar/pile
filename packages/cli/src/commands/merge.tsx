@@ -271,7 +271,11 @@ export function MergeCommand({
           setState("merging");
           for (let attempt = 1; ; attempt++) {
             try {
-              await github.prs.merge(pr.number, method);
+              // Taken by a merge queue, or not finished yet: not merged, so its branch stays.
+              const outcome = await github.prs.merge(pr.number, method);
+              if (outcome !== "merged") {
+                throw new Error(outcome === "enqueued" ? `PR #${pr.number} was added to the merge queue; run pile merge again once it lands.` : `GitHub hasn't finished merging PR #${pr.number}; run pile merge again in a moment.`);
+              }
               break;
             } catch (mergeErr) {
               if (attempt >= 5 || !/base branch was modified|not mergeable/i.test(mergeErr instanceof Error ? mergeErr.message : "")) throw mergeErr;

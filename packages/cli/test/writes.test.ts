@@ -100,6 +100,15 @@ describe("Writes", () => {
     expect(w.open([pr({ updated_at: "2026-12-12T10:00:00Z" })])).toEqual([]);
   });
 
+  it("forgets what reads taught on an explicit refresh, keeping our own changes", () => {
+    const w = new Writes();
+    w.draft(1, true, "2026-12-12T10:00:00Z");
+    w.apply(pr({ number: 2, updated_at: "2026-12-12T10:00:00Z", draft: true }));
+    w.forgetReads();
+    expect(w.apply(pr({ updated_at: "2026-12-12T09:00:00Z", draft: false })).draft).toBe(true);
+    expect(w.apply(pr({ number: 2, updated_at: "2026-12-12T09:00:00Z", draft: false })).draft).toBe(false);
+  });
+
   it("keeps a merge final against any later read, timed or not", () => {
     vi.useFakeTimers({ now: Date.parse("2026-12-12T10:05:00Z") });
     const w = new Writes();

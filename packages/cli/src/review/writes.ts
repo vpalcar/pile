@@ -104,6 +104,11 @@ export class Writes {
     return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at };
   }
 
+  /** Forgets what reads taught (an explicit refresh reads everything again); keeps our own changes. */
+  forgetReads(): void {
+    for (const [number, known] of this.known) if (!known.ours) this.known.delete(number);
+  }
+
   /** Open PRs, as they are now: merged and closed ones drop out. Forgets what's gone quiet. */
   open<T extends PRStateFields>(prs: T[]): T[] {
     for (const [number, known] of this.known) if (Date.now() - known.at > KEEP_MS) this.known.delete(number);
