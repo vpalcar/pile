@@ -123,6 +123,11 @@ export function fakeGitHub(options: {
           : { protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: "non_admins", contexts: options.required } } }],
     [/^\/repos\/o\/r\/rules\/branches\/([^/]+)$/, () => []],
     [/^\/repos\/o\/r$/, () => ({ allow_auto_merge: allowAutoMerge, default_branch: trunk })],
+    // A file at a commit that isn't local (JSON: with its blob sha).
+    // (As the "object" media type answers for a directory, and for a symlink to a file.)
+    [/^\/repos\/o\/r\/contents\/remote-dir$/, () => ({ type: "dir", path: "remote-dir", sha: "d".repeat(40), entries: [{ type: "file", path: "remote-dir/a.py" }] })],
+    [/^\/repos\/o\/r\/contents\/remote-link$/, () => ({ type: "file", encoding: "base64", content: Buffer.from("x\n").toString("base64"), sha: "e".repeat(40), path: "remote.py" })],
+    [/^\/repos\/o\/r\/contents\/remote\.py$/, () => ({ type: "file", encoding: "base64", content: Buffer.from("def f():\n    return 1\n").toString("base64"), sha: "b".repeat(40), path: "remote.py" })],
     [/^\/user\/teams$/, () => (options.teams ?? []).map((slug) => ({ slug, name: slug, organization: { login: "o" } }))],
     [/^\/repos\/o\/r\/pulls$/, (_m, url) => {
       const page = Number(url.searchParams.get("page") ?? 1);

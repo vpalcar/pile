@@ -1396,6 +1396,20 @@ export class ReviewService {
     return base;
   }
 
+  /** A file's blob at a commit; null if it isn't there locally (or is a directory, a submodule). */
+  private async blobAt(ref: string, path: string): Promise<string | null> {
+    // (The entry in its directory's listing, named exactly so: a revision ("ref:dir"), not a
+    // pathspec, so neither a name starting with ":" nor the GIT_*_PATHSPECS settings of the
+    // user's shell change what's read; and "dir/" or "." match no entry. No sizes (-l): in a
+    // partial clone that would fetch every file in the directory.)
+    const slash = path.lastIndexOf("/");
+    const listing = await this.pile.git.run(["ls-tree", "-z", `${ref}:${path.slice(0, Math.max(0, slash))}`]).catch(() => "");
+    const name = path.slice(slash + 1);
+    const entry = listing.split("\0").find((e) => e.slice(e.indexOf("\t") + 1) === name);
+    const [, type, blob] = (entry ?? "").split("\t")[0].split(/\s+/);
+    return type === "blob" && blob ? blob : null;
+  }
+
   /**
    * A file at a commit, for expanding diff context: local git first, then GitHub. For
    * highlighting (`forHighlight`), only from the local repo (no
@@ -1408,21 +1422,39 @@ export class ReviewService {
       // the diff wasn't taken from. Asked again later.)
       const at = forHighlight.mergeBaseWith ? await this.mergeBaseOf(ref, forHighlight.mergeBaseWith) : ref;
       if (!at) throw new ReviewError(404, "FILE_NOT_FOUND", `No merge base of ${ref} and ${forHighlight.mergeBaseWith} here`);
-      const size = Number(await this.pile.git.run(["cat-file", "-s", `${at}:${path}`]).catch(() => NaN));
-      if (!Number.isFinite(size)) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available locally at ${at}`);
+      // (Its blob too: the page checks it's the one the diff is of, file.sha.)
+      const blob = await this.blobAt(at, path);
+      const size = blob ? Number(await this.pile.git.run(["cat-file", "-s", blob]).catch(() => NaN)) : NaN;
+      if (!blob || !Number.isFinite(size)) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available locally at ${at}`);
       if (size > forHighlight.maxBytes) throw new ReviewError(413, "FILE_TOO_LARGE", `${path} is too large to highlight whole`);
       // (Empty: no lines; just a newline: one blank line, though git's output is "" for both.)
-      return { path, ref: at, lines: size === 0 ? [] : (await this.pile.git.run(["show", `${at}:${path}`])).replace(/\r$/, "").split("\n") };
+      return { path, ref: at, blob, lines: size === 0 ? [] : (await this.pile.git.run(["cat-file", "blob", blob])).replace(/\r$/, "").split("\n") };
     }
-    const text = await this.pile.git
-      .run(["show", `${ref}:${path}`])
-      .then((t) => ({ t, git: true }))
-      .catch(async () => {
-        if (!this.octokit || !this.repo) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available at ${ref}`);
-        const { data } = await this.octokit.repos.getContent({ ...this.repo, path, ref, mediaType: { format: "raw" } });
-        return { t: String(data), git: false };
-      });
-    return { path, ref, lines: linesOf(text.t, text.git) };
+    // With its blob: the page checks it's the diff's, file.sha. (The blob first, then its
+    // content: one commit for both, even for a branch name. Not readable here after all, too
+    // large say: GitHub, as for a commit that isn't local.)
+    const local = await this.blobAt(ref, path);
+    const text = local && (await this.pile.git.run(["cat-file", "blob", local]).catch(() => null));
+    if (local && text !== null) return { path, ref, lines: linesOf(text, true), blob: local };
+    // (There locally but not a file: a directory, a submodule.)
+    const type = local ? "blob" : await this.pile.git.run(["cat-file", "-t", `${ref}:${path}`]).catch(() => "");
+    if (type === "tree" || type === "commit") throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't a file at ${ref}`);
+    if (!this.octokit || !this.repo) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available at ${ref}`);
+    // (The "object" form: with its sha whatever its size; its content up to GitHub's 1 MB
+    // for that, raw beyond. Not there, or not a file: 404. Another failure, a rate limit
+    // say: raw, without the sha.)
+    const { data } = await this.octokit.repos.getContent({ ...this.repo, path, ref, mediaType: { format: "object" } }).catch((error: { status?: number }) => {
+      if (error.status === 404) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available at ${ref}`);
+      return { data: null };
+    });
+    // (A symlink comes back as its target, another path: not the file the diff is of.)
+    if (data && (Array.isArray(data) || data.type !== "file" || data.path !== path)) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't a file at ${ref}`);
+    const sha = data?.sha;
+    if (data && !Array.isArray(data) && data.type === "file" && "encoding" in data && data.encoding === "base64") {
+      return { path, ref, lines: linesOf(Buffer.from(data.content, "base64").toString("utf8"), false), blob: sha };
+    }
+    const raw = await this.octokit.repos.getContent({ ...this.repo, path, ref, mediaType: { format: "raw" } });
+    return { path, ref, lines: linesOf(String(raw.data), false), ...(sha && { blob: sha }) };
   }
 
   async comment(number: number, body: string, attachments: string[] = []): Promise<void> {
