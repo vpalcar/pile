@@ -150,6 +150,8 @@ export class ReviewService {
   private refreshStarted = new Map<string, number>();
   /** The draft/ready change running per PR: the next one waits for it. */
   private draftChanges = new Map<number, Promise<unknown>>();
+  /** Draft changes a page has stopped waiting for (and read past the cache once). */
+  private draftWaitedOut = new WeakSet<Promise<unknown>>();
   /** When a key's last background refresh failed: no retry for a while (quota, outage). */
   private refreshFailed = new Map<string, number>();
 
@@ -831,7 +833,7 @@ export class ReviewService {
     if (kept && Date.now() - kept.at < PENDING_CHECKS_MS && (!kept.fromState || silent)) return kept.summary;
     // (Passed, by the merge state, and now blocked: a read shared from moments ago may be
     // from before that. Rare: read anew.)
-    if (kept?.fromState && !silent) this.recentReads.delete(`checks/${pr.head.sha}`);
+    if (kept?.fromState && !silent && Date.now() - kept.at < PENDING_CHECKS_MS) this.recentReads.delete(`checks/${pr.head.sha}`);
     // (None reported yet is an answer too: the required ones are waited for.)
     // (A read that failed: GitHub's counts as they were, unjudged and not kept.)
     const named = await this.getNamedChecks(pr.head.sha).catch(() => null);
@@ -940,8 +942,11 @@ export class ReviewService {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const done = await Promise.race([changing.then(() => true, () => true), new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), DRAFT_WAIT_MS)))]);
       clearTimeout(timer);
-      // (Still on its way: read past the cache, which is from before it.)
-      if (!done) this.forget(key);
+      // (Still on its way: read past the cache, which is from before it; once per change.)
+      if (!done && !this.draftWaitedOut.has(changing)) {
+        this.draftWaitedOut.add(changing);
+        this.forget(key);
+      }
     }
     let detail = await (ref.kind === "pr"
       ? this.cached(key, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
