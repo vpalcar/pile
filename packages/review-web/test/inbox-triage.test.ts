@@ -41,9 +41,40 @@ describe("entriesOf", () => {
 
 describe("chainsOf", () => {
   it("hangs each PR off the one it's based on, siblings by number", () => {
-    const entries = [item(3, { base: "b1" }), item(2, { base: "b1" }), item(1), item(4, { base: "b3" }), item(9)].map((i) => ({ item: i, group: "mine" as const, bucket: "waiting" as const }));
+    const inStack = { index: 1, size: 4, nativeStack: null };
+    const entries = [item(3, { base: "b1", stack: inStack }), item(2, { base: "b1", stack: inStack }), item(1, { stack: inStack }), item(4, { base: "b3", stack: inStack }), item(9)].map((i) => ({ item: i, group: "mine" as const, bucket: "waiting" as const }));
     const roots = chainsOf(entries);
     expect(roots.map((r) => r.entry.item.id)).toEqual(["pr-1", "pr-9"]);
     expect(walk(roots[0]).map((e) => e.item.id)).toEqual(["pr-1", "pr-2", "pr-3", "pr-4"]);
+  });
+});
+
+describe("chainsOf with shared branch names", () => {
+  const stacked = (n: number, over: Partial<InboxItem>, index = 1) => item(n, { stack: { index, size: 2, nativeStack: null }, ...over });
+  const entry = (i: InboxItem) => ({ item: i, group: "mine" as const, bucket: "waiting" as const });
+
+  it("keeps two PRs with the same head name apart", () => {
+    const roots = chainsOf([entry(stacked(1, { branch: "fix" })), entry(stacked(2, { branch: "fix" })), entry(stacked(3, { base: "fix" }, 2))]);
+    // Both "fix" PRs are listed; the child is placed under one of them, never lost.
+    expect(roots.flatMap(walk).map((e) => e.item.id).sort()).toEqual(["pr-1", "pr-2", "pr-3"]);
+  });
+
+  it("doesn't hang PRs based on main off a PR whose head is called main", () => {
+    const fork = entry(item(1, { branch: "main" }));
+    const roots = chainsOf([fork, entry(item(2)), entry(item(3))]);
+    expect(roots.map((r) => r.entry.item.id)).toEqual(["pr-1", "pr-2", "pr-3"]);
+    expect(roots.every((r) => r.children.length === 0)).toBe(true);
+  });
+
+  it("keeps PRs based on each other's branches", () => {
+    const roots = chainsOf([entry(stacked(1, { branch: "a", base: "b" })), entry(stacked(2, { branch: "b", base: "a" }, 2))]);
+    expect(roots.flatMap(walk).map((e) => e.item.id).sort()).toEqual(["pr-1", "pr-2"]);
+    expect(roots.length).toBeGreaterThan(0);
+  });
+
+  it("picks the parent just below in the stack when branch names repeat", () => {
+    const roots = chainsOf([entry(stacked(1, { branch: "base" }, 1)), entry(stacked(2, { branch: "base" }, 2)), entry(stacked(3, { base: "base" }, 3))]);
+    const parentOf3 = roots.flatMap((r) => walk(r).map((e) => [e.item.id, r] as const)).find(([id]) => id === "pr-3")![1];
+    expect(walk(parentOf3).map((e) => e.item.id)).toContain("pr-2");
   });
 });

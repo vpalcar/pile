@@ -100,7 +100,7 @@ export default function CompositePage({ inbox, loading, onSearch }: VariantProps
                       <Avatar person={item.author} size="sm" />
                       <span className="truncate">{item.author?.login}</span>
                       {stack && (
-                        <span className="inline-flex items-center gap-[3px]" data-pips={stack.length} data-tip={`${item.stack?.index ?? "?"} of ${stack.length} in a stack`}>
+                        <span className="inline-flex items-center gap-[3px]" data-pips={stack.length} data-tip={`${item.stack?.index ?? "?"} of ${item.stack?.size ?? stack.length} in a stack`}>
                           {stack.slice(0, 10).map((m) => (
                             <i key={m.id} className={cx("h-1.5 rounded-full", m.id === item.id ? "w-3.5" : "w-1.5", TONE_BG[itemReadiness(m).tone], m.id !== item.id && "opacity-60")} />
                           ))}

@@ -39,9 +39,12 @@ export function useListNav(items: InboxItem[], { onMove }: { onMove?: (item: Inb
   const index = Math.max(0, items.findIndex((i) => i.id === cursor));
   const current: InboxItem | undefined = items[index];
 
+  // (Keyed on the ids: the list is rebuilt on every render, the first PRs rarely change.)
+  const firstIds = items.slice(0, 6).map((i) => i.id).join("\n");
   useEffect(() => {
     items.slice(0, 6).forEach((i) => prefetchDetail(i.ref));
-  }, [items]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firstIds]);
   useEffect(() => {
     document.querySelector(`[data-row="${CSS.escape(current?.id ?? "")}"]`)?.scrollIntoView({ block: "nearest" });
   }, [current?.id]);

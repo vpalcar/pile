@@ -1,6 +1,6 @@
 // Picks which inbox to show (see lib/inbox-variant) and, while the flag is in use,
 // floats a switcher over it. With no flag this is just the current inbox.
-import { Suspense } from "react";
+import { Component, Suspense, type ReactNode } from "react";
 import { DEFAULT_INBOX, useInboxVariant } from "../../lib/inbox-variant";
 import { cx } from "../ui";
 import { InboxPage } from "../InboxPage";
@@ -15,15 +15,31 @@ export function InboxHost(props: VariantProps) {
   return (
     <>
       {Variant ? (
-        <Suspense fallback={<div className="h-[60vh]" aria-busy />}>
-          <Variant {...props} />
-        </Suspense>
+        <FallBack key={name} fallback={<InboxPage {...props} />}>
+          <Suspense fallback={<div className="h-[60vh]" aria-busy />}>
+            <Variant {...props} />
+          </Suspense>
+        </FallBack>
       ) : (
         <InboxPage {...props} />
       )}
       {flagged && <Switcher current={name} onChoose={choose} />}
     </>
   );
+}
+
+/** A design that fails to load (or to render) shouldn't take the app with it: show the current inbox. */
+class FallBack extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(error: unknown) {
+    console.warn("Inbox design failed; showing the current inbox.", error);
+  }
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
 }
 
 /** A dev-only strip to flip between designs; it's the URL's ?inbox= underneath. */

@@ -70,7 +70,7 @@ export const checksRunning = (detail: Detail | undefined) =>
  * past the server's cache, and so does a prefetch of it: a neighbour warmed right after
  * a change must not bring back what the change replaced.
  */
-const fetchDetail = (ref: ItemRef) => {
+export const fetchDetail = (ref: ItemRef) => {
   const key = keys.detail(ref);
   // While this page's own change is on its way, a poll keeps what's shown: the server's
   // answer would be from before the change. (Polling itself carries on.)

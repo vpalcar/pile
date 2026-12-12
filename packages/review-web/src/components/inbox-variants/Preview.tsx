@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, GitBranch, Layers } from "lucide-react";
 import type { InboxItem, ReviewerState } from "../../api";
-import { api } from "../../lib/client";
-import { keys } from "../../lib/queries";
+import { fetchDetail, keys } from "../../lib/queries";
 import { detailReadiness, entryReadiness, itemReadiness } from "../../lib/status";
 import { navigate, timeAgo } from "../../lib/util";
 import { Markdown } from "../Markdown";
@@ -20,12 +19,12 @@ const REVIEWER_TEXT: Record<ReviewerState["state"], string> = {
 
 /**
  * The PR's details beside the list: the same detail query the PR page uses (so it's
- * often already loaded), read without that page's polling.
+ * often already loaded, and never overwritten by an older read), without its polling.
  */
 export function PreviewPanel({ item, className }: { item: InboxItem | undefined; className?: string }) {
   const { data: detail, isPending } = useQuery({
     queryKey: item ? keys.detail(item.ref) : ["detail", null],
-    queryFn: () => api.detail(item!.ref, false),
+    queryFn: () => fetchDetail(item!.ref),
     enabled: !!item,
     staleTime: 30_000,
   });

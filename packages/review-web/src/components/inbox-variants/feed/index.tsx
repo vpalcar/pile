@@ -4,8 +4,7 @@ import { useMemo, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { CircleDot, GitCommitHorizontal, MessageSquare, ShieldCheck, ShieldX } from "lucide-react";
 import type { Detail, InboxItem, TimelineEntry } from "../../../api";
-import { api } from "../../../lib/client";
-import { keys } from "../../../lib/queries";
+import { fetchDetail, keys } from "../../../lib/queries";
 import { itemReadiness } from "../../../lib/status";
 import { plural } from "../../../lib/util";
 import { Avatar, ChecksDot, cx, StatusBadge } from "../../ui";
@@ -23,7 +22,7 @@ export default function FeedPage({ inbox, session, loading, onSearch }: VariantP
   const shown = all ? sorted : sorted.slice(0, FIRST_SHOWN);
   const nav = useListNav(shown.map((e) => e.item));
   const details = useQueries({
-    queries: sorted.slice(0, DESCRIBED).map((e) => ({ queryKey: keys.detail(e.item.ref), queryFn: () => api.detail(e.item.ref, false), staleTime: 30_000 })),
+    queries: sorted.slice(0, DESCRIBED).map((e) => ({ queryKey: keys.detail(e.item.ref), queryFn: () => fetchDetail(e.item.ref), staleTime: 30_000 })),
   });
   const detailOf = (id: string): Detail | undefined => details[sorted.slice(0, DESCRIBED).findIndex((e) => e.item.id === id)]?.data;
 
@@ -101,7 +100,7 @@ export default function FeedPage({ inbox, session, loading, onSearch }: VariantP
 
 const dayLabel = (iso: string | null) => {
   if (!iso) return "Earlier";
-  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 86_400_000);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 86_400_000);
   return days <= 0 ? "Today" : days === 1 ? "Yesterday" : new Date(iso).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 };
 

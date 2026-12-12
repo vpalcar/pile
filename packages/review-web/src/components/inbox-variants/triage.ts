@@ -83,6 +83,12 @@ export function countBuckets(entries: Entry[]): Record<Bucket, number> {
 /**
  * A stack as a tree: items whose base is another item's branch hang off it, in the
  * order they're given. Roots sit on something that isn't listed (the trunk).
+ *
+ * Branch names aren't unique (forks reuse them, and a fork's PR can even be from a
+ * branch called `main`), so nodes are keyed by item and a PR only hangs off another
+ * when both are known to be in a stack (or both are local branches), and the parent's
+ * stack position is the one just below it where that's told. Anything that can't be
+ * placed, or sits in a loop, becomes a root of its own, so no PR goes missing.
  */
 export interface ChainNode {
   entry: Entry;
@@ -90,16 +96,27 @@ export interface ChainNode {
 }
 
 export function chainsOf(entries: Entry[]): ChainNode[] {
-  const nodes = new Map(entries.map((e) => [e.item.branch, { entry: e, children: [] as ChainNode[] }]));
-  const roots: ChainNode[] = [];
+  const nodes = new Map(entries.map((e) => [e.item.id, { entry: e, children: [] as ChainNode[] }]));
+  const parentOf = new Map<string, ChainNode>();
+  const linkable = (a: Entry["item"], b: Entry["item"]) => (a.stack !== null && b.stack !== null) || (a.state === "local" && b.state === "local");
+
   for (const node of nodes.values()) {
-    const parent = nodes.get(node.entry.item.base);
-    if (parent && parent !== node) parent.children.push(node);
-    else roots.push(node);
+    const item = node.entry.item;
+    const candidates = [...nodes.values()].filter((c) => c !== node && c.entry.item.branch === item.base && linkable(item, c.entry.item));
+    const below = candidates.filter((c) => item.stack && c.entry.item.stack && c.entry.item.stack.index === item.stack.index - 1);
+    const parent = (below.length ? below : candidates)[0];
+    if (!parent || (below.length === 0 && candidates.length > 1)) continue;
+    // Never into a loop: walk up from the parent and stop if it leads back here.
+    let up: ChainNode | undefined = parent;
+    while (up && up !== node) up = parentOf.get(up.entry.item.id);
+    if (up === node) continue;
+    parentOf.set(item.id, parent);
+    parent.children.push(node);
   }
+
   const number = (n: ChainNode) => (n.entry.item.ref.kind === "pr" ? n.entry.item.ref.number : Infinity);
   for (const node of nodes.values()) node.children.sort((a, b) => number(a) - number(b));
-  return roots.sort((a, b) => number(a) - number(b));
+  return [...nodes.values()].filter((n) => !parentOf.has(n.entry.item.id)).sort((a, b) => number(a) - number(b));
 }
 
 /** Every node of a chain, parents before children. */

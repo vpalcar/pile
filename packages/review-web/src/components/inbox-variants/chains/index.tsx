@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { GitBranch } from "lucide-react";
 import type { InboxItem } from "../../../api";
-import { itemReadiness } from "../../../lib/status";
+import { itemReadiness, type Tone } from "../../../lib/status";
 import { plural } from "../../../lib/util";
 import { Avatar, ChecksDot, cx, StatusBadge } from "../../ui";
 import { agoOf, Hints, ItemLink, labelOf, Loading, Nothing, Page, PageHeader, TONE_BG, TONE_TEXT, useEntries, useListNav, type VariantProps } from "../shared";
@@ -33,9 +33,11 @@ export default function ChainsPage({ inbox, session, loading, onSearch }: Varian
         <div className="flex flex-col gap-4">
           {stacks.map((root) => {
             const members = walk(root);
-            const tally = ["red", "green", "blue", "amber", "gray", "purple"]
-              .map((tone) => [tone, members.filter((e) => itemReadiness(e.item).tone === tone).length] as const)
-              .filter(([, n]) => n > 0);
+            // By label, so "Changes requested" and "Checks failing" count apart.
+            const tally = [...members.reduce((m, e) => {
+              const s = itemReadiness(e.item);
+              return m.set(s.label, { tone: s.tone, rank: s.rank, n: (m.get(s.label)?.n ?? 0) + 1 });
+            }, new Map<string, { tone: Tone; rank: number; n: number }>())].sort((a, b) => a[1].rank - b[1].rank);
             const first = root.entry.item;
             return (
               <section key={first.id} className="rounded-2xl border border-line bg-panel/60" data-stack={members.length}>
@@ -47,10 +49,10 @@ export default function ChainsPage({ inbox, session, loading, onSearch }: Varian
                   </span>
                   <span className="flex-1" />
                   <span className="flex items-center gap-3 text-xs text-fg-3">
-                    {tally.map(([tone, n]) => (
-                      <span key={tone} className="inline-flex items-center gap-1.5">
-                        <i className={cx("size-2 rounded-full", TONE_BG[tone as keyof typeof TONE_BG])} />
-                        {n} {itemReadiness(members.find((e) => itemReadiness(e.item).tone === tone)!.item).label.toLowerCase()}
+                    {tally.map(([label, { tone, n }]) => (
+                      <span key={label} className="inline-flex items-center gap-1.5">
+                        <i className={cx("size-2 rounded-full", TONE_BG[tone])} />
+                        {n} {label.toLowerCase()}
                       </span>
                     ))}
                   </span>
