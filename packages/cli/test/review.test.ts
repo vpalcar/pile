@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:http";
-import { createPile } from "@pile/core";
+import { createPile, formatNotes } from "@pile/core";
 import { parseGitDiff } from "../src/review/local-data.js";
 import { ReviewError, ReviewService } from "../src/review/service.js";
 import { startReviewServer } from "../src/review/server.js";
@@ -271,6 +271,60 @@ describe("notes for the agent", () => {
   });
 });
 
+describe("a note on old code of a PR whose base moved on", () => {
+  // main: lines 1-12; the PR drops line 5; then main gets 3 lines on top. GitHub's base
+  // sha is main's tip, but the diff (and its line numbers) start at the merge base.
+  const setup = async () => {
+    const repo = createCliRepo();
+    const lines = Array.from({ length: 12 }, (_, i) => `legacy line ${i + 1}`);
+    repo.commitFile("legacy.txt", `${lines.join("\n")}\n`, "legacy");
+    repo.commitFile("old-name.txt", "a\nb\nc\n", "to be renamed");
+    const mergeBase = repo.git("rev-parse", "HEAD");
+    repo.git("checkout", "-q", "-b", "feature");
+    repo.commitFile("legacy.txt", `${lines.filter((_, i) => i !== 4).join("\n")}\n`, "drop line 5");
+    repo.git("mv", "old-name.txt", "new-name.txt");
+    repo.git("commit", "-q", "-m", "rename");
+    const headSha = repo.git("rev-parse", "HEAD");
+    repo.git("checkout", "-q", "main");
+    repo.commitFile("legacy.txt", `moved A\nmoved B\nmoved C\n${lines.join("\n")}\n`, "main moves on");
+    const baseSha = repo.git("rev-parse", "HEAD");
+    const service = new ReviewService(await createPile(repo.dir), null);
+    const detail = (head: string) =>
+      vi.spyOn(service, "detail").mockResolvedValue({
+        number: 7,
+        branch: "feature",
+        headSha: head,
+        baseSha,
+        files: [{ path: "new-name.txt", previousPath: "old-name.txt", status: "renamed" }],
+      } as unknown as Awaited<ReturnType<ReviewService["detail"]>>);
+    return { service, mergeBase, headSha, baseSha, detail };
+  };
+  const ref = { kind: "pr" as const, number: 7 };
+
+  it("quotes the merge base, as the diff shows it, not the base's tip", async () => {
+    const { service, headSha, detail } = await setup();
+    detail(headSha);
+    const note = await service.addNote({ ref, path: "legacy.txt", line: 5, side: "LEFT", body: "Why drop it?" });
+    expect(note).toMatchObject({ codeStart: 3, code: ["legacy line 3", "legacy line 4", "legacy line 5", "legacy line 6", "legacy line 7"] });
+    // A renamed file's old side is under its old name.
+    const renamed = await service.addNote({ ref, path: "new-name.txt", line: 2, side: "LEFT", body: "Keep the name" });
+    expect(renamed).toMatchObject({ path: "new-name.txt", oldPath: "old-name.txt", code: ["a", "b", "c"] });
+    expect(formatNotes([renamed])).toContain("old-name.txt (now new-name.txt), line 2 of the old version");
+  });
+
+  it("asks GitHub's compare (a read) for the merge base when the head isn't here, and quotes nothing if that fails", async () => {
+    const { service, mergeBase, detail } = await setup();
+    detail("f".repeat(40));
+    const compare = vi.fn().mockResolvedValue({ data: { merge_base_commit: { sha: mergeBase } } });
+    Object.assign(service as unknown as Record<string, unknown>, { octokit: { repos: { compareCommitsWithBasehead: compare } }, repo: { owner: "o", repo: "r" } });
+    const note = await service.addNote({ ref, path: "legacy.txt", line: 5, side: "LEFT", body: "Why drop it?" });
+    expect(note.code[2]).toBe("legacy line 5");
+    expect(compare).toHaveBeenCalledWith(expect.objectContaining({ basehead: expect.stringMatching(/\.\.\.f{40}$/) }));
+    compare.mockRejectedValue(new Error("offline"));
+    expect(await service.addNote({ ref, path: "legacy.txt", line: 5, side: "LEFT", body: "Again" })).toMatchObject({ code: [], codeStart: null });
+  });
+});
+
 describe("notes about the whole PR", () => {
   it("edits a note's text and refuses to empty it", async () => {
     const repo = createCliRepo();
@@ -285,8 +339,16 @@ describe("notes about the whole PR", () => {
     expect(service.notes("feature")[0].body).toBe("Cover the empty and the huge case.");
     // Rewording a note the agent finished asks for more work, as a reply does.
     service.updateNote(note.id, { done: true });
+    // (Saving the same text again doesn't.)
+    expect(service.updateNote(note.id, { body: " Cover the empty and the huge case. " }).done).toBe(true);
     expect(service.updateNote(note.id, { body: "Cover the empty case again." }).done).toBe(false);
-  });
+    // A busy notes file is "try again", not "no such note".
+    writeFileSync(join(repo.dir, ".pile", "notes.lock"), `elsewhere ${process.pid} busy`);
+    // …answered at once: the server doesn't hold every other request while it waits.
+    const started = Date.now();
+    expect(() => service.removeNote(note.id)).toThrow(expect.objectContaining({ code: "NOTES_BUSY", status: 503 }));
+    expect(Date.now() - started).toBeLessThan(1_500);
+  }, 20_000);
 
   it("creates, edits and deletes one over HTTP with path null", async () => {
     const repo = createCliRepo();

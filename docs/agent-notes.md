@@ -51,6 +51,11 @@ pile notes done a7a3d6 -m "Reject negative and non-numeric cursors with a 400."
 pile notes reply a7a3d6 -m "Should an out-of-range cursor return an empty page or a 400?"
 ```
 
+If the reviewer edited, replied to or reopened a note after `pile notes` last showed it,
+`done` doesn't close it: it prints the note as it is now and exits with `NOTE_CHANGED`
+(its message is kept as a reply). Read the change, then run `done` again. Only what
+`pile notes` (or `pile notes --json`) shows counts as read, not `.pile/notes.md`.
+
 Replies show up under the note in `pile review` as they happen. Answer there: replying to a
 resolved note reopens it, and the next `pile notes` shows the agent the whole conversation.
 
@@ -72,3 +77,7 @@ resolved note reopens it, and the next `pile notes` shows the agent the whole co
 `.pile/notes.md` for agents that prefer reading files. pile adds `.pile/` to
 `.git/info/exclude`, so the notes never show up in `git status` or get committed, and your
 `.gitignore` isn't touched. Notes never leave your machine.
+
+The review app and `pile notes` change the file under `.pile/notes.lock`. A command that
+finds it held for too long says the notes are busy (`NOTES_BUSY`); a lock left by a pile
+that died is cleared by itself.

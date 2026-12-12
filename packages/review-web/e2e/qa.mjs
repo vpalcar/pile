@@ -1706,6 +1706,8 @@ await check("notes: on your own PR, comments go to your agent by default", async
   const call = (await calls()).filter((c) => c.type === "note").at(-1);
   expect(call.ref.number === 110 && call.side === "RIGHT" && call.body === "Use the shared validator here.", JSON.stringify(call));
   await file.locator("[data-note]").waitFor();
+  // One Reply under a note on its own, the note's.
+  expect((await file.locator("tr.thread").getByRole("button", { name: "Reply…" }).count()) === 1, "one Reply under a note");
   // The section lists it with where it is and how the agent gets it.
   const section = page.locator("[data-notes-section]");
   const text = (await section.innerText()).replace(/\s+/g, " ");
@@ -1847,6 +1849,48 @@ await check("notes: a PR-level note from the top: add, list, edit, delete, keybo
   await top.scrollIntoViewIfNeeded();
   await top.getByRole("button", { name: "Delete note" }).click();
   await page.waitForFunction(() => document.querySelectorAll("[data-pr-notes] [data-note]").length === 0);
+  await setState("reset=1");
+});
+await check("notes: a read already on its way when you save can't bring back what was there", async () => {
+  await open("#/pr/110");
+  await detailReady();
+  const top = page.locator("[data-pr-notes]");
+  await top.getByRole("button", { name: "Add a note" }).click();
+  await page.keyboard.type("First take.");
+  await page.keyboard.press("Meta+Enter");
+  await top.locator("[data-note]", { hasText: "First take." }).waitFor();
+  // Reads of the notes now answer 2.5s late, with the file as it was when they arrived.
+  await setState("notesReadDelay=2500");
+  const reads = () => fetch(`${server.url}/__notes-reads`).then((r) => r.json()).then((r) => r.started);
+  // Waits for the app's next poll to arrive (one comes every 4s).
+  const readStarted = async () => {
+    const before = await reads();
+    for (const end = Date.now() + 8_000; (await reads()) === before; await page.waitForTimeout(50)) expect(Date.now() < end, "no poll of the notes");
+  };
+  // A reply saved while a poll is on its way stays.
+  await readStarted();
+  await top.getByRole("button", { name: "Reply…" }).click();
+  await page.keyboard.type("Also the rollback.");
+  await page.keyboard.press("Meta+Enter");
+  await top.locator("[data-reply=reviewer]", { hasText: "Also the rollback." }).waitFor();
+  await page.waitForTimeout(3_000);
+  expect((await top.locator("[data-reply=reviewer]", { hasText: "Also the rollback." }).count()) === 1, "reply still shown after the late read");
+  // So does an edit.
+  await readStarted();
+  await top.getByRole("button", { name: "Edit note" }).click();
+  await top.locator("textarea").fill("Second take.");
+  await page.keyboard.press("Meta+Enter");
+  await top.locator("[data-note]", { hasText: "Second take." }).waitFor();
+  await page.waitForTimeout(3_000);
+  expect((await top.innerText()).includes("Second take.") && !(await top.innerText()).includes("First take."), "edited text stays");
+  // And a new note.
+  await readStarted();
+  await top.getByRole("button", { name: "Add a note" }).click();
+  await page.keyboard.type("Another note.");
+  await page.keyboard.press("Meta+Enter");
+  await top.locator("[data-note]", { hasText: "Another note." }).waitFor();
+  await page.waitForTimeout(3_000);
+  expect((await top.locator("[data-note]", { hasText: "Another note." }).count()) === 1, "new note stays");
   await setState("reset=1");
 });
 await check("local branches have nothing to edit", async () => {
