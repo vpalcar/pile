@@ -477,7 +477,7 @@ export class ReviewService {
         return this.current((await this.refreshInbox(true)) ?? (await this.cached("inbox-fast", 5_000, () => this.loadInbox(false))));
       }
       this.refreshInbox();
-      return this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
+      return this.current(await this.cached("inbox-fast", 5_000, () => this.loadInbox(false)));
     }
     const stale = this.inboxIncomplete || this.inboxBuiltFrom !== this.inboxVersion || Date.now() - full.at > (this.lowOnQuota() ? INBOX_FRESH_LOW_QUOTA_MS : INBOX_FRESH_MS);
     if (fresh) {

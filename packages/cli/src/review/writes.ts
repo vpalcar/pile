@@ -33,10 +33,18 @@ interface Known {
    * moment, and a different read from that same second does too (ties go to ours).
    */
   ours: { version: number } | null;
+  /** A read newer than our change has agreed with it: every read path can now say it. */
+  confirmed?: boolean;
 }
 
-/** What's known about a PR is forgotten this long after it was first seen: by then every read has caught up. */
+/**
+ * What's known about a PR is forgotten this long after it was first seen: by then every
+ * read has caught up. Merges are never forgotten, nor our own changes until a newer read
+ * has agreed (a cached snapshot from before them may still be served: after a failed
+ * rebuild, say).
+ */
 const KEEP_MS = 10 * 60_000;
+const expired = (known: Known) => Date.now() - known.at > KEEP_MS && !known.mergedAt && (!known.ours || !!known.confirmed);
 /**
  * Reads without a time (GitHub's stack listing) can't be ordered: they get our own change
  * only this soon after it was made, the most GitHub's reads were seen to lag.
@@ -70,7 +78,7 @@ export class Writes {
   apply<T extends PRStateFields>(pr: T): T {
     const version = pr.updated_at ? Date.parse(pr.updated_at) : NaN;
     let known = this.known.get(pr.number);
-    if (known && Date.now() - known.at > KEEP_MS) {
+    if (known && expired(known)) {
       this.known.delete(pr.number);
       known = undefined;
     }
@@ -78,7 +86,7 @@ export class Writes {
     // Newer than what's known: GitHub's word, and remembered. One that agrees keeps
     // what's known about it (our own change, and since when).
     if (Number.isFinite(version) && (!known || version > known.version)) {
-      this.known.set(pr.number, known && sameState(known, read) ? { ...known, version, updatedAt: pr.updated_at } : { ...read, version, updatedAt: pr.updated_at, at: Date.now(), ours: null });
+      this.known.set(pr.number, known && sameState(known, read) ? { ...known, version, updatedAt: pr.updated_at, confirmed: true } : { ...read, version, updatedAt: pr.updated_at, at: Date.now(), ours: null });
       return pr;
     }
     if (!known || sameState(known, read)) return pr;
@@ -111,7 +119,7 @@ export class Writes {
 
   /** Open PRs, as they are now: merged and closed ones drop out. Forgets what's gone quiet. */
   open<T extends PRStateFields>(prs: T[]): T[] {
-    for (const [number, known] of this.known) if (Date.now() - known.at > KEEP_MS) this.known.delete(number);
+    for (const [number, known] of this.known) if (expired(known)) this.known.delete(number);
     return prs.map((p) => this.apply(p)).filter((p) => p.state === "open" && !p.merged_at);
   }
 }

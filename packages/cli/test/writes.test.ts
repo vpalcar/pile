@@ -115,6 +115,21 @@ describe("Writes", () => {
     expect(w.apply(pr({ number: 2, updated_at: "2026-12-12T09:00:00Z", draft: false })).draft).toBe(false);
   });
 
+  it("keeps merges, and our changes no newer read has agreed with, past ten minutes", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-12T10:05:00Z") });
+    const w = new Writes();
+    w.merged(1);
+    w.draft(2, true, "2026-12-12T10:05:00Z");
+    w.draft(3, true, "2026-12-12T10:05:00Z");
+    w.apply(pr({ number: 3, updated_at: "2026-12-12T10:05:30Z", draft: true })); // agreed
+    vi.advanceTimersByTime(11 * 60_000);
+    // A cached snapshot from before them.
+    expect(w.apply(pr({ number: 1, updated_at: "2026-12-12T10:00:00Z" })).merged_at).not.toBeNull();
+    expect(w.apply(pr({ number: 2, updated_at: "2026-12-12T10:00:00Z", draft: false })).draft).toBe(true);
+    expect(w.apply(pr({ number: 3, updated_at: "2026-12-12T10:00:00Z", draft: false })).draft).toBe(false);
+    vi.useRealTimers();
+  });
+
   it("keeps a merge final against any later read, timed or not", () => {
     vi.useFakeTimers({ now: Date.parse("2026-12-12T10:05:00Z") });
     const w = new Writes();
@@ -149,10 +164,10 @@ describe("Writes", () => {
     expect(w.open([later, pr({ number: 2 })]).map((p) => p.number)).toEqual([2]);
   });
 
-  it("forgets changes after ten minutes", () => {
+  it("forgets what reads taught after ten minutes", () => {
     vi.useFakeTimers({ now: Date.parse("2026-12-12T10:05:00Z") });
     const w = new Writes();
-    w.draft(1, false, "2026-12-12T10:05:00Z");
+    w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: false }));
     vi.advanceTimersByTime(10 * 60_000 + 1);
     expect(w.apply(pr()).draft).toBe(true);
   });
