@@ -58,7 +58,7 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
 };
 
 import { ReviewError } from "./errors.js";
-import { AutoMergeSeen, Writes } from "./writes.js";
+import { AutoMergeSeen, SEARCH_LAG_MS, Writes } from "./writes.js";
 import { AttachmentStore, ghWithAttachments, videosAsPlayers, type Attachment } from "./attachments.js";
 import { videoLabels } from "../utils/draft-submit.js";
 import { DraftStore, type Draft, type DraftAsset } from "../utils/drafts.js";
@@ -248,7 +248,9 @@ export class ReviewService {
           this.inboxIncomplete = true;
           this.inboxRebuiltFor.set(n.number, known.headRefOid);
         }
-        return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: n.commits ?? known.commits, mergeStateStatus: known.baseRefName === n.baseRefName ? (n.mergeStateStatus ?? known.mergeStateStatus) : undefined } : known];
+        // (Auto-merge from this pass, whose time the inbox is dated by: updatedAt doesn't order it.)
+        const kept = { ...known, autoMergeRequest: n.autoMergeRequest };
+        return [n.number, sameHead ? { ...kept, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: n.commits ?? known.commits, mergeStateStatus: known.baseRefName === n.baseRefName ? (n.mergeStateStatus ?? known.mergeStateStatus) : undefined } : kept];
       }));
       const listed = nodes.map((n) => listedFromNode(this.inboxNodes.get(n.number) ?? n, defaultBranch) as unknown as ListedPR);
       // (Only open PRs' pushes matter: the rest are let go.)
@@ -276,7 +278,7 @@ export class ReviewService {
         return this.writes.open(nodes.map((n) => listedFromNode(n, "main") as unknown as ListedPR)).map((pr) => {
           const n = byNumber.get(pr.number)!;
           const { autoMerge: _, ...item } = this.basicPRItem(pr);
-          const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt, true);
+          const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt, SEARCH_LAG_MS);
           return { ...item, ...(autoMerge ? { autoMerge: true } : {}), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
         });
       } catch (error) {
@@ -284,10 +286,16 @@ export class ReviewService {
       }
     }
     const q = text.trim().toLowerCase();
-    return (await this.listOpenPRs())
+    // (Auto-merge as of when the shared list was asked for, as in the inbox.)
+    const listed = this.listOpenPRs();
+    const readAt = this.openPRs?.readAt ?? Date.now();
+    return (await listed)
       .filter((pr) => [pr.title, pr.head.ref, pr.user?.login ?? "", `#${pr.number}`].some((s) => s.toLowerCase().includes(q)))
       .slice(0, 25)
-      .map((pr) => this.basicPRItem(pr));
+      .map((pr) => {
+        const { autoMerge: _, ...item } = this.basicPRItem(pr);
+        return this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt) ? { ...item, autoMerge: true } : item;
+      });
   }
 
   /**
@@ -571,7 +579,7 @@ export class ReviewService {
     const now = (item: InboxItem) => {
       if (item.ref.kind !== "pr" || item.state === "local") return item;
       const pr = this.writes.apply({ number: item.ref.number, state: item.state === "merged" || item.state === "closed" ? "closed" : "open", draft: item.state === "draft", merged_at: item.state === "merged" ? item.updatedAt : null, updated_at: item.updatedAt ?? undefined });
-      const autoMerge = this.autoMerges.apply(item.ref.number, item.autoMerge ? true : null, readAt, true);
+      const autoMerge = this.autoMerges.apply(item.ref.number, item.autoMerge ? true : null, readAt, SEARCH_LAG_MS);
       const { autoMerge: _, ...rest } = item;
       return { ...rest, state: prState(pr), ...(autoMerge ? { autoMerge: true } : {}) };
     };
@@ -1964,11 +1972,8 @@ export class ReviewService {
     if (labels) this.forget("options");
     // Every page whose stack shows this PR has its old state (noted above, against
     // GitHub's time, as reads lag the change): forget them.
-    if (drafted) {
-      this.changed(number);
-    } else {
-      this.invalidate({ kind: "pr", number });
-    }
+    // (A draft change has already let every page showing it go: see above.)
+    this.invalidate({ kind: "pr", number });
     if (failed) throw cleanGitHubError(failed.reason);
     return this.detail({ kind: "pr", number });
   }

@@ -6,9 +6,7 @@
 //    auto-merge is turned on or off, so reads can't be ordered by it the way draft states
 //    are (write_overlay.qnt). They're ordered by when they were made instead: a read made at
 //    t says what GitHub had at some tick in [t - lag, t], LAG for a read of the PR, SLAG for
-//    the inbox's search (SLAG = LAG, as in the code: search's fields were measured live
-//    changing with the PR's own; a larger SLAG checks a search that trails further). The
-//    newest state known (a read, or our own change as GitHub
+//    the inbox's search. The newest state known (a read, or our own change as GitHub
 //    answered it) stands over a read that differs from it unless even that read's earliest
 //    tick is after the latest one the known state was seen at.
 //  - The full inbox, built from one read and served (through the overlay) until rebuilt.
@@ -45,15 +43,13 @@ module coherence {
   const KEPT_BY_ROLLUP: bool
 
   pure val LAG = 1    // the most a read of the PR trails GitHub (READ_LAG_MS)
-  pure val SLAG = 1   // the inbox's search (READ_LAG_MS too)
-  pure val HOLDS = 3  // our own change stands over search reads this long (OURS_OVER_SEARCH_MS)
+  pure val SLAG = 2   // the inbox's search (SEARCH_LAG_MS)
   pure val HOLD = 3   // earlier code: our auto-merge change held a minute
   pure val KEPT = 3   // named checks kept a minute
   pure val MAXT = 8
 
   // `seen`: the latest tick it was seen so (a read's time, or our change's).
-  // `hold`: our own change stands over search reads made before then.
-  type Known = { set: bool, am: bool, seen: int, asOf: int, hold: int }
+  type Known = { set: bool, am: bool, seen: int, asOf: int }
   type Shown = { am: bool, asOf: int, known: Known }
 
   // GitHub, per tick.
@@ -89,14 +85,14 @@ module coherence {
 
   // Auto-merge as served from a read made at `readAt` that says `read` as of `asOf`, and
   // what's known after it.
-  def serveAm(read: bool, asOf: int, readAt: int, lag: int, search: bool): Shown =
+  def serveAm(read: bool, asOf: int, readAt: int, lag: int): Shown =
     if (AM_LEARNS) {
-      if (not(known.set) or (read != known.am and readAt - lag >= known.seen and not(search and readAt < known.hold)))
-        { am: read, asOf: asOf, known: { set: true, am: read, seen: readAt, asOf: asOf, hold: 0 } }
+      if (not(known.set) or (read != known.am and readAt - lag >= known.seen))
+        { am: read, asOf: asOf, known: { set: true, am: read, seen: readAt, asOf: asOf } }
       // Agreeing: it's the state known, as of whichever is newer; a newer read is learned.
       else if (read == known.am) {
         val newer = if (asOf > known.asOf) asOf else known.asOf
-        { am: read, asOf: newer, known: { set: true, am: read, seen: if (readAt > known.seen) readAt else known.seen, asOf: newer, hold: known.hold } }
+        { am: read, asOf: newer, known: { set: true, am: read, seen: if (readAt > known.seen) readAt else known.seen, asOf: newer } }
       }
       else { am: known.am, asOf: known.asOf, known: known }
     } else {
@@ -124,9 +120,8 @@ module coherence {
   }
   val converges = all {
     since(now, 2 * SLAG).forall(s => am[s] == am[now]) implies all {
-      since(now, LAG).forall(s => serveAm(am[s], s, now, LAG, false).am == am[now]),
-      // (A search read: past our own change's hold.)
-      (now >= known.hold) implies since(now, SLAG).forall(s => serveAm(am[s], s, now, SLAG, true).am == am[now]),
+      since(now, LAG).forall(s => serveAm(am[s], s, now, LAG).am == am[now]),
+      since(now, SLAG).forall(s => serveAm(am[s], s, now, SLAG).am == am[now]),
     },
     Set(true, false).forall(c => rowChecks(c) == ck[now]),
   }
@@ -136,7 +131,7 @@ module coherence {
 
   action init = all {
     am' = [false], ck' = [false], dr' = [false],
-    known' = { set: false, am: false, seen: 0, asOf: 0, hold: 0 },
+    known' = { set: false, am: false, seen: 0, asOf: 0 },
     keptSet' = false, keptCk' = false, keptAt' = 0, keptSig' = false,
     rowSet' = false, rowCk' = false, rowAt' = 0,
     memoSet' = false, memoReadAt' = 0, memoAm' = false, memoAmAsOf' = 0, memoCk' = false,
@@ -167,7 +162,7 @@ module coherence {
     val a2 = if (d) false else a
     all {
       am' = am.append(a2), ck' = ck.append(ck[now] or passes), dr' = dr.append(d),
-      known' = if (change == "ourAm") { set: true, am: a2, seen: now + 1, asOf: now + 1, hold: now + 1 + HOLDS } else known,
+      known' = if (change == "ourAm") { set: true, am: a2, seen: now + 1, asOf: now + 1 } else known,
       keepCaches, keepPages,
     },
   }
@@ -194,7 +189,7 @@ module coherence {
   // The inbox page polls: the full inbox, through the overlay as it stands now.
   action serveInbox = all {
     memoSet,
-    val shown = serveAm(memoAm, memoAmAsOf, memoReadAt, SLAG, true)
+    val shown = serveAm(memoAm, memoAmAsOf, memoReadAt, SLAG)
     all {
       inAm' = shown.am, inAmAsOf' = shown.asOf, inCk' = memoCk, inRestCk' = rowCk,
       flipped' = (flipped or (shown.am != inAm and shown.asOf < inAmAsOf) or (inCk and not(memoCk)) or (inRestCk and not(rowCk))),
@@ -207,7 +202,7 @@ module coherence {
   // The PR's page is read (it was invalidated, or its cache ran out): a read made now.
   action servePage = all {
     nondet s = since(now, LAG).oneOf()
-    val shown = serveAm(am[s], s, now, LAG, false)
+    val shown = serveAm(am[s], s, now, LAG)
     all {
       pgAm' = shown.am, pgAmAsOf' = shown.asOf,
       flipped' = (flipped or (shown.am != pgAm and shown.asOf < pgAmAsOf)),

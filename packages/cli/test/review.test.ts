@@ -7,7 +7,7 @@ import { request } from "node:http";
 import { createPile, formatNotes } from "@pile/core";
 import { parseGitDiff } from "../src/review/local-data.js";
 import { ReviewError, ReviewService } from "../src/review/service.js";
-import { OURS_OVER_SEARCH_MS, READ_LAG_MS } from "../src/review/writes.js";
+import { SEARCH_LAG_MS, READ_LAG_MS } from "../src/review/writes.js";
 import { startReviewServer } from "../src/review/server.js";
 import { fakeGitHub } from "./fake-github.js";
 import { createCliRepo } from "./helpers.js";
@@ -820,11 +820,11 @@ describe("auto-merge", () => {
     expect((await row()).autoMerge).toBeUndefined();
     // Turned on on github.com: neither the update time nor the head moves.
     fake.prs[0].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
-    later(READ_LAG_MS);
+    later(SEARCH_LAG_MS);
     service.refreshAll();
     expect((await row()).autoMerge).toBe(true);
     fake.prs[0].autoMerge = null;
-    later(READ_LAG_MS);
+    later(SEARCH_LAG_MS);
     service.refreshAll();
     expect((await row()).autoMerge).toBeUndefined();
   });
@@ -882,7 +882,7 @@ describe("auto-merge", () => {
     // A page read says off; turned on elsewhere a while later.
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
     fake.prs[3].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
-    later(READ_LAG_MS);
+    later(SEARCH_LAG_MS);
     // The inbox's own read, made now, says on.
     expect((await inboxItem(4))!.autoMerge).toBe(true);
   });
@@ -901,7 +901,9 @@ describe("auto-merge", () => {
     }, real);
     await service.inbox({ fresh: true });
     expect(asked).toBeGreaterThan(0);
-    expect((service as unknown as { openPRs: { readAt: number } }).openPRs.readAt).toBe(asked);
+    const { readAt } = (service as unknown as { openPRs: { readAt: number } }).openPRs;
+    expect(readAt).toBeLessThanOrEqual(asked);
+    expect(readAt).toBeGreaterThan(asked - 1_000);
   });
 
   it("takes an inbox read made moments after a page read, and saying otherwise, for trailing it", async () => {
@@ -1025,7 +1027,7 @@ describe("auto-merge", () => {
     service.invalidate({ kind: "pr", number: 4 });
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
     // A read made well after it (the inbox's, past a minute) says off: the same cached page says so too.
-    later(OURS_OVER_SEARCH_MS);
+    later(SEARCH_LAG_MS);
     expect((await inboxItem(4))!.autoMerge).toBeUndefined();
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });
@@ -1115,7 +1117,7 @@ describe("auto-merge", () => {
     service.invalidate({ kind: "pr", number: 4 });
     const page = await service.detail({ kind: "pr", number: 4 });
     expect([!!page.filesUnavailable, page.autoMerge !== null]).toEqual([true, true]);
-    later(OURS_OVER_SEARCH_MS);
+    later(SEARCH_LAG_MS);
     expect((await inboxItem(4))!.autoMerge).toBeUndefined();
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });

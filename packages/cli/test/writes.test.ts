@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AutoMergeSeen, READ_LAG_MS, Writes } from "../src/review/writes.js";
+import { AutoMergeSeen, READ_LAG_MS, SEARCH_LAG_MS, Writes } from "../src/review/writes.js";
 
 const pr = (over: Partial<{ number: number; state: string; draft: boolean; merged_at: string | null; updated_at: string }> = {}) => ({
   number: 1,
@@ -187,6 +187,16 @@ describe("AutoMergeSeen", () => {
     // A read that agrees moves the window on.
     expect(seen.apply(1, null, 30_000)).toBeNull();
     expect(seen.apply(1, on, 30_000 + READ_LAG_MS - 1)).toBeNull();
+  });
+
+  it("allows a search read its longer lag: it neither replaces a newer state nor brings back an older one", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, null);
+    const t = Date.now();
+    expect(seen.apply(1, on, t + SEARCH_LAG_MS - 1, SEARCH_LAG_MS)).toBeNull(); // may be from before ours
+    expect(seen.apply(1, on, t + SEARCH_LAG_MS, SEARCH_LAG_MS)).toBe(on); // can't be
+    // A read of the PR made moments later that says off may only be trailing it.
+    expect(seen.apply(1, null, t + SEARCH_LAG_MS + 1)).toBe(on);
   });
 
   it("keeps who turned it on and how over reads that only say it's on", () => {
