@@ -109,6 +109,13 @@ function calm(color: string | undefined, replacement: string): string | undefine
 
 export type Token = { content: string; dark?: string; light?: string };
 
+const toTokens = (line: ThemedToken[]): Token[] =>
+  line.map((token) => ({
+    content: token.content,
+    dark: calm(token.htmlStyle?.["--shiki-dark"] ?? token.color, "#e5a56b"),
+    light: calm(token.htmlStyle?.["--shiki-light"], "#a35f0a"),
+  }));
+
 /**
  * Tokens per line for a block of code. Lines are highlighted together so multi-line
  * constructs (strings, comments) color correctly. Returns null for plain text.
@@ -122,16 +129,43 @@ export async function highlightLines(lines: string[], lang: string | null): Prom
       themes: { dark: THEMES.dark, light: THEMES.light },
       defaultColor: false,
     });
-    return result.tokens.map((line: ThemedToken[]) =>
-      line.map((token) => ({
-        content: token.content,
-        dark: calm(token.htmlStyle?.["--shiki-dark"] ?? token.color, "#e5a56b"),
-        light: calm(token.htmlStyle?.["--shiki-light"], "#a35f0a"),
-      })),
-    );
+    return result.tokens.map(toTokens);
   } catch {
     return null;
   }
+}
+
+/**
+ * The same as highlightLines, a chunk at a time, with what's open carried from one chunk
+ * to the next (the highlighter's grammar state), and `between` awaited before each: a
+ * long file doesn't hold the page for one long stretch.
+ */
+export async function highlightLinesChunked(lines: string[], lang: string | null, between: () => Promise<void>, chunk = 200): Promise<Token[][] | null> {
+  if (!lang || lines.length === 0 || !(await ensureLanguage(lang))) return null;
+  const h = await getHighlighter();
+  const out: Token[][] = [];
+  let state: Parameters<HighlighterCore["codeToTokens"]>[1]["grammarState"];
+  try {
+    for (let i = 0; i < lines.length; i += chunk) {
+      await between();
+      const result = h.codeToTokens(lines.slice(i, i + chunk).join("\n"), {
+        lang,
+        themes: { dark: THEMES.dark, light: THEMES.light },
+        defaultColor: false,
+        ...(state && { grammarState: state }),
+      });
+      // (No state to carry on with: the rest in one go, as highlightLines would.)
+      if (!result.grammarState && i + chunk < lines.length) {
+        const rest = await highlightLines(lines.slice(i), lang);
+        return rest && [...out, ...rest];
+      }
+      state = result.grammarState;
+      out.push(...result.tokens.map(toTokens));
+    }
+  } catch {
+    return null;
+  }
+  return out;
 }
 
 /**

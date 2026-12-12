@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { CheckCircle2, ChevronDown, ChevronsUpDown, Copy, ExternalLink, FileCode2, Plus } from "lucide-react";
 import type { AgentNote, DiffFile, InlineComment } from "../api";
 import { agreesWithPatch, gapLines, gaps, languageFor, parsePatch, toSplitRows, wordDiff, type DiffLine, type Gap, type Hunk } from "../lib/diff";
-import { highlightBlocks, highlightLines, type Token } from "../lib/highlight";
+import { highlightBlocks, highlightLines, type Token, highlightLinesChunked } from "../lib/highlight";
 import { api } from "../lib/client";
 import { copy, timeAgo } from "../lib/util";
 import { Avatar, Button, buttonClass, cx, DiffStat, Pill, StatusLetter, useToast } from "./ui";
@@ -47,9 +47,9 @@ const idle = () =>
 async function highlightSpans(lines: string[], spans: Array<[number, number]>, lang: string | null): Promise<Map<number, Token[]> | null> {
   const map = new Map<number, Token[]>();
   for (const [from, to] of spans) {
-    // (Between frames: several files near the viewport don't block one another.)
-    await idle();
-    const tokens = await highlightLines(lines.slice(from - 1, to), lang);
+    // (A chunk at a time, between frames: a long file, or several near the viewport,
+    // don't hold the page.)
+    const tokens = await highlightLinesChunked(lines.slice(from - 1, to), lang, idle);
     if (!tokens) return null;
     tokens.forEach((t, i) => map.set(from + i, t));
   }
@@ -63,7 +63,7 @@ function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promi
   if (!read) {
     // Read locally only, and only when small enough (see the server's file()).
     // (Too large stays so; not there (yet: a commit fetched since, say) is asked again
-    // after a minute; any other failure at once.)
+    // the next time the file is shown after a minute; any other failure, the next time.)
     // (One that doesn't fit is kept as nothing, not as its lines.)
     read = api.file(sha, path, { maxBytes: WHOLE_FILE_MAX_BYTES, mergeBaseWith }).then(
       ({ lines }) => (fitsWhole(lines) ? lines : null),
@@ -328,11 +328,12 @@ function DiffBody(props: Props) {
     };
   }, [hunks, lang, file.status, file.path, file.previousPath, props.baseSha, props.headSha]);
 
-  // Context revealed after a push is the old head's: let go of it.
+  // Context revealed before a push is the old head's: let go of it where this file
+  // changed (its blob did); elsewhere it's the same file.
   useEffect(() => {
     setFileLines(null);
     setRevealed({});
-  }, [props.headSha]);
+  }, [file.sha]);
 
   // Syntax tokens: from the whole file where there is one (up to the last line the diff
   // shows; all of it once context is revealed); else each hunk on its own (the lines
