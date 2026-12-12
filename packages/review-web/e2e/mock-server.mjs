@@ -18,7 +18,7 @@ export const TOKEN = "test-token";
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 
 export function startMockServer(port = 0) {
-  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set(), served: {} };
+  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set(), served: {}, drafts: {} };
   // Like GitHub: once you've reviewed a PR you're no longer a requested reviewer.
   const withReviews = (data) =>
     state.reviewed.size === 0
@@ -152,15 +152,17 @@ export function startMockServer(port = 0) {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
       // (revoke: every signature handed out so far runs out, now.)
       if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, video: 0, revokedUpTo: 0, expireNext: false });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false });
       return json(res, 200, { ok: true });
     }
 
     if (path.startsWith("/api/")) {
       if (state.down) return json(res, 503, { error: "Down", code: "DOWN" });
-      if (req.headers["x-pile-token"] !== TOKEN) return json(res, 401, { error: "Missing or wrong token", code: "UNAUTHORIZED" });
-      await new Promise((r) => setTimeout(r, state.delayMs));
       const api = path.slice(4);
+      // (A draft's file is read by <img> and <video>, which can't send the header.)
+      const fileRead = req.method === "GET" && api.startsWith("/draft/assets/");
+      if (req.headers["x-pile-token"] !== TOKEN && !(fileRead && url.searchParams.get("token") === TOKEN)) return json(res, 401, { error: "Missing or wrong token", code: "UNAUTHORIZED" });
+      await new Promise((r) => setTimeout(r, state.delayMs));
       let m;
       if (api === "/session") return json(res, 200, session);
       if (api === "/refresh" && req.method === "POST") {
@@ -222,6 +224,44 @@ export function startMockServer(port = 0) {
         return detail ? json(res, 200, detail) : json(res, 404, { error: `Pull request #${m[1]} doesn't exist`, code: "PR_NOT_FOUND" });
       }
       if (api === "/options") return json(res, 200, options);
+      // A local branch's draft PR: kept here (the real server keeps it under .pile/drafts).
+      if (api.startsWith("/draft")) {
+        const branch = url.searchParams.get("branch");
+        const draft = (state.drafts[branch] ??= { title: "", body: "", assets: [], files: {}, updatedAt: null });
+        const view = () => ({ title: draft.title, body: draft.body, assets: draft.assets, updatedAt: draft.updatedAt });
+        let file;
+        if (api === "/draft" && req.method === "GET") return json(res, 200, view());
+        if (api === "/draft" && req.method === "PUT") {
+          const change = await readBody(req);
+          Object.assign(draft, { title: change.title, body: change.body, updatedAt: new Date().toISOString() });
+          state.calls.push({ type: "draft", branch, title: change.title, body: change.body });
+          return json(res, 200, view());
+        }
+        if (api === "/draft/assets" && req.method === "POST") {
+          const name = decodeURIComponent(String(req.headers["x-file-name"] ?? ""));
+          const ext = (name.match(/\.[^.]+$/)?.[0] ?? "").toLowerCase();
+          if (![".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".mp4", ".mov", ".webm"].includes(ext)) return json(res, 415, { error: `${name} can't be attached: use PNG, JPEG, GIF, WebP, SVG, MP4, MOV or WebM`, code: "UNSUPPORTED_ATTACHMENT" });
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const bytes = Buffer.concat(chunks);
+          const asset = { name: `${name.slice(0, -ext.length).replace(/[^a-zA-Z0-9._-]+/g, "-")}-${draft.assets.length + 1}${ext}`, kind: [".mp4", ".mov", ".webm"].includes(ext) ? "video" : "image", size: bytes.length };
+          draft.assets.push(asset);
+          draft.files[asset.name] = bytes;
+          state.calls.push({ type: "draft-asset", branch, ...asset });
+          return json(res, 201, asset);
+        }
+        if ((file = api.match(/^\/draft\/assets\/([^/]+)$/))) {
+          const name = decodeURIComponent(file[1]);
+          if (!draft.files[name]) return json(res, 404, { error: "That file isn't in this draft", code: "ASSET_NOT_FOUND" });
+          if (req.method === "DELETE") {
+            draft.assets = draft.assets.filter((a) => a.name !== name);
+            delete draft.files[name];
+            return json(res, 200, view());
+          }
+          res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
+          return res.end(draft.files[name]);
+        }
+      }
       // Uploads wait here; a body that refers to them gets GitHub-style asset URLs on save.
       if (api === "/attachments" && req.method === "POST") {
         const name = decodeURIComponent(String(req.headers["x-file-name"] ?? ""));

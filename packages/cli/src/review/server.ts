@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ItemRef, MergeRequest, NewNoteRequest, Preferences, PRUpdate, RerunRequest, ReviewRequest } from "@pile/review-web/api";
@@ -15,6 +15,19 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".json": "application/json",
   ".map": "application/json",
+};
+
+/** What draft files are served as (the types `gh` can attach). */
+const ASSET_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
 };
 
 /** The built web app ships next to the CLI bundle in dist/review-web. */
@@ -56,8 +69,13 @@ export async function startReviewServer(options: {
   const allowedHost = (value: string | undefined) =>
     !!value && [`127.0.0.1:${port}`, `localhost:${port}`].includes(value);
 
-  const authorized = (req: IncomingMessage) => {
-    const given = Buffer.from(String(req.headers["x-pile-token"] ?? ""));
+  /**
+   * The token comes in a header, except for a draft's files: <img> and <video> can't send
+   * one, so those (and only those, read-only) may carry it in the query.
+   */
+  const authorized = (req: IncomingMessage, url: URL) => {
+    const fromQuery = req.method === "GET" && url.pathname.startsWith("/api/draft/assets/");
+    const given = Buffer.from(String(req.headers["x-pile-token"] ?? (fromQuery ? url.searchParams.get("token") : "") ?? ""));
     const expected = Buffer.from(token);
     return given.length === expected.length && timingSafeEqual(given, expected);
   };
@@ -88,8 +106,34 @@ export async function startReviewServer(options: {
       });
     });
 
+  /** A draft's image or video, with byte ranges so a video can seek. Sandboxed: an SVG's scripts don't run. */
+  const sendAsset = (req: IncomingMessage, res: ServerResponse, file: string) => {
+    const size = statSync(file).size;
+    const headers = {
+      "content-type": ASSET_MIME[extname(file).toLowerCase()] ?? "application/octet-stream",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox; default-src 'none'",
+      "accept-ranges": "bytes",
+    };
+    const range = String(req.headers.range ?? "").match(/^bytes=(\d*)-(\d*)$/);
+    if (range && (range[1] || range[2])) {
+      const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+      if (start > end || start >= size) {
+        res.writeHead(416, { ...headers, "content-range": `bytes */${size}` }).end();
+        return;
+      }
+      res.writeHead(206, { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
+      createReadStream(file, { start, end }).pipe(res);
+      return;
+    }
+    res.writeHead(200, { ...headers, "content-length": size });
+    createReadStream(file).pipe(res);
+  };
+
   const api = async (req: IncomingMessage, res: ServerResponse, url: URL) => {
-    if (!authorized(req)) return send(res, 401, { error: "Missing or wrong token", code: "UNAUTHORIZED" });
+    if (!authorized(req, url)) return send(res, 401, { error: "Missing or wrong token", code: "UNAUTHORIZED" });
     const path = url.pathname.slice("/api".length);
     const method = req.method ?? "GET";
     let match: RegExpMatchArray | null;
@@ -130,6 +174,29 @@ export async function startReviewServer(options: {
       const name = decodeURIComponent(String(req.headers["x-file-name"] ?? ""));
       if (!name) return send(res, 400, { error: "Missing file name", code: "BAD_REQUEST" });
       return send(res, 201, await service.addAttachment(name, req));
+    }
+    // A branch's draft PR: title and description, and the files it shows (.pile/drafts).
+    if (path === "/draft" || path.startsWith("/draft/assets")) {
+      const branch = url.searchParams.get("branch") ?? "";
+      if (!branch) return send(res, 400, { error: "Missing branch name", code: "BAD_REQUEST" });
+      if (method === "GET" && path === "/draft") return send(res, 200, await service.draft(branch));
+      if (method === "PUT" && path === "/draft") return send(res, 200, await service.saveDraft(branch, (await readBody(req)) as { title?: unknown; body?: unknown }));
+      if (method === "POST" && path === "/draft/assets") {
+        const name = decodeURIComponent(String(req.headers["x-file-name"] ?? ""));
+        if (!name) return send(res, 400, { error: "Missing file name", code: "BAD_REQUEST" });
+        return send(res, 201, await service.addDraftAsset(branch, name, req));
+      }
+      if ((match = path.match(/^\/draft\/assets\/([^/]+)$/))) {
+        const name = (() => {
+          try {
+            return decodeURIComponent(match[1]);
+          } catch {
+            return ""; // a bad escape names no file
+          }
+        })();
+        if (method === "GET") return sendAsset(req, res, await service.draftAssetPath(branch, name));
+        if (method === "DELETE") return send(res, 200, await service.removeDraftAsset(branch, name));
+      }
     }
     if (method === "POST" && (match = path.match(/^\/pr\/(\d+)\/comments$/))) {
       const body = (await readBody(req)) as { body?: string; attachments?: string[] };

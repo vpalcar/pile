@@ -10,6 +10,7 @@ import { detailReadiness, entryReadiness, type Readiness } from "../lib/status";
 import { absoluteTime, copy, modKey, navigate, plural, timeAgo, useNow, useShortcuts } from "../lib/util";
 import { Composer } from "./Composer";
 import { AttachButton, AttachmentStrip, useAttachments } from "./Attachments";
+import { DraftEditor, type SaveState } from "./DraftEditor";
 import { FilesPanel } from "./FilesPanel";
 import type { PendingComment } from "./FileDiff";
 import { Markdown, MediaExpired } from "./Markdown";
@@ -212,6 +213,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
               </Banner>
             )}
             {detail.stack.length > 1 && <StackSection stack={detail.stack} native={detail.nativeStack} trunk={trunk} items={inboxItems} current={status} />}
+            {detail.number === null && detail.state === "local" && <LocalDescriptionSection key={detail.branch} detail={detail} />}
             {detail.number !== null && <DescriptionSection detail={detail} onSave={(body, attachments) => update.mutateAsync({ change: { body, attachments }, optimistic: (d) => d, done: "Description saved" })} />}
             <DiscussionSection detail={detail} inputRef={discussionInput} onCommented={refresh} />
             <NotesSection />
@@ -631,6 +633,30 @@ function StackSection({ stack, native, trunk, items, current }: { stack: StackEn
           <span />
         </div>
       </div>
+    </Section>
+  );
+}
+
+/** A local branch's description, written before its PR exists (see DraftEditor). */
+function LocalDescriptionSection({ detail }: { detail: DetailData }) {
+  const [preview, setPreview] = useState(false);
+  const [state, setState] = useState<SaveState>("saved");
+  const label = { saved: "Saved", saving: "Saving…", unsaved: "Unsaved changes", failed: "Not saved" }[state];
+  return (
+    <Section
+      title="Description"
+      right={
+        <>
+          <span className={cx("text-[12px]", state === "failed" ? "text-bad" : "text-fg-3")} role="status" data-draft-state={state}>
+            {label}
+          </span>
+          <Button variant={preview ? "default" : "ghost"} size="sm" onClick={() => setPreview((p) => !p)} aria-pressed={preview} data-draft-preview-toggle>
+            <Eye size={12} /> Preview
+          </Button>
+        </>
+      }
+    >
+      <DraftEditor branch={detail.branch} fallbackTitle={detail.title} preview={preview} onState={setState} />
     </Section>
   );
 }

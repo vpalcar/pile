@@ -37,6 +37,52 @@ export interface Attachment {
   size: number;
 }
 
+/** The kind for a file name, or a 415 (the upload `req`, if any, is drained so the reply gets through). */
+export function attachmentName(fileName: string, req?: IncomingMessage): { kind: AttachmentKind; name: { stem: string; ext: string } } {
+  const ext = extname(fileName).toLowerCase();
+  const kind = TYPES[ext];
+  if (!kind) {
+    req?.resume();
+    throw new ReviewError(415, "UNSUPPORTED_ATTACHMENT", `${fileName} can't be attached: use PNG, JPEG, GIF, WebP, SVG, MP4, MOV or WebM`);
+  }
+  // (Only the file's own name, whatever path it came with; never starting with a dot or dash.)
+  const own = fileName.split(/[\\/]/).pop()!;
+  const stem = own.slice(0, own.length - ext.length).replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^[-.]+|-+$/g, "").slice(0, 60) || kind;
+  return { kind, name: { stem, ext } };
+}
+
+/** The kind of a stored file name (by extension), or null when it isn't one we attach. */
+export function kindOfName(name: string): AttachmentKind | null {
+  return TYPES[extname(name).toLowerCase()] ?? null;
+}
+
+/** Writes an upload to `path`, stopping at GitHub's size limit for its kind. */
+export function streamToFile(req: IncomingMessage, path: string, kind: AttachmentKind, fileName: string): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const out = createWriteStream(path);
+    let bytes = 0;
+    let refused = false;
+    req.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > MAX_BYTES[kind] && !refused) {
+        refused = true;
+        req.unpipe(out);
+        req.resume();
+        // (The file is removed once it has closed: it may not even have opened yet.)
+        out.once("close", () => {
+          rmSync(path, { force: true });
+          reject(new ReviewError(413, "ATTACHMENT_TOO_LARGE", `${fileName} is too large: images can be up to 10 MB, videos up to 100 MB (10 MB on free plans)`));
+        });
+        out.destroy();
+      }
+    });
+    req.pipe(out);
+    out.on("finish", () => resolve(bytes));
+    out.on("error", reject);
+    req.on("error", reject);
+  });
+}
+
 export class AttachmentStore {
   private readonly dir = mkdtempSync(join(tmpdir(), "pile-attachments-"));
   private readonly files = new Map<string, Attachment & { path: string }>();
@@ -47,35 +93,12 @@ export class AttachmentStore {
 
   /** Streams an upload to disk, refusing types `gh` can't attach and files over GitHub's limits. */
   async save(fileName: string, req: IncomingMessage): Promise<Attachment> {
-    const ext = extname(fileName).toLowerCase();
-    const kind = TYPES[ext];
-    if (!kind) {
-      req.resume();
-      throw new ReviewError(415, "UNSUPPORTED_ATTACHMENT", `${fileName} can't be attached: use PNG, JPEG, GIF, WebP, SVG, MP4, MOV or WebM`);
-    }
+    const { kind, name } = attachmentName(fileName, req);
     const id = randomBytes(8).toString("hex");
-    const stem = fileName.slice(0, fileName.length - ext.length).replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || kind;
-    const name = `${stem}-${id.slice(0, 6)}${ext}`;
-    const path = join(this.dir, name);
-    const size = await new Promise<number>((resolve, reject) => {
-      const out = createWriteStream(path);
-      let bytes = 0;
-      req.on("data", (chunk: Buffer) => {
-        bytes += chunk.length;
-        if (bytes > MAX_BYTES[kind]) {
-          req.unpipe(out);
-          req.resume();
-          out.destroy();
-          rmSync(path, { force: true });
-          reject(new ReviewError(413, "ATTACHMENT_TOO_LARGE", `${fileName} is too large: images can be up to 10 MB, videos up to 100 MB (10 MB on free plans)`));
-        }
-      });
-      req.pipe(out);
-      out.on("finish", () => resolve(bytes));
-      out.on("error", reject);
-      req.on("error", reject);
-    });
-    const attachment = { id, name, kind, size };
+    const stored = `${name.stem}-${id.slice(0, 6)}${name.ext}`;
+    const path = join(this.dir, stored);
+    const size = await streamToFile(req, path, kind, fileName);
+    const attachment = { id, name: stored, kind, size };
     this.files.set(id, { ...attachment, path });
     return attachment;
   }
