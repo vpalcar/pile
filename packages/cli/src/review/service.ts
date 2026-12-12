@@ -354,11 +354,9 @@ export class ReviewService {
    */
   reread(ref: ItemRef): void {
     this.forget(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
-    // Its stack's entries (checks running below it, say) are read again too: the
-    // lookups that list it, not every page's.
-    if (ref.kind === "pr") {
-      for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") && key.slice(4).split(",").includes(String(ref.number))) this.forget(key);
-    }
+    // Its stack's entries (checks running below it, say) are read again too. (Lookups
+    // are keyed by the other members, not the page: all of them go, one small query each.)
+    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/")) this.forget(key);
     if (ref.kind === "pr") {
       this.recentReads.delete(`pr/${ref.number}`);
       this.recentReads.delete(`reviews/${ref.number}`);
@@ -476,7 +474,7 @@ export class ReviewService {
       // Asked for fresh: wait for the full one rather than answer with the quick list.
       if (fresh) {
         if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
-        return (await this.refreshInbox(true)) ?? this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
+        return this.current((await this.refreshInbox(true)) ?? (await this.cached("inbox-fast", 5_000, () => this.loadInbox(false))));
       }
       this.refreshInbox();
       return this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
@@ -1280,7 +1278,10 @@ export class ReviewService {
         const found = (await github.prs.getMergedInStack(native.number)).map((m) => m.number);
         const merged = new Set(result.status === "merged" ? [...numbers, ...found] : found);
         for (const n of numbers) if (merged.has(n)) this.writes.merged(n);
-        if (result.status !== "merged" && !numbers.some((n) => merged.has(n))) throw new Error("GitHub hasn't finished the merge yet: refresh in a moment.");
+        if (result.status !== "merged" && !merged.has(number)) {
+          const done = numbers.filter((n) => merged.has(n));
+          throw new Error(`GitHub hasn't finished the merge yet${done.length ? ` (${done.map((n) => `#${n}`).join(", ")} merged)` : ""}: refresh in a moment.`);
+        }
         for (const [i, entry] of chain.entries()) if (merged.has(numbers[i]) && tracked(entry.branch)) await cleanupMergedBranch(this.pile, github, entry.branch, trunk, false);
         return { merged: numbers.filter((n) => merged.has(n)), queued: false };
       }

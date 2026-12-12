@@ -105,7 +105,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
     onSuccess: (result) => {
       toast(
         result.queued ? (
-          "GitHub queued the merge; it finishes shortly"
+          `${result.merged.length ? `Merged ${result.merged.map((n) => `#${n}`).join(", ")}; ` : ""}GitHub queued the merge; it finishes shortly`
         ) : (
           <>
             <GitMerge size={14} className="text-merged" />
