@@ -42,6 +42,10 @@ export function readiness({ state, decision, checks, unpushed }: Signals): Readi
   }
   if (decision === "changes_requested") return { label: "Changes requested", detail: "A reviewer asked for changes.", tone: "red", rank: 1 };
   if (decision === "approved") {
+    // (Off the trunk with required checks that only run there: not mergeable on its own,
+    // and the stack merge waits for them; the PR below goes first.)
+    if (checks?.required?.unreported?.length && blocking !== "pending")
+      return { label: "Approved", detail: "Approved; required checks run once it's on the trunk (the PR below merges first).", tone: "green", rank: 3 };
     if (blocking === "pending") return { label: "Approved", detail: checks?.required ? "Approved; waiting for required checks." : "Approved; checks are still running.", tone: "green", rank: 3 };
     if (unpushed) return { label: "Approved", detail: "Approved, but local commits aren't pushed yet.", tone: "green", rank: 3 };
     const optional = optionalFailing(checks);
@@ -49,12 +53,8 @@ export function readiness({ state, decision, checks, unpushed }: Signals): Readi
       label: "Ready to merge",
       detail:
         !checks || checks.state === "none"
-          ? checks?.required?.unreported?.length
-            ? "Approved; required checks run once it's on the trunk."
-            : "Approved. No checks are configured."
-          : checks.required?.unreported?.length
-            ? "Approved; required checks run once it's on the trunk."
-            : optional
+          ? "Approved. No checks are configured."
+          : optional
             ? `Approved and required checks pass; ${optional} optional ${optional === 1 ? "check" : "checks"} failing.`
             : checks.state === "pending"
               ? "Approved and required checks pass; others are still running."

@@ -71,6 +71,8 @@ const OPEN_PRS_MS = 15_000;
 const RETRY_FAILED_MS = 30_000;
 /** How long after a PR last changed a required check that hasn't reported is looked for. */
 const AWAIT_REQUIRED_MS = 15 * 60_000;
+/** ...and after that, how often. */
+const SLOW_RECHECK_MS = 5 * 60_000;
 /** How long a read of a branch's rules is waited on. */
 const RULES_TIMEOUT_MS = 5_000;
 /** How long a read still on its way is shared before another is started. */
@@ -94,7 +96,7 @@ export class ReviewService {
   /** GitHub reads shared by the inbox, PR pages and stacks for a few seconds (see `recent`). */
   private recentReads = new Map<string, { at: number; value: Promise<unknown> }>();
   /** Each PR as last enriched for the inbox, so unchanged PRs cost no requests. */
-  private enriched = new Map<number, { version: string; item: InboxItem; pending: boolean; at: number }>();
+  private enriched = new Map<number, { version: string; item: InboxItem; pending: boolean; recheckMs?: number; at: number }>();
   /** PR pages already warmed, by version, so each is prepared once per change. */
   private warmed = new Map<string, string>();
   private warmedOnce = false;
@@ -122,6 +124,8 @@ export class ReviewService {
   private namedChecks = new Map<string, { at: number; summary: ChecksSummary }>();
   /** When each branch's rules last failed to read (not waited on again for a while). */
   private rulesFailedAt = new Map<string, number>();
+  /** Each branch's rules as last read (stand in while a re-read fails). */
+  private lastRules = new Map<string, Set<string> | null>();
   /** The nodes behind those: reviews and check counts for others' stack entries. */
   private stackNodes = new Map<number, InboxNode>();
   private memo = new Map<string, { at: number; value: Promise<unknown>; pending?: boolean }>();
@@ -717,7 +721,7 @@ export class ReviewService {
     const known = this.enriched.get(pr.number);
     let item: InboxItem;
     let at = Date.now();
-    if (known?.version === version && (!known.pending || Date.now() - known.at < PENDING_CHECKS_MS)) {
+    if (known?.version === version && (!known.pending || Date.now() - known.at < (known.recheckMs ?? PENDING_CHECKS_MS))) {
       // Unchanged; running checks are re-read at most once a minute here (the PR page
       // follows them live).
       item = { ...known.item, local: await localState(this.pile, pr.head.ref, refs, currentBranch) };
@@ -729,12 +733,14 @@ export class ReviewService {
     } else {
       item = await this.prItem(pr, viewer, refs, currentBranch, required, trunk);
     }
-    // (Only checks actually running are re-read: a required one GitHub keeps "expected"
-    // forever would be re-read every minute for good. The row is redone when the PR is.)
-    // (A required check that hasn't reported counts as running for a while after the PR
-    // last changed, so one that starts late is picked up; not for good.)
-    const awaited = !!item.checks?.required?.waiting.length && Date.now() - Date.parse(pr.updated_at) < AWAIT_REQUIRED_MS;
-    this.enriched.set(pr.number, { version, item, pending: item.checks?.state === "pending" || awaited, at });
+    // Running checks are re-read once a minute. A required check that hasn't reported
+    // is too for a while after the PR last changed, then every few minutes: one queued a
+    // long time still shows when it runs, and one GitHub keeps "expected" for good (a
+    // renamed job) costs little.
+    const running = item.checks?.state === "pending";
+    const waiting = !!item.checks?.required?.waiting.length;
+    const fresh = Date.now() - Date.parse(pr.updated_at) < AWAIT_REQUIRED_MS;
+    this.enriched.set(pr.number, { version, item, pending: running || waiting, recheckMs: running || fresh ? PENDING_CHECKS_MS : SLOW_RECHECK_MS, at });
     return item;
   }
 
@@ -1124,8 +1130,10 @@ export class ReviewService {
   /** What a branch's rules require, as read: none (empty), or null when unknown. */
   private requiredRules(trunk: string): Promise<Set<string> | null> {
     // (A read that failed moments ago isn't waited on again: unknown for now.)
+    // (While reads fail, the rules last read stand: a blip doesn't flip every row to
+    // "every check counts" and back. Never read: unknown.)
     const failed = this.rulesFailedAt.get(trunk);
-    if (failed !== undefined && Date.now() - failed < RETRY_FAILED_MS) return Promise.resolve(null);
+    if (failed !== undefined && Date.now() - failed < RETRY_FAILED_MS) return Promise.resolve(this.lastRules.get(trunk) ?? null);
     // (A read that hangs isn't waited on: past a few seconds every check counts, and it's
     // tried again next time.)
     const read = () =>
@@ -1135,10 +1143,16 @@ export class ReviewService {
       ]);
     // (Kept up to an hour while re-read in the background: a re-read that's slow or
     // fails keeps the rules known, rather than counting every check for a moment.)
-    return this.cached(`required/${trunk}`, 5 * 60_000, read, 60 * 60_000).catch(() => {
-      this.rulesFailedAt.set(trunk, Date.now());
-      return null;
-    });
+    return this.cached(`required/${trunk}`, 5 * 60_000, read, 60 * 60_000).then(
+      (rules) => {
+        this.lastRules.set(trunk, rules);
+        return rules;
+      },
+      () => {
+        this.rulesFailedAt.set(trunk, Date.now());
+        return this.lastRules.get(trunk) ?? null;
+      },
+    );
   }
 
   /** The open native GitHub stack a PR is in, if any; null too where stacks aren't available. */
