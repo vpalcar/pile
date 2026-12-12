@@ -23,8 +23,8 @@ await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: 
 const page = await context.newPage();
 
 const consoleErrors = [];
-// Failed requests the suite provokes on purpose (gate, server down, missing PR, GitHub rejections, git failure).
-const EXPECTED = /\b(401|404|422|500|503)\b/;
+// Failed requests the suite provokes on purpose (gate, server down, missing PR, a draft saved from two tabs, GitHub rejections, git failure).
+const EXPECTED = /\b(401|404|409|422|500|503)\b/;
 // The video checks provoke 403s (signatures that ran out), and only they may.
 let mediaForbidden = false;
 // The lost-answer check drops one connection, and only it may.
@@ -1263,6 +1263,26 @@ await check("draft: attach a file (button, then paste), see it in the preview, a
   }, PIXEL.toString("base64"));
   await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 2);
   expect((await page.locator("[data-draft-body]").inputValue()).includes("(./pasted-2.png)"), "pasted file referenced");
+  // Two files pasted at once go in in order, and typing carries on after both.
+  await page.locator("[data-draft-body]").focus();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.evaluate((b64) => {
+    const data = new DataTransfer();
+    for (const name of ["one.png", "two.png"]) data.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name, { type: "image/png" }));
+    document.querySelector("[data-draft-body]").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, PIXEL.toString("base64"));
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 4);
+  await page.keyboard.type("after both");
+  const both = await page.locator("[data-draft-body]").inputValue();
+  expect(/one-3\.png\)\n?[\s\S]*two-4\.png\)\n?after both$/.test(both), JSON.stringify(both.slice(-80)));
+  // (Back to two files for the checks after this one.)
+  for (const name of ["one-3.png", "two-4.png"]) {
+    const chip = page.locator(`[data-attachment='${name}']`);
+    await chip.hover();
+    await chip.getByRole("button", { name: /Remove/ }).click();
+  }
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 2);
+  await page.locator("[data-draft-body]").fill((await page.locator("[data-draft-body]").inputValue()).replace(/after both$/, ""));
   await editor.locator("[data-attach-input]").setInputFiles([{ name: "notes.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(8) }]);
   await toast("can't be attached");
   await page.waitForSelector("[data-draft-state=saved]");
@@ -1290,6 +1310,137 @@ await check("draft: survives a reload, with its files; removing a file takes its
   await page.waitForSelector("[data-draft-state=saved]");
   const last = (await calls()).filter((c) => c.type === "draft").at(-1);
   expect(!last.body.includes("error-shot-1") && last.body.includes("pasted-2"), last.body);
+});
+await check("draft: two tabs on one draft: a tab coming back shows the other's text, and neither overwrites the other unseen", async () => {
+  await page.waitForSelector("[data-draft-state=saved]");
+  const other = await page.context().newPage();
+  await other.goto(`${server.url}/#token=${TOKEN}`);
+  await other.goto(page.url());
+  await other.waitForSelector("[data-draft-editor]");
+  // The second tab edits and saves.
+  await other.fill("[data-draft-title]", "Explain parse failures (from tab 2)");
+  await other.waitForSelector("[data-draft-state=saved]");
+  // The first comes back to the front, with no edits of its own: it shows tab 2's version.
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => document.querySelector("[data-draft-title]").value.endsWith("(from tab 2)"));
+  // Both edit without seeing each other: the second save is refused, and its text stays on screen.
+  await other.fill("[data-draft-title]", "Title from tab 2, again");
+  await other.waitForSelector("[data-draft-state=saved]");
+  await page.fill("[data-draft-title]", "Title from tab 1");
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-state]").getAttribute("data-draft-state")) === "conflict", "conflict state");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "Title from tab 1", "typed text kept");
+  const saves = (await calls()).filter((c) => c.type === "draft" || c.type === "draft-conflict");
+  expect(saves.at(-1).type === "draft-conflict" && saves.at(-2).title === "Title from tab 2, again", "tab 2's save not overwritten");
+  await shot("draft conflict");
+  // Closing now would lose this tab's text: the browser asks first. Once saved, it doesn't.
+  const asks = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  expect(await asks(), "asks before closing with a refused save");
+  // Opening another branch and coming back: this tab's text is still there, still asking.
+  await page.goto(`${server.url}/#/branch/spike%2Fparser`);
+  await page.waitForSelector("[data-draft-editor]");
+  // (Meanwhile the other tab saves again: that doesn't drop what this one kept.)
+  await other.fill("[data-draft-title]", "Title from tab 2, third");
+  await other.waitForSelector("[data-draft-state=saved]");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "Title from tab 1", "kept across branches");
+  // Typed on before deciding (the kept text and this tab's now differ).
+  await page.locator("[data-draft-title]").press("Meta+ArrowRight");
+  await page.keyboard.type(", more");
+  // Keeping this tab's version saves it over the other, on purpose.
+  await page.click("[data-draft-keep-mine]");
+  await page.waitForSelector("[data-draft-state=saved]");
+  { const t = (await calls()).filter((c) => c.type === "draft").at(-1).title; expect(t === "Title from tab 1, more", `kept mine: ${t} / ${await page.locator("[data-draft-title]").inputValue()}`); }
+  expect(!(await asks()), "doesn't ask once saved");
+  // Settled: what was kept for this tab is gone, so a reload brings no conflict back.
+  await page.reload();
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(300);
+  expect((await count("[data-draft-conflict]")) === 0, "no stale conflict after settling");
+  // The other tab, coming back, loads it.
+  await other.bringToFront();
+  await other.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await other.waitForFunction(() => document.querySelector("[data-draft-title]").value === "Title from tab 1, more");
+  await other.close();
+  await page.bringToFront();
+  // Text kept on the way out whose keepalive save landed after all isn't offered again.
+  await page.evaluate(async (token) => {
+    const branch = "spike/parser-errors";
+    const now = await (await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { headers: { "x-pile-token": token } })).json();
+    await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { method: "PUT", headers: { "x-pile-token": token, "content-type": "application/json" }, body: JSON.stringify({ title: "Landed on the way out", body: now.body, base: now.rev, id: "landed-1" }) });
+    // Then another tab saved over it (it had loaded it first).
+    const after = await (await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { headers: { "x-pile-token": token } })).json();
+    await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { method: "PUT", headers: { "x-pile-token": token, "content-type": "application/json" }, body: JSON.stringify({ title: "Later, from another tab", body: after.body, base: after.rev, id: "other-1" }) });
+    localStorage.setItem(`pile-draft-unsaved:${branch}:landed-1`, JSON.stringify({ title: "Landed on the way out", body: now.body, why: "unsaved" }));
+  }, TOKEN);
+  await page.reload();
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(300);
+  expect((await count("[data-draft-conflict]")) === 0 && (await page.locator("[data-draft-title]").inputValue()) === "Later, from another tab", "a landed save isn't brought back");
+  // And any tab hearing the draft drops it at once (not left until its id ages out of the list).
+  await page.evaluate(() => localStorage.setItem("pile-draft-unsaved:spike/parser-errors:landed-1", JSON.stringify({ title: "Landed on the way out", body: "", why: "unsaved" })));
+  await page.fill("[data-draft-title]", "One more save");
+  await page.waitForSelector("[data-draft-state=saved]");
+  expect((await page.evaluate(() => localStorage.getItem("pile-draft-unsaved:spike/parser-errors:landed-1"))) === null, "landed text dropped on the next save");
+  // Two tabs that each left text unsaved: neither overwrote the other; each is offered in turn.
+  await page.evaluate(() => {
+    localStorage.setItem("pile-draft-unsaved:spike/parser-errors:a-1", JSON.stringify({ title: "From tab A", body: "", why: "changed" }));
+    localStorage.setItem("pile-draft-unsaved:spike/parser-errors:b-2", JSON.stringify({ title: "From tab B", body: "", why: "changed" }));
+  });
+  await page.reload();
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "From tab A", "first kept text offered");
+  await page.click("[data-draft-load-theirs]");
+  await page.waitForSelector("[data-draft-conflict]", { state: "detached" });
+  await page.reload();
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "From tab B", `the other tab's kept text offered next (${await page.locator("[data-draft-title]").inputValue()})`);
+  await page.click("[data-draft-load-theirs]");
+  await page.waitForSelector("[data-draft-conflict]", { state: "detached" });
+  await page.reload();
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(300);
+  expect((await count("[data-draft-conflict]")) === 0, "nothing left to offer");
+  // Brought back, typed on, left again unsettled: one entry, with the newer text.
+  await page.evaluate(() => localStorage.setItem("pile-draft-unsaved:spike/parser-errors:k-1", JSON.stringify({ title: "Kept K", body: "", why: "unsaved" })));
+  await page.reload();
+  await page.waitForSelector("[data-draft-conflict]");
+  await page.locator("[data-draft-title]").press("Meta+ArrowRight");
+  await page.keyboard.type(", and more");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser`);
+  await page.waitForSelector("[data-draft-editor]");
+  const entries = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("pile-draft-unsaved:spike/parser-errors:")).map((k) => JSON.parse(localStorage.getItem(k)).title));
+  expect(entries.length === 1 && entries[0] === "Kept K, and more", JSON.stringify(entries));
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await page.waitForSelector("[data-draft-conflict]");
+  await page.click("[data-draft-load-theirs]");
+  await page.waitForSelector("[data-draft-conflict]", { state: "detached" });
+
+  await page.bringToFront();
+});
+await check("draft: text typed while a save was in flight, then the tab closed, comes back", async () => {
+  await setState("draftSaveDelayMs=2500");
+  const tab = await page.context().newPage();
+  await tab.goto(`${server.url}/#token=${TOKEN}`);
+  await tab.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await tab.waitForSelector("[data-draft-editor] [data-draft-body]");
+  await tab.fill("[data-draft-body]", "First part.");
+  await tab.waitForSelector("[data-draft-state=saving]");
+  // More typed while that save is out; the tab closes before its answer.
+  await tab.locator("[data-draft-body]").press("Meta+ArrowDown");
+  await tab.keyboard.type(" Second part.");
+  await tab.close();
+  await setState("draftSaveDelayMs=0");
+  const again = await page.context().newPage();
+  await again.goto(`${server.url}/#token=${TOKEN}`);
+  await again.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await again.waitForSelector("[data-draft-conflict]");
+  expect((await again.locator("[data-draft-body]").inputValue()) === "First part. Second part.", await again.locator("[data-draft-body]").inputValue());
+  await again.click("[data-draft-keep-mine]");
+  await again.waitForSelector("[data-draft-state=saved]");
+  await again.close();
 });
 await check("draft: another branch has its own", async () => {
   await page.goto(`${server.url}/#/branch/spike%2Fparser`);

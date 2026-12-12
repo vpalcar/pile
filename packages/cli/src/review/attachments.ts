@@ -139,13 +139,46 @@ export async function ghWithAttachments(options: { repo: string; command: string
         if (/unknown flag: --attach/.test(stderr)) {
           return reject(new ReviewError(501, "GH_TOO_OLD", "Uploading images and videos needs gh 2.99 or later", "Update the GitHub CLI (for example `brew upgrade gh`)."));
         }
-        const said = stderr.trim().split("\n").filter(Boolean).at(-1) ?? error.message;
+        // (gh stopped by a signal, or failing without a word, says nothing on stderr.)
+        const quiet = error.signal ? `gh was stopped (${error.signal}) before it finished` : `gh failed (exit code ${String(error.code)})`;
+        const said = stderr.trim().split("\n").filter(Boolean).at(-1) ?? quiet;
         reject(new ReviewError(502, "GH_FAILED", `GitHub didn't take the attachment: ${said}`));
       });
     });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+}
+
+/**
+ * Why `gh` can't upload attachments here (not installed, or older than --attach), or null
+ * when it can: asked before a PR is opened from a draft with files, so a missing gh stops
+ * the submit with the draft whole instead of opening a PR without its files.
+ */
+export function ghAttachProblem(): Promise<ReviewError | null> {
+  return new Promise((resolve) => {
+    execFile("gh", ["pr", "edit", "--help"], { timeout: 30_000 }, (error, stdout) => {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+        return resolve(new ReviewError(501, "GH_MISSING", "Uploading images and videos needs the GitHub CLI", "Install gh 2.99 or later (https://cli.github.com) and run `gh auth login`."));
+      }
+      // (gh there but failing to answer, a timeout say: the upload itself will say what's wrong.)
+      if (error) return resolve(null);
+      if (!/--attach\b/.test(stdout)) {
+        return resolve(new ReviewError(501, "GH_TOO_OLD", "Uploading images and videos needs gh 2.99 or later", "Update the GitHub CLI (for example `brew upgrade gh`)."));
+      }
+      // (Installed and new enough, but it must be logged in to upload.)
+      // Only a plain "not logged in" counts: gh also fails this when it can't reach GitHub to
+      // check the token (offline), or when another, inactive account's token is bad.
+      execFile("gh", ["auth", "status", "--hostname", "github.com", "--active"], { timeout: 30_000 }, (authError, out, err) => {
+        const said = `${out}\n${err}`;
+        // ("Failed to log in" / "token … is invalid": gh couldn't check, or an old token; not a plain logged-out.)
+        if (authError && /not logged in|no accounts/i.test(said) && !/failed to log in|invalid|timeout|could not|network|dial tcp|unreachable/i.test(said)) {
+          return resolve(new ReviewError(501, "GH_LOGGED_OUT", "Uploading images and videos needs the GitHub CLI logged in", "Run `gh auth login`."));
+        }
+        resolve(null);
+      });
+    });
+  });
 }
 
 /**

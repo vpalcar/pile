@@ -16,6 +16,9 @@ import {
   toCommandError,
 } from "../utils/output.js";
 import { useFailureExitCode } from "../utils/exit-code.js";
+import { DraftStore } from "../utils/drafts.js";
+import { finishQueuedDraft, queuedContent, type DraftOutcome } from "../utils/draft-upload.js";
+import { ghAttachProblem } from "../review/attachments.js";
 
 const CLEANUP_HINT = "Rerun with --yes to delete merged and closed branches without a prompt.";
 const CONFLICT_HINT =
@@ -28,6 +31,10 @@ export interface SyncCommandProps {
 interface QueueResult {
   processed: number;
   failed: number;
+  /** PRs opened from drafts: what became of each draft. */
+  drafts?: Array<{ branch: string; pr: number; draft: DraftOutcome }>;
+  /** What a replay couldn't do though the op went through (a reviewer GitHub won't take). */
+  notes?: string[];
 }
 
 interface CleanedBranch {
@@ -120,14 +127,26 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
         let queue: QueueResult | null = null;
         if (github && pile.state.hasPendingOperations()) {
           setState("processing_queue");
+          const draftStore = new DraftStore(await pile.git.getRepoRoot());
           const processor = createQueueProcessor({
             prs: github.prs,
             cache: github.cache,
             maxRetries: 3,
+            ownsPR: (branch, number) => draftStore.submitted(branch)?.pr === number,
           });
 
+          // A PR queued from a draft is finished from it as soon as it's open (its files, and
+          // what changed since), before its op leaves the queue.
+          const finished: NonNullable<QueueResult["drafts"]> = [];
+          const notes: string[] = [];
+          // A queued PR whose draft shows files waits for a gh that can upload them, as
+          // \`pile submit\` does: opened without them, it would go out without its pictures.
+          const ops = pile.state.getPendingOps();
+          const needsGh = ops.operations.filter((op) => op.type === "create_pr" && (queuedContent(draftStore, op.payload as Record<string, unknown>)?.files ?? 0) > 0);
+          const gh = needsGh.length > 0 ? await ghAttachProblem() : null;
+          if (gh) notes.push(`${gh.message}: ${needsGh.map((op) => String((op.payload as { branch?: unknown }).branch)).join(", ")} stays queued until it can. ${gh.hint ?? ""}`.trim());
           const queueProcessResult = await processor.process(
-            pile.state.getPendingOps(),
+            gh ? { ...ops, operations: ops.operations.filter((op) => !needsGh.includes(op)) } : ops,
             (id, success) => {
               if (success) {
                 pile.state.removeOperation(id);
@@ -135,12 +154,36 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
             },
             (id) => {
               pile.state.incrementOperationRetry(id);
+            },
+            async (operation, pr) => {
+              if (!pr || operation.type !== "create_pr") {
+                if (pr?.note) notes.push(pr.note);
+                return;
+              }
+              const branch = String((operation.payload as { branch?: unknown }).branch ?? "");
+              try {
+                const done = await finishQueuedDraft({
+                  drafts: draftStore,
+                  payload: operation.payload as Record<string, unknown>,
+                  pr,
+                  repo: `${github.client.repoOwner}/${github.client.repoName}`,
+                  prs: github.prs,
+                });
+                if (done) finished.push({ branch: done.branch, pr: pr.number, draft: done.outcome });
+                // (Said once: the draft's line already says this PR was someone else's.)
+                if (pr.note && !(done && /was already open/.test(done.outcome.kept ?? "") && /was already open/.test(pr.note))) notes.push(pr.note);
+              } catch (error) {
+                if (pr.note) notes.push(pr.note);
+                finished.push({ branch, pr: pr.number, draft: { used: false, kept: `${error instanceof Error ? error.message : String(error)}; the draft is kept in ${draftStore.folder(branch)}` } });
+              }
             }
           );
 
           queue = {
             processed: queueProcessResult.processed,
             failed: queueProcessResult.failed,
+            ...(finished.length > 0 ? { drafts: finished } : {}),
+            ...(notes.length > 0 ? { notes } : {}),
           };
           setQueueResult(queue);
         }
@@ -312,7 +355,7 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
         <Box flexDirection="column">
           <SuccessMessage>Sync complete</SuccessMessage>
           {queueResult &&
-            (queueResult.processed > 0 || queueResult.failed > 0) && (
+            (queueResult.processed > 0 || queueResult.failed > 0 || (queueResult.notes?.length ?? 0) > 0 || (queueResult.drafts?.length ?? 0) > 0) && (
               <Box flexDirection="column" marginTop={1}>
                 <Text color="gray">Pending operations:</Text>
                 <Text color="green">
@@ -323,6 +366,17 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
                     {"  "}✗ {queueResult.failed} failed
                   </Text>
                 )}
+                {queueResult.notes?.map((note) => (
+                  <Text key={note} color="yellow">
+                    {"  "}! {note}
+                  </Text>
+                ))}
+                {queueResult.drafts?.map((d) => (
+                  <Text key={`${d.branch}-${d.pr}`} color={d.draft.kept ? "yellow" : "green"}>
+                    {"  "}
+                    {d.draft.kept ? `! #${d.pr} (${d.branch}): ${d.draft.kept}` : `✓ #${d.pr} (${d.branch}) has its draft`}
+                  </Text>
+                ))}
               </Box>
             )}
           {cleanedBranches.length > 0 && (
