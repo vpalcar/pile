@@ -925,8 +925,18 @@ describe("auto-merge", () => {
     octokit.graphql = Object.assign(() => Promise.reject(Object.assign(new Error("GraphQL is blocked here"), { status: 403 })), octokit.graphql as object);
     await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "GRAPHQL_UNAVAILABLE" });
     expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toMatchObject({ possible: false, explain: true });
-    // (Still REST-only: not tried again in ten minutes.)
+    // (Still REST-only: how pages are read is left alone.)
     expect((service as unknown as { graphqlOffUntil: number }).graphqlOffUntil).toBe(Infinity);
+  });
+
+  it("doesn't turn GraphQL reads off when only the mutation is blocked", async () => {
+    const { service } = await setup();
+    const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;
+    const real = octokit.graphql as (q: string, v: Record<string, unknown>) => Promise<unknown>;
+    octokit.graphql = Object.assign((q: string, v: Record<string, unknown>) => (q.includes("PullRequestAutoMerge") ? Promise.reject(Object.assign(new Error("GraphQL mutations are blocked here"), { status: 403 })) : real(q, v)), real);
+    await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "GRAPHQL_UNAVAILABLE" });
+    expect((service as unknown as { graphqlOffUntil: number }).graphqlOffUntil).toBe(0);
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toMatchObject({ possible: false, explain: true });
   });
 
   it("keeps GraphQL blocked through a later failure of another kind", async () => {

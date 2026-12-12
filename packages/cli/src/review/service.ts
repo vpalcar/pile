@@ -111,6 +111,8 @@ export class ReviewService {
   private graphqlOffReason: string | null = null;
   /** GraphQL refused outright (blocked here), not just failing for a moment. */
   private graphqlBlocked = false;
+  /** Until when the auto-merge mutation itself was found blocked. */
+  private autoMergeBlockedUntil = 0;
   /** The inbox query's PRs, by number: inbox rows and stack entries come from these. */
   private inboxNodes = new Map<number, InboxNode>();
   private graphqlViewer: { login: string; avatar_url: string } | null = null;
@@ -303,7 +305,7 @@ export class ReviewService {
     // (Blocked stays blocked while GraphQL is off: a later timeout through the same proxy
     // doesn't make it merely failing.)
     this.graphqlBlocked = isGraphQLUnavailable(error) || (!this.graphql() && this.graphqlBlocked);
-    this.graphqlOffUntil = Math.max(this.graphqlOffUntil, Date.now() + GRAPHQL_RETRY_MS); // (REST-only stays so)
+    this.graphqlOffUntil = Date.now() + GRAPHQL_RETRY_MS;
     this.inboxNodes.clear();
   }
 
@@ -1512,7 +1514,7 @@ export class ReviewService {
     if (!(await this.autoMergeAllowed(pr))) return { possible: false, reason: "Merge when ready is off for this repository (Settings → General → Allow auto-merge)", explain: true };
     // Turning it on is a GraphQL mutation: not where GraphQL is blocked. (One that failed
     // for a moment may well work: it's offered, and says why if it doesn't.)
-    if (!this.graphql() && this.graphqlBlocked) return { possible: false, reason: "Merge when ready needs GitHub's GraphQL API, which is blocked here", explain: true };
+    if ((!this.graphql() && this.graphqlBlocked) || Date.now() < this.autoMergeBlockedUntil) return { possible: false, reason: "Merge when ready needs GitHub's GraphQL API, which is blocked here", explain: true };
     // (GitHub says no while it's already on: that's not a refusal, and the read may be one
     // from before our own cancel.)
     // (Nor while GitHub is still working out the merge state, or the read is one from before
@@ -1572,8 +1574,9 @@ export class ReviewService {
       // "can't disable" means it's on (turning off what's off isn't refused), so an earlier
       // cancel of ours is out of date (someone turned it on again).
       if (error instanceof PileGitHubError && error.code === "CANT_DISABLE" && this.autoMerges.get(number)?.autoMerge === null) this.autoMerges.delete(number);
-      // GraphQL turned out to be blocked here (REST-only reads never tried it): stop offering it.
-      if (error instanceof PileGitHubError && error.code === "GRAPHQL_UNAVAILABLE") this.graphqlFailed(error.cause ?? error);
+      // The mutation found GraphQL blocked (REST-only reads never tried it): stop offering it
+      // for a while, without touching how pages are read.
+      if (error instanceof PileGitHubError && error.code === "GRAPHQL_UNAVAILABLE") this.autoMergeBlockedUntil = Date.now() + GRAPHQL_RETRY_MS;
       this.invalidate({ kind: "pr", number });
       throw cleanGitHubError(error);
     }
