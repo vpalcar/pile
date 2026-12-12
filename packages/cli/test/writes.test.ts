@@ -83,12 +83,16 @@ describe("Writes", () => {
     expect(w.apply({ number: 1, state: "open", draft: true }).draft).toBe(false);
   });
 
-  it("takes a same-second read over another read (no telling which came first)", () => {
+  it("keeps what's known against a same-second read saying otherwise (no flip-flopping)", () => {
     const w = new Writes();
     w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: true }));
-    expect(w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: false })).draft).toBe(false);
-    // ...and remembers it for older reads.
-    expect(w.apply(pr({ updated_at: "2026-12-12T10:00:00Z", draft: true })).draft).toBe(false);
+    // Two reads of the same second disagree: every page shows the first, alike...
+    for (let i = 0; i < 3; i++) {
+      expect(w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: false })).draft).toBe(true);
+      expect(w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: true })).draft).toBe(true);
+    }
+    // ...until GitHub's next change.
+    expect(w.apply(pr({ updated_at: "2026-12-12T10:05:01Z", draft: false })).draft).toBe(false);
   });
 
   it("never lets our own draft change hide a merge seen elsewhere", () => {
@@ -123,15 +127,6 @@ describe("Writes", () => {
     w.apply(pr({ state: "open", draft: false, updated_at: "2026-12-12T10:05:00Z" })); // reopened
     const late = pr({ state: "closed", draft: false, updated_at: "2026-12-12T10:01:00Z" });
     expect(w.apply(late).state).toBe("open");
-  });
-
-  it("gives ties to our change only at our change's own time", () => {
-    const w = new Writes();
-    w.draft(1, false, "2026-12-12T10:00:00Z");
-    // A bot comments later (same state, newer time); then, in that later second, a
-    // teammate turns it back into a draft: their read wins the tie.
-    w.apply(pr({ updated_at: "2026-12-12T10:00:30Z", draft: false }));
-    expect(w.apply(pr({ updated_at: "2026-12-12T10:00:30Z", draft: true })).draft).toBe(true);
   });
 
   it("settles same-second changes for our own latest change", () => {

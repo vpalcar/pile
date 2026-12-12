@@ -354,8 +354,11 @@ export class ReviewService {
    */
   reread(ref: ItemRef): void {
     this.forget(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
-    // Its stack's entries (checks running below it, say) are read again too.
-    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/")) this.forget(key);
+    // Its stack's entries (checks running below it, say) are read again too: the
+    // lookups that list it, not every page's.
+    if (ref.kind === "pr") {
+      for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") && key.slice(4).split(",").includes(String(ref.number))) this.forget(key);
+    }
     if (ref.kind === "pr") {
       this.recentReads.delete(`pr/${ref.number}`);
       this.recentReads.delete(`reviews/${ref.number}`);
@@ -1271,12 +1274,14 @@ export class ReviewService {
       if (native) {
         // One atomic merge of everything below and including this PR.
         const result = await github.prs.mergeAsyncAndWait(number, info.method, { sha: detail.headSha });
-        // Queued, or not finished yet: nothing is known to be merged.
-        if (result.status !== "merged") return { merged: [], queued: true };
+        if (result.status === "enqueued") return { merged: [], queued: true };
         // GitHub says merged: every PR up to this one is (a read right after can still lag).
-        for (const n of numbers) this.writes.merged(n);
-        const merged = new Set([...numbers, ...(await github.prs.getMergedInStack(native.number)).map((m) => m.number)]);
-        for (const entry of chain) if (tracked(entry.branch)) await cleanupMergedBranch(this.pile, github, entry.branch, trunk, false);
+        // Not finished yet: what a read shows merged is.
+        const found = (await github.prs.getMergedInStack(native.number)).map((m) => m.number);
+        const merged = new Set(result.status === "merged" ? [...numbers, ...found] : found);
+        for (const n of numbers) if (merged.has(n)) this.writes.merged(n);
+        if (result.status !== "merged" && merged.size === 0) throw new Error("GitHub hasn't finished the merge yet: refresh in a moment.");
+        for (const [i, entry] of chain.entries()) if (merged.has(numbers[i]) && tracked(entry.branch)) await cleanupMergedBranch(this.pile, github, entry.branch, trunk, false);
         return { merged: numbers.filter((n) => merged.has(n)), queued: false };
       }
 
@@ -1286,7 +1291,9 @@ export class ReviewService {
         const { data: pr } = await this.octokit!.pulls.get({ ...this.repo!, pull_number: n });
         // A merge queue may take it instead (or GitHub not finish yet): that's not merged
         // (yet), nor are those above.
-        if ((await github.prs.merge(n, info.method)) !== "merged") return { merged, queued: true };
+        const outcome = await github.prs.merge(n, info.method);
+        if (outcome === "enqueued") return { merged, queued: true };
+        if (outcome === "pending") throw new Error(`GitHub hasn't finished merging #${n} yet: refresh in a moment.`);
         merged.push(n);
         this.writes.merged(n);
         // PRs that were based on the merged branch move onto its base.

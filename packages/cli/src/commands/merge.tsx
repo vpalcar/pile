@@ -269,18 +269,47 @@ export function MergeCommand({
           // Merge the PR. Right after a retarget GitHub may still be recomputing it, and
           // says the base was modified: wait a moment and try again.
           setState("merging");
+          let outcome: "merged" | "enqueued" | "pending";
           for (let attempt = 1; ; attempt++) {
             try {
-              // Taken by a merge queue, or not finished yet: not merged, so its branch stays.
-              const outcome = await github.prs.merge(pr.number, method);
-              if (outcome !== "merged") {
-                throw new Error(outcome === "enqueued" ? `PR #${pr.number} was added to the merge queue; run pile merge again once it lands.` : `GitHub hasn't finished merging PR #${pr.number}; run pile merge again in a moment.`);
-              }
+              outcome = await github.prs.merge(pr.number, method);
               break;
             } catch (mergeErr) {
               if (attempt >= 5 || !/base branch was modified|not mergeable/i.test(mergeErr instanceof Error ? mergeErr.message : "")) throw mergeErr;
               await new Promise((resolve) => setTimeout(resolve, attempt * 1500));
             }
+          }
+
+          // Taken by a merge queue: it lands later; nothing above it merges now, and its
+          // branch stays. (What merged before it is reported.)
+          if (outcome === "enqueued") {
+            const queued = [{ branch: branchToMerge, prNumber: pr.number, title: pr.title }];
+            setMergedPRs(queued);
+            if (options.json) {
+              console.log(formatJson(createResult(true, {
+                merged: merged.map((m) => ({ branch: m.branch, prNumber: m.prNumber })),
+                queued: queued.map((q) => ({ branch: q.branch, prNumber: q.prNumber })),
+                mergeMethod: method,
+                target: target ?? null,
+              })));
+              process.exit(0);
+            }
+            setState("queued");
+            return;
+          }
+          if (outcome === "pending") {
+            const error: CommandError = {
+              code: "MERGE_PENDING",
+              message: `GitHub hasn't finished merging #${pr.number} yet.`,
+              hint: "Run `pile merge` again in a moment.",
+              data: { merged },
+            };
+            if (options.json || !options.interactive) exitWithError(options, error);
+            process.exitCode = 1;
+            setFailure(error);
+            setMergedPRs(merged);
+            setState("error");
+            return;
           }
 
           merged.push({ branch: branchToMerge, prNumber: pr.number, title: pr.title });

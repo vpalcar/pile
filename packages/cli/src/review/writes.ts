@@ -90,12 +90,9 @@ export class Writes {
       this.known.set(pr.number, { ...read, version: Infinity, updatedAt: pr.updated_at, at: Date.now(), ours: null });
       return pr;
     }
-    // A read from the same second: ours stands (it may be the later change in that
-    // second); otherwise there's no telling, so the read is taken and remembered.
-    if (version === known.version && known.ours?.version !== version) {
-      this.known.set(pr.number, { ...read, version, updatedAt: pr.updated_at, at: Date.now(), ours: null });
-      return pr;
-    }
+    // A read from the same second as what's known, saying something else: there's no
+    // telling which came last, so what's known stands (ours, or the first seen), and every
+    // page shows the same until GitHub's next change. (As modelled: only newer reads teach.)
     // A read without a time (fresh, as far as anyone knows) gives way only to our own
     // change, and only just after it.
     if (!Number.isFinite(version) && (!known.ours || Date.now() - known.at > UNTIMED_MS)) return pr;
