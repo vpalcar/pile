@@ -1329,6 +1329,23 @@ await check("draft: text typed while a save was in flight, then the tab closed, 
   await again.waitForSelector("[data-draft-state=saved]");
   await again.close();
 });
+await check("draft: opening another branch while a save is out doesn't mix the two drafts", async () => {
+  await setState("draftSaveDelayMs=1500");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.fill("[data-draft-title]", "Only for parser-errors");
+  await page.waitForSelector("[data-draft-state=saving]");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser`);
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(3500);
+  await setState("draftSaveDelayMs=0");
+  const saves = (await calls()).filter((c) => c.type === "draft" || c.type === "draft-conflict");
+  expect(!saves.some((c) => c.branch === "spike/parser-errors" && c.title !== "Only for parser-errors" && c.type === "draft" && saves.indexOf(c) > saves.findIndex((x) => x.title === "Only for parser-errors")), JSON.stringify(saves.slice(-4)));
+  expect(!saves.some((c) => c.branch === "spike/parser" && c.title === "Only for parser-errors"), "nothing of it in the other branch");
+  await page.fill("[data-draft-title]", "Parser's own");
+  await page.waitForSelector("[data-draft-state=saved]");
+  expect((await count("[data-draft-conflict]")) === 0, "no false conflict on the other branch");
+});
 await check("draft: another branch has its own", async () => {
   await page.goto(`${server.url}/#/branch/spike%2Fparser`);
   await detailReady();

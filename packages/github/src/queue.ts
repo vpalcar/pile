@@ -121,6 +121,17 @@ export class OfflineQueueProcessor {
   private async processCreatePR(payload: Record<string, unknown>): Promise<{ number: number; title: string; body: string | null; existed?: boolean; note?: string }> {
     // Queued while GitHub couldn't be asked whether the branch had a PR: if it has, that's the one.
     const open = await this.prs.findByBranch(payload.branch as string);
+    // (Queued for a PR known from before, in case it was still open: then it's changed, as asked.)
+    const update = payload.updateIfOpen as { prNumber?: unknown; base?: unknown; body?: unknown } | undefined;
+    if (open && update && update.prNumber === open.number) {
+      const changed = await this.prs.update({
+        number: open.number,
+        ...(typeof update.base === "string" && open.base.ref !== update.base ? { base: update.base } : {}),
+        ...(typeof update.body === "string" ? { body: update.body } : {}),
+      });
+      this.cache.cachePR(changed);
+      return { number: open.number, title: changed.title, body: changed.body, existed: true };
+    }
     if (open) {
       // Someone's PR is left alone: the queue's base and reviewers are from when it was
       // queued, and may be out of date (\`pile submit\` sets the base from the stack as it is

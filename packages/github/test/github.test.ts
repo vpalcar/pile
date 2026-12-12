@@ -665,3 +665,27 @@ describe("OfflineQueueProcessor: reviewers on a flaky network", () => {
     expect(retried).toEqual(["1"]);
   });
 });
+
+describe("OfflineQueueProcessor: a create queued for a branch whose PR was known", () => {
+  it("changes that PR if it's still open, and opens a new one if it isn't", async () => {
+    const calls: unknown[] = [];
+    const payload = { branch: "a", title: "T", body: "B", base: "main", updateIfOpen: { prNumber: 12, base: "main", body: "new" } };
+    const run = (open: unknown) =>
+      new OfflineQueueProcessor({
+        prs: {
+          findByBranch: async () => open,
+          update: async (c: { number: number }) => (calls.push(c), { number: c.number, title: "Old", body: "new", base: { ref: "main" } }),
+          create: async (c: unknown) => (calls.push({ create: c }), { number: 13, title: "T", body: "B" }),
+        } as never,
+        cache: { cachePR: () => {} } as never,
+        maxRetries: 3,
+      }).process({ operations: [{ id: "1", type: "create_pr", payload, createdAt: "", retries: 0 }] } as never, () => {}, () => {});
+    const still = await run({ number: 12, title: "Old", body: "old", base: { ref: "parent" } });
+    expect(still.results[0]).toMatchObject({ success: true, pr: { number: 12, existed: true } });
+    expect(calls).toEqual([{ number: 12, base: "main", body: "new" }]);
+    calls.length = 0;
+    const closed = await run(null);
+    expect(closed.results[0]).toMatchObject({ success: true, pr: { number: 13 } });
+    expect(calls).toEqual([{ create: expect.objectContaining({ head: "a", base: "main" }) }]);
+  });
+});

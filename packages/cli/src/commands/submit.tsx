@@ -462,7 +462,10 @@ export function SubmitCommand({
               if (!isNetworkError(prErr)) throw prErr;
               // (This submit's create replaces one queued before for the branch: that one's base,
               // flags and text are out of date.)
-              const known = existingPR?.number ?? knownPR.get(branch);
+              // (A PR known from before may since have been closed: queued as a create that, if it
+              // finds that PR still open, changes it instead.)
+              const known = existingPR?.number;
+              const stored = knownPR.get(branch);
               if (known === undefined) {
                 for (const op of pile.state.getPendingOps().operations) {
                   if (op.type === "create_pr" && (op.payload as { branch?: string }).branch === branch) pile.state.removeOperation(op.id);
@@ -479,6 +482,7 @@ export function SubmitCommand({
                       base: baseBranch,
                       draft: draft ?? false,
                       reviewers,
+                      ...(stored !== undefined ? { updateIfOpen: { prNumber: stored, base: baseBranch, ...(branch === current && body !== undefined ? { body } : {}) } } : {}),
                       // (`pile sync` finishes the PR from the draft once it's open.)
                       ...(saved ? { fromDraft: { titleFrom: content.titleFrom, bodyFrom } } : {}),
                     },
@@ -501,7 +505,9 @@ export function SubmitCommand({
           const asked = Array.isArray(payload.reviewers) ? (payload.reviewers as string[]) : [];
           if (asked.length === 0) continue;
           // (Created now, or known for pile's before it was finished; else asked of GitHub as it is.)
-          const known = result.created || ownPR.get(result.branch);
+          // (A PR opened now has this run's reviewers: the queued ones are out of date.)
+          if (result.created) continue;
+          const known = ownPR.get(result.branch);
           const pr = known ? null : await github.prs.get(result.prNumber).catch(() => null);
           const ours = known || (!!pr && pr.title === payload.title && (pr.body ?? "") === (payload.body ?? ""));
           const note = ours

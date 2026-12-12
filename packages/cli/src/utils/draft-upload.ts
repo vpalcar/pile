@@ -169,13 +169,8 @@ async function finishDraftUnguarded(
   return { used: true };
 }
 
-/**
- * After `pile sync` has opened a PR queued offline by `pile submit`: finishes it from the
- * branch's draft as it is now (the queue holds the text of its day, without the files).
- * null when the queued PR wasn't made from a draft, or the draft is gone.
- */
 /** What a queued create from a draft finishes with now: its flags as queued, the draft as it is. */
-export function queuedContent(drafts: DraftStore, payload: Record<string, unknown>): { content: ReturnType<typeof chooseContent>; files: number } | null {
+export function queuedContent(drafts: DraftStore, payload: Record<string, unknown>): { content: ReturnType<typeof chooseContent>; files: number; seen: Draft } | null {
   const from = payload.fromDraft as { titleFrom?: unknown; bodyFrom?: unknown } | undefined;
   const branch = payload.branch;
   if (!from || typeof branch !== "string" || !drafts.exists(branch)) return null;
@@ -187,9 +182,14 @@ export function queuedContent(drafts: DraftStore, payload: Record<string, unknow
     template: from.bodyFrom === "template" ? String(payload.body ?? "") : "",
     fallbackTitle: String(payload.title ?? ""),
   });
-  return { content, files: content.bodyFrom === "draft" ? usedAssets(content.body, seen.assets).length : 0 };
+  return { content, files: content.bodyFrom === "draft" ? usedAssets(content.body, seen.assets).length : 0, seen };
 }
 
+/**
+ * After `pile sync` has opened a PR queued offline by `pile submit`: finishes it from the
+ * branch's draft as it is now (the queue holds the text of its day, without the files).
+ * null when the queued PR wasn't made from a draft, or the draft is gone.
+ */
 async function finishQueuedDraftUnguarded(
   options: {
     drafts: DraftStore;
@@ -202,16 +202,10 @@ async function finishQueuedDraftUnguarded(
   const { drafts, payload, pr } = options;
   const from = payload.fromDraft as { titleFrom?: unknown; bodyFrom?: unknown } | undefined;
   const branch = payload.branch;
-  if (!from || typeof branch !== "string" || !drafts.exists(branch)) return null;
+  const chosen = queuedContent(drafts, payload);
+  if (!from || typeof branch !== "string" || !chosen) return null;
   const queued = { title: String(payload.title ?? ""), body: String(payload.body ?? "") };
-  const seen = drafts.get(branch);
-  const content = chooseContent({
-    draft: seen,
-    titleFlag: from.titleFrom === "flag" ? queued.title : undefined,
-    bodyFlag: from.bodyFrom === "flag" ? queued.body : undefined,
-    template: from.bodyFrom === "template" ? queued.body : "",
-    fallbackTitle: queued.title,
-  });
+  const { seen, content } = chosen;
   if (pr.existed) {
     // Pile's own, half finished by an earlier replay that was cut off: picked up from its note.
     if (drafts.submitted(branch)?.pr === pr.number) {

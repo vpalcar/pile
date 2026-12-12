@@ -661,6 +661,7 @@ function LocalDescriptionSection({ detail }: { detail: DetailData }) {
         </>
       }
     >
+      {/* (Keyed by branch: one branch's late save answer never lands in another's editor.) */}
       <DraftEditor branch={detail.branch} fallbackTitle={detail.title} preview={preview} onState={setState} />
     </Section>
   );
