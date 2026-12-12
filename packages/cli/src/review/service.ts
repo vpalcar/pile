@@ -426,7 +426,7 @@ export class ReviewService {
     this.inboxFailedAt = -Infinity;
     this.stackLinks.clear();
     this.stackExtras.clear();
-    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/")) this.forget(key);
+    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/") || key === "repo-auto-merge") this.forget(key);
   }
 
   /** Forget cached reads, e.g. after a comment or review changes them. */
@@ -1515,7 +1515,7 @@ export class ReviewService {
     // from before our own cancel.)
     // (Nor while GitHub is still working out the merge state, or the read is one from before
     // the PR was marked ready (a draft to GitHub): it may say no only for now.)
-    if (!pr.auto_merge && state !== "unknown" && state !== "draft" && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub doesn't allow it for this PR" };
+    if (!pr.auto_merge && state !== "unknown" && state !== "draft" && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub doesn't allow you to turn on merge when ready for this PR", explain: true };
     return { possible: true };
   }
 

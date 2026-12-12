@@ -45,12 +45,17 @@ export function fakeGitHub(options: {
   required?: string[] | null;
   /** The repository's "Allow auto-merge" setting (default: allowed). */
   allowAutoMerge?: boolean;
+  /** GraphQL down (a 502) rather than blocked (a 403). */
+  graphqlOutage?: boolean;
 }) {
   const graphqlEnabled = options.graphql ?? true;
   const viewer = options.viewer ?? "me";
   const trunk = options.trunk ?? "main";
   /** The repository's "Allow auto-merge" setting. */
-  const allowAutoMerge = options.allowAutoMerge ?? true;
+  let allowAutoMerge = options.allowAutoMerge ?? true;
+  const setAllowAutoMerge = (allowed: boolean) => {
+    allowAutoMerge = allowed;
+  };
   const live: FakePR[] = Array.from({ length: options.prs }, (_, i) => {
     const number = i + 1;
     // Every fifth PR starts a stack of three.
@@ -292,7 +297,7 @@ export function fakeGitHub(options: {
   const fetch = async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     if (url.pathname === "/graphql") {
-      if (!graphqlEnabled) return new Response(JSON.stringify({ message: "GraphQL is blocked here" }), { status: 403, headers: { "content-type": "application/json" } });
+      if (!graphqlEnabled) return new Response(JSON.stringify({ message: options.graphqlOutage ? "Bad gateway" : "GraphQL is blocked here" }), { status: options.graphqlOutage ? 502 : 403, headers: { "content-type": "application/json" } });
       const { query, variables } = JSON.parse(String(init?.body));
       return new Response(JSON.stringify(graphql(query, variables)), { status: 200, headers: { "content-type": "application/json" } });
     }
@@ -354,5 +359,5 @@ export function fakeGitHub(options: {
   };
   /** The outage is over: every path answers again. */
   const recover = () => failures.clear();
-  return { github, client, prs, tick, setDraft, freezeSearch, catchUp, failOnce, recover };
+  return { github, client, prs, tick, setDraft, setAllowAutoMerge, freezeSearch, catchUp, failOnce, recover };
 }

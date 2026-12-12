@@ -714,6 +714,18 @@ describe("auto-merge", () => {
     expect((await service.detail({ kind: "pr", number: 1 })).merge!.auto.possible).toBe(false);
   });
 
+  it("reads the repository's setting again on a refresh (the page says to change it)", async () => {
+    // (GraphQL down for a moment, not blocked: REST reads, and the setting from REST.)
+    const fake = fakeGitHub({ prs: 12, graphql: false, graphqlOutage: true, allowAutoMerge: false, required: ["test"] });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    expect((await service.detail({ kind: "pr", number: 1 })).merge!.auto.explain).toBe(true);
+    fake.setAllowAutoMerge(true);
+    // The refresh button, and the page read again past the cache.
+    service.refreshAll();
+    service.invalidate({ kind: "pr", number: 1 });
+    expect((await service.detail({ kind: "pr", number: 1 })).merge!.auto).toEqual({ possible: true });
+  });
+
   it("says what GitHub refused", async () => {
     const { fake, service } = await setup();
     await service.detail({ kind: "pr", number: 4 });
@@ -749,7 +761,7 @@ describe("auto-merge", () => {
   it("isn't offered where GitHub says it wouldn't take it from you", async () => {
     const { fake, service } = await setup();
     fake.prs[3].autoMergeDenied = true;
-    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: false, reason: "GitHub doesn't allow it for this PR" });
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: false, reason: "GitHub doesn't allow you to turn on merge when ready for this PR", explain: true });
     await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ status: 409, code: "AUTO_MERGE_UNAVAILABLE" });
   });
 
