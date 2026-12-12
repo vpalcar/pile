@@ -54,7 +54,11 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const stashKey = `pile-draft-unsaved:${branch}`;
   type Stash = { title: string; body: string; why: "changed" | "unsaved"; id: string };
   const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  /** The id the next save carries; kept with stashed text, so the next visit can tell whether that save landed. */
+  /**
+   * The id the next save will carry (each save its own). Stashed text is tagged with it: the
+   * save that follows sends exactly that text, so the next visit can tell whether it landed
+   * (a save already in flight carries an older id, and older text).
+   */
   const nextId = useRef(newId());
   /** The stash this tab brought back (its id): settled or saved, it goes, whatever was typed since. */
   const restored = useRef<string | null>(null);
@@ -157,13 +161,13 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
       }
       stateRef.current("saving");
       const sent = { ...next, base: rev.current, id: nextId.current };
+      nextId.current = newId();
       busy.current = api
         .saveDraft(branch, sent, keepalive && new Blob([JSON.stringify(sent)]).size < KEEPALIVE_MAX)
         .then((draft) => {
           saved.current = next;
           rev.current = draft.rev;
           failed.current = false;
-          nextId.current = newId();
           unstash(next);
         })
         .catch((error: Error) => {

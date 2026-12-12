@@ -32,6 +32,8 @@ interface QueueResult {
   failed: number;
   /** PRs opened from drafts: what became of each draft. */
   drafts?: Array<{ branch: string; pr: number; draft: DraftOutcome }>;
+  /** What a replay couldn't do though the op went through (a reviewer GitHub won't take). */
+  notes?: string[];
 }
 
 interface CleanedBranch {
@@ -135,6 +137,7 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
           // A PR queued from a draft is finished from it as soon as it's open (its files, and
           // what changed since), before its op leaves the queue.
           const finished: NonNullable<QueueResult["drafts"]> = [];
+          const notes: string[] = [];
           const queueProcessResult = await processor.process(
             pile.state.getPendingOps(),
             (id, success) => {
@@ -146,6 +149,7 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
               pile.state.incrementOperationRetry(id);
             },
             async (operation, pr) => {
+              if (pr?.note) notes.push(pr.note);
               if (!pr || operation.type !== "create_pr") return;
               const branch = String((operation.payload as { branch?: unknown }).branch ?? "");
               try {
@@ -167,6 +171,7 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
             processed: queueProcessResult.processed,
             failed: queueProcessResult.failed,
             ...(finished.length > 0 ? { drafts: finished } : {}),
+            ...(notes.length > 0 ? { notes } : {}),
           };
           setQueueResult(queue);
         }
@@ -349,6 +354,11 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
                     {"  "}✗ {queueResult.failed} failed
                   </Text>
                 )}
+                {queueResult.notes?.map((note) => (
+                  <Text key={note} color="yellow">
+                    {"  "}! {note}
+                  </Text>
+                ))}
                 {queueResult.drafts?.map((d) => (
                   <Text key={`${d.branch}-${d.pr}`} color={d.draft.kept ? "yellow" : "green"}>
                     {"  "}

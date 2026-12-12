@@ -156,7 +156,7 @@ export function startMockServer(port = 0) {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
       // (revoke: every signature handed out so far runs out, now.)
       if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0 });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0, draftSaveDelayMs: 0 });
       return json(res, 200, { ok: true });
     }
 
@@ -244,6 +244,8 @@ export function startMockServer(port = 0) {
           }
           Object.assign(draft, { title: change.title, body: change.body, updatedAt: new Date().toISOString(), rev: `r${++state.revs}`, saveIds: [...(draft.saveIds ?? []), ...(typeof change.id === "string" ? [change.id] : [])].slice(-50) });
           state.calls.push({ type: "draft", branch, title: change.title, body: change.body });
+          // (/__state?draftSaveDelayMs=N: the save is stored at once but answered late, as one in flight.)
+          if (state.draftSaveDelayMs) await new Promise((r) => setTimeout(r, state.draftSaveDelayMs));
           return json(res, 200, view());
         }
         if (api === "/draft/assets" && req.method === "POST") {

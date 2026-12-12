@@ -324,8 +324,11 @@ export function SubmitCommand({
         // Files go up with gh: without it, stop before opening a PR that would lack them.
         // (Not for a resume whose files are up already. A create after a lookup GitHub didn't
         // answer is checked too: GitHub may be back for it.)
+        // (A queued create finishes with what it was queued with: its files only if its description was the draft's.)
         const queuedFromDraft = (branch: string) =>
-          pile.state.getPendingOps().operations.some((op) => op.type === "create_pr" && (op.payload as { branch?: string; fromDraft?: unknown }).branch === branch && !!(op.payload as { fromDraft?: unknown }).fromDraft);
+          pile.state
+            .getPendingOps()
+            .operations.some((op) => op.type === "create_pr" && (op.payload as { branch?: string }).branch === branch && (op.payload as { fromDraft?: { bodyFrom?: unknown } }).fromDraft?.bodyFrom === "draft");
         const needGh = plans.filter(({ branch, existingPR }) =>
           existingPR
             ? ((resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded) || queuedFromDraft(branch)) && contentFor(branch).files > 0
@@ -381,7 +384,7 @@ export function SubmitCommand({
                 draft: draft ?? false,
               });
               // (Noted first, so a submit cut off from here on picks up where this one stopped.)
-              if (saved && bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: createBody, title: prTitle });
+              if (saved && bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: createBody, title: prTitle, ...(content.titleFrom === "flag" ? { titleByFlag: true } : {}) });
               if (reviewers && reviewers.length > 0) {
                 await github.prs.requestReviewers(pr.number, reviewers);
               }
@@ -400,7 +403,11 @@ export function SubmitCommand({
                   // (Best effort, as for a PR found up front: a failure here doesn't sink the other branches.)
                   if (found.base.ref !== baseBranch) await github.prs.update({ number: found.number, base: baseBranch }).catch(() => {});
                   if (reviewers && reviewers.length > 0) await github.prs.requestReviewers(found.number, reviewers).catch(() => {});
-                  const spent = await finishOpen(branch, found, contentFor(branch));
+                  // (--body is for the PR however it was found, as on the existing-PR path; it
+                  // replaces the description a draft would finish.)
+                  const newBody = branch === current ? body : undefined;
+                  if (newBody !== undefined) await github.prs.update({ number: found.number, body: newBody });
+                  const spent = newBody === undefined ? await finishOpen(branch, found, contentFor(branch)) : null;
                   return { branch, prNumber: found.number, prUrl: found.html_url, created: false, ...(spent ? { draft: spent } : {}) };
                 }
               }

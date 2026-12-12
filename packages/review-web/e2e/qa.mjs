@@ -1269,6 +1269,28 @@ await check("draft: two tabs on one draft: a tab coming back shows the other's t
 
   await page.bringToFront();
 });
+await check("draft: text typed while a save was in flight, then the tab closed, comes back", async () => {
+  await setState("draftSaveDelayMs=2500");
+  const tab = await page.context().newPage();
+  await tab.goto(`${server.url}/#token=${TOKEN}`);
+  await tab.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await tab.waitForSelector("[data-draft-editor] [data-draft-body]");
+  await tab.fill("[data-draft-body]", "First part.");
+  await tab.waitForSelector("[data-draft-state=saving]");
+  // More typed while that save is out; the tab closes before its answer.
+  await tab.locator("[data-draft-body]").press("Meta+ArrowDown");
+  await tab.keyboard.type(" Second part.");
+  await tab.close();
+  await setState("draftSaveDelayMs=0");
+  const again = await page.context().newPage();
+  await again.goto(`${server.url}/#token=${TOKEN}`);
+  await again.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await again.waitForSelector("[data-draft-conflict]");
+  expect((await again.locator("[data-draft-body]").inputValue()) === "First part. Second part.", await again.locator("[data-draft-body]").inputValue());
+  await again.click("[data-draft-keep-mine]");
+  await again.waitForSelector("[data-draft-state=saved]");
+  await again.close();
+});
 await check("draft: another branch has its own", async () => {
   await page.goto(`${server.url}/#/branch/spike%2Fparser`);
   await detailReady();

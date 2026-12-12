@@ -586,6 +586,32 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
     expect(outcome).toEqual({ used: true });
   });
 
+  it("leaves a title the PR was opened with from --title, when a later submit finishes it", async () => {
+    const { drafts, seen, content } = await setup();
+    drafts.markSubmitted("a", { pr: 4, body: "Look ", title: "Fix X", titleByFlag: true });
+    const updates: unknown[] = [];
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen, content, pr: { number: 4, title: "Fix X", body: "Look " }, repo: "o/r",
+      prs: { get: async () => ({ body: "Look ![s](https://github.com/user-attachments/assets/1)" }), update: async (c) => void updates.push(c) },
+      upload: async () => "",
+    });
+    expect(updates.filter((u) => (u as { title?: string }).title)).toEqual([]);
+    expect(outcome).toEqual({ used: true });
+  });
+
+  it("drops its note when the draft's description was emptied since (nothing left to finish)", async () => {
+    const { drafts, seen } = await setup();
+    drafts.save("a", { title: "T", body: "" });
+    const now = drafts.get("a");
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen: now, content: chooseContent({ draft: now, template: "", fallbackTitle: "a" }), pr: { number: 4, title: "T", body: "Look " }, repo: "o/r",
+      prs: { get: async () => ({ body: "" }), update: async () => {} },
+    });
+    expect(outcome?.kept).toMatch(/description was empty/);
+    expect(drafts.submitted("a")).toBeNull();
+    void seen;
+  });
+
   it("doesn't blame --title for a resumed PR (it isn't applied to it)", async () => {
     const { drafts, seen } = await setup();
     const content = chooseContent({ draft: seen, titleFlag: "Flag", template: "", fallbackTitle: "a" });
@@ -706,6 +732,38 @@ describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)",
     });
     expect(done?.outcome).toEqual({ used: true });
     expect(drafts.exists("a")).toBe(false);
+  });
+
+  it("still adds the files when the title can't be set, keeps the draft, and notes the PR", async () => {
+    const drafts = store();
+    const shot = await drafts.addAsset("a", "shot.png", upload(2));
+    drafts.save("a", { title: "New", body: `Hi ![s](./${shot.name})` });
+    let ghBody = "";
+    const done = await finishQueuedDraft({
+      drafts, payload: { branch: "a", title: "Old", body: "Hi ", fromDraft: { titleFrom: "draft", bodyFrom: "draft" } },
+      pr: { number: 7, title: "Old", body: "Hi " }, repo: "o/r",
+      prs: {
+        get: async () => ({ body: ghBody }),
+        update: async (c) => {
+          if (c.title) throw new Error("HTTP 502");
+        },
+      },
+      upload: async (o) => ((ghBody = o.body.replace(/\(\.\/[^)]+\)/, "(https://github.com/user-attachments/assets/1)")), ""),
+    });
+    expect(ghBody).toMatch(/assets\/1/);
+    expect(done?.outcome.kept).toMatch(/title couldn't be set \(HTTP 502\)/);
+    expect(drafts.exists("a")).toBe(true);
+  });
+
+  it("notes a queued PR opened from a title-only draft too (a replay cut off later knows it for pile's)", async () => {
+    const drafts = store();
+    drafts.save("a", { title: "New", body: "" });
+    await finishQueuedDraft({
+      drafts, payload: { branch: "a", title: "Old", body: "## T", fromDraft: { titleFrom: "draft", bodyFrom: "template" } },
+      pr: { number: 8, title: "Old", body: "## T" }, repo: "o/r",
+      prs: { get: async () => ({ body: "" }), update: async () => Promise.reject(new Error("HTTP 502")) },
+    });
+    expect(drafts.submitted("a")).toMatchObject({ pr: 8 });
   });
 
   it("leaves alone a queued PR that wasn't made from a draft, and a draft that's gone", async () => {

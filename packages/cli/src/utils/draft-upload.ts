@@ -112,7 +112,8 @@ export async function finishDraft(
         const mark = drafts.submitted(branch);
         if (mark?.pr === number) drafts.markSubmitted(branch, { ...mark, title: content.title });
       } catch (error) {
-        return { used: true, kept: `${error instanceof Error ? error.message : String(error)}. The PR is open with the draft's earlier title; ${where}` };
+        // (The rest is still tried; this keeps the draft.)
+        reasons.push(`its title couldn't be set (${error instanceof Error ? error.message : String(error)}), so the PR has the earlier one`);
       }
     }
   }
@@ -191,7 +192,8 @@ export async function finishQueuedDraft(
     }
   }
   const posted = { title: pr.title, body: pr.body ?? "" };
-  if (content.bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: posted.body, title: posted.title });
+  // (Noted whatever it takes from the draft, so a replay cut off from here knows the PR for pile's.)
+  drafts.markSubmitted(branch, { pr: pr.number, body: posted.body, title: posted.title, ...(from.titleFrom === "flag" ? { titleByFlag: true } : {}) });
   return { branch, outcome: await finishDraft({ ...options, branch, seen, content, posted, number: pr.number }) };
 }
 
@@ -227,9 +229,16 @@ export async function resumeDraft(
     drafts.unmarkSubmitted(branch); // (said once: nothing a later submit can do about it)
     return { used: false, kept: `the draft's description was changed after its files went up to #${pr.number}, so the changes aren't on the PR; add them on GitHub. The draft is kept in ${drafts.folder(branch)}` };
   }
-  // (--title isn't applied to a PR being finished: the draft's own title counts.)
-  const own = options.content.titleFrom === "flag" ? chooseContent({ draft: options.seen, template: "", fallbackTitle: pr.title }) : null;
+  // (--title isn't applied to a PR being finished: the draft's own title counts, unless the
+  // PR was opened with a --title, which is left as it is.)
+  const own = mark.titleByFlag
+    ? { title: pr.title, titleFrom: "default" as const }
+    : options.content.titleFrom === "flag"
+      ? chooseContent({ draft: options.seen, template: "", fallbackTitle: pr.title })
+      : null;
   const content = own ? { ...options.content, title: own.title, titleFrom: own.titleFrom } : options.content;
+  // (Nothing left to take from the draft's description: no note for a later submit.)
+  if (content.bodyFrom !== "draft") drafts.unmarkSubmitted(branch);
   const resume = { uploaded, titleChanged: mark.title !== undefined && pr.title !== mark.title, openedWith: mark.body, openedTitle: mark.title };
   return finishDraft({ ...options, content, posted: { title: pr.title, body: pr.body ?? "" }, number: pr.number, resume });
 }

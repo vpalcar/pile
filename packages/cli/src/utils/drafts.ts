@@ -45,6 +45,8 @@ export interface Submitted {
   body: string;
   /** The title it was opened with: one changed on GitHub since isn't put back. */
   title?: string;
+  /** That title came from --title: a later finish leaves it be. */
+  titleByFlag?: boolean;
   /** gh has put the files up (and rewritten the description): only reading it back is left. */
   uploaded?: boolean;
   /** The draft's description gh was given then (with the files). */
@@ -218,9 +220,9 @@ export class DraftStore {
   /** The PR this draft was opened as, when its files didn't all go up. */
   submitted(branch: string): Submitted | null {
     try {
-      const saved = JSON.parse(readFileSync(join(this.folder(branch), "submitted.json"), "utf8")) as { pr?: unknown; body?: unknown; title?: unknown; uploaded?: unknown; sent?: unknown };
+      const saved = JSON.parse(readFileSync(join(this.folder(branch), "submitted.json"), "utf8")) as { pr?: unknown; body?: unknown; title?: unknown; titleByFlag?: unknown; uploaded?: unknown; sent?: unknown };
       if (typeof saved.pr !== "number" || typeof saved.body !== "string") return null;
-      return { pr: saved.pr, body: saved.body, ...(typeof saved.title === "string" ? { title: saved.title } : {}), ...(saved.uploaded === true && typeof saved.sent === "string" ? { uploaded: true, sent: saved.sent } : {}) };
+      return { pr: saved.pr, body: saved.body, ...(typeof saved.title === "string" ? { title: saved.title } : {}), ...(saved.titleByFlag === true ? { titleByFlag: true } : {}), ...(saved.uploaded === true && typeof saved.sent === "string" ? { uploaded: true, sent: saved.sent } : {}) };
     } catch {
       return null;
     }
