@@ -294,10 +294,11 @@ export class PROperations {
    * Merge a PR. GitHub rejects the classic merge endpoint for PRs in a native stack;
    * those fall back to the asynchronous endpoint (which merges the PRs below too).
    */
+  /** Merges a PR: "merged", or "enqueued" when a merge queue takes it instead. */
   async merge(
     prNumber: number,
     method: "merge" | "squash" | "rebase" = "squash"
-  ): Promise<void> {
+  ): Promise<"merged" | "enqueued"> {
     try {
       await this.client.api.pulls.merge({
         owner: this.client.repoOwner,
@@ -305,10 +306,11 @@ export class PROperations {
         pull_number: prNumber,
         merge_method: method,
       });
+      return "merged";
     } catch (error) {
       if (errorStatus(error) === 403 && /asynchronous merge endpoint/i.test(errorMessage(error))) {
-        await this.mergeAsyncAndWait(prNumber, method);
-        return;
+        const result = await this.mergeAsyncAndWait(prNumber, method);
+        return result.status === "enqueued" ? "enqueued" : "merged";
       }
       throw error;
     }

@@ -116,6 +116,15 @@ describe("Writes", () => {
     expect(w.apply(late).state).toBe("open");
   });
 
+  it("gives ties to our change only at our change's own time", () => {
+    const w = new Writes();
+    w.draft(1, false, "2026-12-12T10:00:00Z");
+    // A bot comments later (same state, newer time); then, in that later second, a
+    // teammate turns it back into a draft: their read wins the tie.
+    w.apply(pr({ updated_at: "2026-12-12T10:00:30Z", draft: false }));
+    expect(w.apply(pr({ updated_at: "2026-12-12T10:00:30Z", draft: true })).draft).toBe(true);
+  });
+
   it("settles same-second changes for our own latest change", () => {
     const w = new Writes();
     // Ready, then straight back to draft, both answered at 10:05:00.

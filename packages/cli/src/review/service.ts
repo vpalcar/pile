@@ -190,6 +190,7 @@ export class ReviewService {
   /** The slow pass: the same PRs with sizes and check counts. */
   private async fullInboxGraphQL(): Promise<ListedPR[]> {
     const version = this.inboxVersion;
+    this.inboxIncomplete = false;
     try {
       const { viewer, defaultBranch, nodes, requested, openInRepo } = await fetchInboxGraphQL(this.octokit!, this.repo!, { full: true });
       if (nodes.length === 0 && openInRepo > 0) {
@@ -205,6 +206,8 @@ export class ReviewService {
         // of the same head commit.)
         if (!known || known.updatedAt <= n.updatedAt) return [n.number, n];
         const sameHead = known.headRefOid === n.headRefOid;
+        // A push since: this pass has no checks for the new head; build again soon.
+        if (!sameHead) this.inboxIncomplete = true;
         return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: known.commits ?? n.commits } : known];
       }));
       const listed = nodes.map((n) => listedFromNode(this.inboxNodes.get(n.number) ?? n, defaultBranch) as unknown as ListedPR);
@@ -363,6 +366,7 @@ export class ReviewService {
    */
   refreshAll(): void {
     this.invalidate();
+    this.inboxFailedAt = -Infinity;
     this.stackLinks.clear();
     this.stackExtras.clear();
     for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/")) this.forget(key);
@@ -465,16 +469,16 @@ export class ReviewService {
       // Asked for fresh: wait for the full one rather than answer with the quick list.
       if (fresh) {
         if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
-        return (await this.refreshInbox()) ?? this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
+        return (await this.refreshInbox(true)) ?? this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
       }
       this.refreshInbox();
       return this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
     }
-    const stale = this.inboxBuiltFrom !== this.inboxVersion || Date.now() - full.at > (this.lowOnQuota() ? INBOX_FRESH_LOW_QUOTA_MS : INBOX_FRESH_MS);
+    const stale = this.inboxIncomplete || this.inboxBuiltFrom !== this.inboxVersion || Date.now() - full.at > (this.lowOnQuota() ? INBOX_FRESH_LOW_QUOTA_MS : INBOX_FRESH_MS);
     if (fresh) {
       // A rebuild that started before the latest change has its old state: wait for the next.
       if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
-      return this.current((await this.refreshInbox()) ?? ((await full.value) as Inbox));
+      return this.current((await this.refreshInbox(true)) ?? ((await full.value) as Inbox));
     }
     if (stale) this.refreshInbox();
     const inbox = this.current((await full.value) as Inbox);
@@ -503,10 +507,12 @@ export class ReviewService {
   private inboxRefresh: Promise<Inbox | undefined> | null = null;
   private inboxRefreshFrom = -1;
   private inboxFailedAt = -Infinity;
-  private refreshInbox(): Promise<Inbox | undefined> {
+  /** The last full inbox lacks some checks (a push came during it): rebuilt at the next ask. */
+  private inboxIncomplete = false;
+  private refreshInbox(asked = false): Promise<Inbox | undefined> {
     if (this.inboxRefresh) return this.inboxRefresh;
-    // Failed moments ago (quota, outage): not again yet, whoever asks.
-    if (Date.now() - this.inboxFailedAt < RETRY_FAILED_MS) return Promise.resolve(undefined);
+    // Failed moments ago (quota, outage): not again yet, unless someone asked for it.
+    if (!asked && Date.now() - this.inboxFailedAt < RETRY_FAILED_MS) return Promise.resolve(undefined);
     const version = this.inboxVersion;
     this.inboxRefreshFrom = version;
     const next = this.loadInbox(true);
@@ -963,10 +969,13 @@ export class ReviewService {
       if (this.graphql()) {
         const found = await prsByNumberGraphQL(this.octokit!, this.repo!, numbers).catch(() => null);
         if (found) {
-          return found.nodes.map((n) => {
-            this.stackNodes.set(n.number, n);
-            return listedFromNode(n, found.defaultBranch ?? "main") as unknown as ListedPR;
-          });
+          // Merged or closed ones teach the overlay (other reads may still say open), then drop out.
+          return this.writes.open(
+            found.nodes.map((n) => {
+              this.stackNodes.set(n.number, n);
+              return listedFromNode(n, found.defaultBranch ?? "main") as unknown as ListedPR;
+            }),
+          );
         }
       }
       const prs = await Promise.all(numbers.map((n) => this.octokit!.pulls.get({ ...this.repo!, pull_number: n }).then((r) => r.data as unknown as ListedPR, () => null)));
@@ -1259,8 +1268,9 @@ export class ReviewService {
         // One atomic merge of everything below and including this PR.
         const result = await github.prs.mergeAsyncAndWait(number, info.method, { sha: detail.headSha });
         if (result.status === "enqueued") return { merged: [], queued: true };
-        const merged = new Set((await github.prs.getMergedInStack(native.number)).map((m) => m.number));
-        for (const n of merged) this.writes.merged(n);
+        // GitHub says merged: every PR up to this one is (a read right after can still lag).
+        for (const n of numbers) this.writes.merged(n);
+        const merged = new Set([...numbers, ...(await github.prs.getMergedInStack(native.number)).map((m) => m.number)]);
         for (const entry of chain) if (tracked(entry.branch)) await cleanupMergedBranch(this.pile, github, entry.branch, trunk, false);
         return { merged: numbers.filter((n) => merged.has(n)), queued: false };
       }
@@ -1269,7 +1279,8 @@ export class ReviewService {
       for (const [i, entry] of chain.entries()) {
         const n = numbers[i];
         const { data: pr } = await this.octokit!.pulls.get({ ...this.repo!, pull_number: n });
-        await github.prs.merge(n, info.method);
+        // A merge queue may take it instead: that's not merged (yet), nor are those above.
+        if ((await github.prs.merge(n, info.method)) === "enqueued") return { merged, queued: true };
         merged.push(n);
         this.writes.merged(n);
         // PRs that were based on the merged branch move onto its base.

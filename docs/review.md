@@ -165,7 +165,7 @@ it has seen for each pull request, ordered by GitHub's update time, and never le
 read bring an older state back. A page the server answers from its short cache is re-read
 in the background, and the app asks again as soon as that's done, so a change made elsewhere
 (`pile submit`, github.com) usually shows within seconds of opening a page; when the page is
-read in the second or two GitHub itself trails the change, it shows after about 20 seconds.
+read in the second or two GitHub itself trails the change, it shows after about 15 to 20 seconds.
 On a page left open, changes show within a minute, and the refresh button (⇧R) reads
 everything again: the page, its stack and the inbox.
 

@@ -28,8 +28,11 @@ interface Known {
   updatedAt: string | undefined;
   /** When this state was first seen (ms): it's forgotten ten minutes later. */
   at: number;
-  /** Our own change: reads without a time give way to it for a moment. */
-  ours: boolean;
+  /**
+   * Our own change, at GitHub's time for it: reads without a time give way to it for a
+   * moment, and a different read from that same second does too (ties go to ours).
+   */
+  ours: { version: number } | null;
 }
 
 /** What's known about a PR is forgotten this long after it was first seen: by then every read has caught up. */
@@ -55,12 +58,12 @@ export class Writes {
     const version = Date.parse(updatedAt);
     const known = this.known.get(number);
     if (!Number.isFinite(version) || (known && known.version > version)) return;
-    this.known.set(number, { state: "open", draft, mergedAt: null, version, updatedAt, at: Date.now(), ours: true });
+    this.known.set(number, { state: "open", draft, mergedAt: null, version, updatedAt, at: Date.now(), ours: { version } });
   }
 
   /** A merge we made: final. */
   merged(number: number): void {
-    this.known.set(number, { state: "closed", draft: false, mergedAt: new Date().toISOString(), version: Infinity, updatedAt: undefined, at: Date.now(), ours: true });
+    this.known.set(number, { state: "closed", draft: false, mergedAt: new Date().toISOString(), version: Infinity, updatedAt: undefined, at: Date.now(), ours: { version: Infinity } });
   }
 
   /** The PR as it is now, as far as this server knows; newer reads are learned from. */
@@ -75,7 +78,7 @@ export class Writes {
     // Newer than what's known: GitHub's word, and remembered. One that agrees keeps
     // what's known about it (our own change, and since when).
     if (Number.isFinite(version) && (!known || version > known.version)) {
-      this.known.set(pr.number, known && sameState(known, read) ? { ...known, version, updatedAt: pr.updated_at } : { ...read, version, updatedAt: pr.updated_at, at: Date.now(), ours: false });
+      this.known.set(pr.number, known && sameState(known, read) ? { ...known, version, updatedAt: pr.updated_at } : { ...read, version, updatedAt: pr.updated_at, at: Date.now(), ours: null });
       return pr;
     }
     if (!known || sameState(known, read)) return pr;
@@ -84,13 +87,13 @@ export class Writes {
     // A read that shows it merged, whatever its time, is taken and remembered: a merge is
     // final. (Closed and open are ordered by time like any state: a PR can be reopened.)
     if (read.mergedAt && !known.mergedAt) {
-      this.known.set(pr.number, { ...read, version: Infinity, updatedAt: pr.updated_at, at: Date.now(), ours: false });
+      this.known.set(pr.number, { ...read, version: Infinity, updatedAt: pr.updated_at, at: Date.now(), ours: null });
       return pr;
     }
     // A read from the same second: ours stands (it may be the later change in that
     // second); otherwise there's no telling, so the read is taken and remembered.
-    if (version === known.version && !known.ours) {
-      this.known.set(pr.number, { ...read, version, updatedAt: pr.updated_at, at: Date.now(), ours: false });
+    if (version === known.version && known.ours?.version !== version) {
+      this.known.set(pr.number, { ...read, version, updatedAt: pr.updated_at, at: Date.now(), ours: null });
       return pr;
     }
     // A read without a time (fresh, as far as anyone knows) gives way only to our own

@@ -195,8 +195,8 @@ export async function prsByNumberGraphQL(octokit: Octokit, repo: Repo, numbers: 
   const data: { repository: Record<string, InboxNode | null> & { defaultBranchRef: { name: string } | null } } = await query(octokit, text, { owner: repo.owner, name: repo.repo });
   return {
     defaultBranch: data.repository.defaultBranchRef?.name ?? null,
-    // Open ones only, as the REST fallback: a stack lists PRs by number, merged or not.
-    nodes: numbers.map((_, i) => data.repository[`p${i}`] as InboxNode | null).filter((n): n is InboxNode => !!n?.number && (n.state ?? "OPEN") === "OPEN"),
+    // Merged and closed ones too: the caller learns from them before keeping the open ones.
+    nodes: numbers.map((_, i) => data.repository[`p${i}`] as InboxNode | null).filter((n): n is InboxNode => !!n?.number),
   };
 }
 
