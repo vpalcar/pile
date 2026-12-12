@@ -453,6 +453,35 @@ await check("description renders markdown: headings, lists, table, tasks, quote,
   expect((await page.locator(".markdown a").first().getAttribute("target")) === "_blank", "links open in a new tab");
   await page.locator("section", { hasText: "Description" }).first().screenshot({ path: join(OUT, `${String(++shots).padStart(3, "0")} detail - description.png`) });
 });
+await check("description renders GitHub's extras: alerts, kbd, code colors, footnotes, mermaid, math", async () => {
+  const md = page.locator(".markdown").first();
+  const style = (selector, prop) => md.locator(selector).first().evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);
+  expect((await style(".markdown-alert-warning", "border-left-width")) === "3px", "alert has its bar");
+  expect((await style(".markdown-alert-title svg", "width")) === "14px", "alert icon sized");
+  expect((await style("kbd", "border-bottom-width")) === "2px", "kbd styled");
+  expect((await style(".pl-k", "color")) !== (await style(".pl-kos", "color")), "keywords colored");
+  expect(!(await md.locator(".footnotes .sr-only").isVisible()) || (await md.locator(".footnotes .sr-only").boundingBox()).width <= 1, "footnote heading hidden");
+  expect(!(await md.locator(".js-render-enrichment-loader").isVisible()), "no endless mermaid spinner");
+  expect(await md.locator("pre[lang=mermaid]").isVisible(), "mermaid source shown");
+  expect((await style("math-renderer", "font-family")).includes("mono") || (await style("math-renderer", "font-family")).includes("Mono"), "math shown as code");
+  // A footnote link stays on the page (no new tab, no route change) and scrolls to the note.
+  const ref = md.locator("a[data-footnote-ref]");
+  expect((await ref.getAttribute("target")) === null, "footnote link not a new tab");
+  const before = await page.evaluate(() => location.hash);
+  await ref.click();
+  await page.waitForTimeout(400);
+  expect((await page.evaluate(() => location.hash)) === before, "route unchanged");
+  expect(await md.locator("#user-content-fn-1-abc").isVisible(), "note in view");
+  // Code blocks have a copy button.
+  const block = md.locator(".highlight").first();
+  await block.hover();
+  expect(await block.locator(".md-copy").isVisible(), "copy button on hover");
+  // Every code block has one, bare ones too, outside the code it copies.
+  expect((await md.locator("pre").count()) === (await md.locator(".md-copy-host > pre").count()), "every block has a copy button");
+  expect((await md.locator("pre .md-copy").count()) === 0, "button not inside the code");
+  await md.locator(".markdown-alert").first().scrollIntoViewIfNeeded();
+  await page.locator("section", { hasText: "Description" }).first().screenshot({ path: join(OUT, `${String(++shots).padStart(3, "0")} detail - description extras.png`) });
+});
 await check("description shows GitHub's attached videos", async () => {
   const video = page.locator(".markdown details.details-reset video");
   expect(await video.isVisible(), "video visible");

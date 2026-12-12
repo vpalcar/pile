@@ -3,13 +3,14 @@ import DOMPurify from "dompurify";
 import { currentSignatures, isSigned, resign, signatureLive, withoutSignatures } from "../lib/media";
 
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
-  if (node.tagName === "A") {
+  // (Links within the text, footnotes say, stay on the page: Markdown scrolls to them.)
+  if (node.tagName === "A" && !(node.getAttribute("href") ?? "").startsWith("#")) {
     node.setAttribute("target", "_blank");
     node.setAttribute("rel", "noreferrer");
   }
 });
 
-const sanitize = (html: string | null) => (html ? DOMPurify.sanitize(html, { ADD_ATTR: ["target"], FORBID_TAGS: ["style", "form"] }) : "");
+const sanitize = (html: string | null) => (html ? DOMPurify.sanitize(html, { ADD_ATTR: ["target"], ADD_TAGS: ["math-renderer"], FORBID_TAGS: ["style", "form"] }) : "");
 
 /** Tries per element until it loads (a file that's gone fails with every signature)... */
 const MAX_RETRIES = 3;
@@ -236,6 +237,52 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
     };
   }, []);
 
+  // Code blocks get a copy button (GitHub adds one in its own script).
+  useLayoutEffect(() => {
+    for (const pre of root.current?.querySelectorAll("pre") ?? []) {
+      if (pre.parentElement?.classList.contains("md-copy-host")) continue;
+      // (A bare <pre> is wrapped: the button can't go inside what it copies.)
+      let host = pre.parentElement;
+      if (!host?.matches(".highlight, .snippet-clipboard-content")) {
+        host = document.createElement("div");
+        pre.replaceWith(host);
+        host.append(pre);
+      }
+      host.classList.add("md-copy-host");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "md-copy";
+      button.textContent = "Copy";
+      button.setAttribute("aria-label", "Copy code");
+      host.append(button);
+    }
+  }, [clean]);
+
+  // Clicks: copy buttons, and links within the text (footnotes and their way back),
+  // which the page's own routing (#/pr/…) would otherwise take for a page change.
+  const onClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    const copy = target.closest<HTMLButtonElement>(".md-copy");
+    if (copy) {
+      const code = copy.parentElement?.querySelector(":scope > pre")?.textContent ?? "";
+      void navigator.clipboard?.writeText(code.replace(/\n$/, "")).then(() => {
+        copy.textContent = "Copied";
+        setTimeout(() => (copy.textContent = "Copy"), 1200);
+      });
+      return;
+    }
+    const link = target.closest<HTMLAnchorElement>("a[href^='#']");
+    if (!link || !root.current) return;
+    event.preventDefault();
+    const id = decodeURIComponent(link.getAttribute("href")!.slice(1));
+    // (GitHub prefixes ids with user-content-; a hand-written link may not.)
+    const to = root.current.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"], [id="${CSS.escape(`user-content-${id}`)}"]`);
+    if (!to) return;
+    to.scrollIntoView({ block: "center", behavior: "smooth" });
+    to.classList.add("md-flash");
+    setTimeout(() => to.classList.remove("md-flash"), 1500);
+  };
+
   // A rebuilt description has new elements: the old ones are done with. (Listeners are
   // attached before paint, in the same task as the DOM: no load can fail unseen.)
   useLayoutEffect(() => {
@@ -243,5 +290,5 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
     resting.current.clear();
   }, [clean]);
 
-  return <div ref={root} className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: clean }} />;
+  return <div ref={root} className={`markdown ${className}`} onClick={onClick} dangerouslySetInnerHTML={{ __html: clean }} />;
 }, (a, b) => a.html === b.html && a.className === b.className);
