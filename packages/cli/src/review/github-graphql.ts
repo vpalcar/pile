@@ -20,7 +20,7 @@ const RATE = "rateLimit { cost remaining limit resetAt }";
  * reviews: about a second even on very large repos), then the same PRs with sizes and
  * check counts, which GitHub computes on the fly and are several times slower.
  */
-const PR_FAST = `number title url isDraft createdAt updatedAt totalCommentsCount reviewDecision
+const PR_FAST = `number title url state isDraft mergedAt createdAt updatedAt totalCommentsCount reviewDecision
   headRefName headRefOid baseRefName baseRefOid
   author { ${USER} }
   ${REQUESTED}
@@ -77,6 +77,9 @@ type Review = { author: User; state: string; submittedAt: string | null };
 type Counts = Array<{ state: string; count: number }>;
 
 export interface InboxNode {
+  /** OPEN, CLOSED or MERGED (searches and stack links ask for open PRs only). */
+  state?: string;
+  mergedAt?: string | null;
   number: number;
   title: string;
   url: string;
@@ -192,6 +195,7 @@ export async function prsByNumberGraphQL(octokit: Octokit, repo: Repo, numbers: 
   const data: { repository: Record<string, InboxNode | null> & { defaultBranchRef: { name: string } | null } } = await query(octokit, text, { owner: repo.owner, name: repo.repo });
   return {
     defaultBranch: data.repository.defaultBranchRef?.name ?? null,
+    // Merged and closed ones too: the caller learns from them before keeping the open ones.
     nodes: numbers.map((_, i) => data.repository[`p${i}`] as InboxNode | null).filter((n): n is InboxNode => !!n?.number),
   };
 }
@@ -206,9 +210,9 @@ export function listedFromNode(node: InboxNode, defaultBranch: string) {
   return {
     number: node.number,
     title: node.title,
-    state: "open",
+    state: (node.state ?? "OPEN") === "OPEN" ? "open" : "closed",
     draft: node.isDraft,
-    merged_at: null,
+    merged_at: node.mergedAt ?? null,
     user: restUser(node.author),
     head: { ref: node.headRefName, sha: node.headRefOid },
     base: { ref: node.baseRefName, sha: node.baseRefOid, repo: { default_branch: defaultBranch } },

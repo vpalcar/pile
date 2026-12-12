@@ -11,7 +11,7 @@ export const TOKEN = "test-token";
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 
 export function startMockServer(port = 0) {
-  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set() };
+  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set(), served: {} };
   // Like GitHub: once you've reviewed a PR you're no longer a requested reviewer.
   const withReviews = (data) =>
     state.reviewed.size === 0
@@ -26,7 +26,28 @@ export function startMockServer(port = 0) {
           }),
         };
   // Edits made through the app, layered over the fixtures.
-  const withEdits = (detail) => (detail ? { ...detail, ...state.edits[detail.number] } : detail);
+  // Edits show on the PR itself and on its entry in every stack that lists it.
+  const withEdits = (detail) =>
+    detail && {
+      ...detail,
+      ...state.edits[detail.number],
+      stack: detail.stack.map((e) => (e.ref.kind === "pr" && state.edits[e.ref.number]?.state ? { ...e, state: state.edits[e.ref.number].state } : e)),
+    };
+  // Like the real server, a page once served is answered from its cache until asked `?fresh`.
+  const cachedDetail = (number, fresh) => {
+    // /__state?refreshing=N: the next read of #N is the cached copy, marked as being refreshed
+    // (as the server does while it reads a fresh one); the read after that is fresh.
+    if (!fresh && state.refreshing === number && state.served[number]) {
+      state.refreshing = null;
+      const stale = state.served[number];
+      delete state.served[number];
+      return { ...stale, refreshing: true };
+    }
+    if (!fresh && state.served[number]) return state.served[number];
+    const detail = withEdits(detailFor(number));
+    if (detail) state.served[number] = detail;
+    return detail;
+  };
   const json = (res, status, body) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -61,7 +82,7 @@ export function startMockServer(port = 0) {
     }
     if (path === "/__state") {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, fileDown: false, notes: [], reviewed: new Set() });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, fileDown: false, notes: [], reviewed: new Set(), served: {} });
       return json(res, 200, { ok: true });
     }
 
@@ -72,15 +93,32 @@ export function startMockServer(port = 0) {
       const api = path.slice(4);
       let m;
       if (api === "/session") return json(res, 200, session);
+      if (api === "/refresh" && req.method === "POST") {
+        state.calls.push({ type: "refresh" });
+        state.served = {};
+        return json(res, 200, { ok: true });
+      }
       if (api === "/inbox") {
         state.inboxRequests++;
-        const body = withReviews(state.inboxRequests === 1 && !url.searchParams.has("fresh") ? partialInbox() : inbox);
+        const raw = withReviews(state.inboxRequests === 1 && !url.searchParams.has("fresh") ? partialInbox() : inbox);
+        // Edits show on inbox rows too, as on the server.
+        const body = {
+          ...raw,
+          groups: raw.groups.map((g) => ({
+            ...g,
+            items: g.items.map((i) => {
+              // (/__state?inboxLag=N: the inbox hasn't caught up with #N's edits yet.)
+              const edit = i.ref.kind === "pr" && state.inboxLag !== i.ref.number ? state.edits[i.ref.number] : undefined;
+              return edit?.state ? { ...i, state: edit.state, updatedAt: edit.updatedAt ?? i.updatedAt } : i;
+            }),
+          })),
+        };
         // /__state?emptyGroups=mine,local: those groups come back empty.
         const empty = String(state.emptyGroups ?? "").split(",");
         return json(res, 200, { ...body, groups: body.groups.map((g) => (empty.includes(g.id) ? { ...g, items: [] } : g)) });
       }
       if ((m = api.match(/^\/pr\/(\d+)$/))) {
-        const detail = withEdits(detailFor(Number(m[1])));
+        const detail = cachedDetail(Number(m[1]), url.searchParams.has("fresh") || req.method === "PATCH");
         if (detail && req.method === "PATCH") {
           const change = await readBody(req);
           state.calls.push({ type: "update", pr: detail.number, ...change });
@@ -96,14 +134,17 @@ export function startMockServer(port = 0) {
             edit.assignees = [...detail.assignees.filter((a) => !remove.includes(a.login)), ...add.map(person)];
           }
           if (change.labels) edit.labels = change.labels.map((name) => options.labels.find((l) => l.name === name) ?? { name, color: "ededed", description: null });
-          if (change.draft !== undefined) edit.state = change.draft ? "draft" : "open";
+          if (change.draft !== undefined) {
+            edit.state = change.draft ? "draft" : "open";
+            edit.updatedAt = new Date().toISOString();
+          }
           if (change.title !== undefined) edit.title = change.title;
           if (change.body !== undefined) {
             if (change.attachments?.length) change.body = change.body.replace(/\]\(\.\/([^)]+)\)/g, "](https://github.com/user-attachments/assets/$1)");
             edit.body = change.body;
             edit.bodyHtml = change.body.trim() ? change.body.split(/\n{2,}/).map((p) => `<p>${p.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</p>`).join("") : null;
           }
-          return json(res, 200, withEdits(detailFor(detail.number)));
+          return json(res, 200, cachedDetail(detail.number, true));
         }
         return detail ? json(res, 200, detail) : json(res, 404, { error: `Pull request #${m[1]} doesn't exist`, code: "PR_NOT_FOUND" });
       }

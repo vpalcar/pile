@@ -95,18 +95,23 @@ export async function startReviewServer(options: {
     let match: RegExpMatchArray | null;
 
     if (method === "GET" && path === "/session") return send(res, 200, await service.session(initial));
+    // An explicit refresh: everything read from GitHub is read again (the page and inbox follow).
+    if (method === "POST" && path === "/refresh") {
+      service.refreshAll();
+      return send(res, 200, { ok: true });
+    }
     if (method === "GET" && path === "/inbox") {
       return send(res, 200, await service.inbox({ fresh: url.searchParams.has("fresh") }));
     }
     if (method === "GET" && (match = path.match(/^\/pr\/(\d+)$/))) {
       const ref = { kind: "pr" as const, number: Number(match[1]) };
-      if (url.searchParams.has("fresh")) service.invalidate(ref);
+      if (url.searchParams.has("fresh")) service.reread(ref);
       return send(res, 200, await service.detail(ref));
     }
     if (method === "GET" && path === "/branch") {
       const name = url.searchParams.get("name");
       if (!name) return send(res, 400, { error: "Missing branch name", code: "BAD_REQUEST" });
-      if (url.searchParams.has("fresh")) service.invalidate({ kind: "branch", name });
+      if (url.searchParams.has("fresh")) service.reread({ kind: "branch", name });
       return send(res, 200, await service.detail({ kind: "branch", name }));
     }
     if (method === "GET" && path === "/file") {

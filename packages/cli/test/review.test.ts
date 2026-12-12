@@ -245,8 +245,10 @@ describe("detail cache", () => {
     const memo = (service as unknown as { memo: Map<string, { at: number }> }).memo;
 
     expect(await service.detail(ref)).toEqual({ v: "first" });
-    memo.get("pr/1")!.at -= 20_000; // stale: served while a refresh runs
-    expect(await service.detail(ref)).toEqual({ v: "first" });
+    memo.get("pr/1")!.at -= 20_000; // stale: served while a refresh runs, and says so
+    expect(await service.detail(ref)).toEqual({ v: "first", refreshing: true });
+    // Asked again while that refresh runs: the same answer, no second refresh.
+    expect(await service.detail(ref)).toEqual({ v: "first", refreshing: true });
     service.invalidate(ref); // a review was posted
     expect(await service.detail(ref)).toEqual({ v: "after the review" });
     slow({ v: "before the review" });
@@ -255,6 +257,135 @@ describe("detail cache", () => {
   });
 });
 
+
+describe("refreshing in the background", () => {
+  const stub = async (answers: Array<() => Promise<unknown>>) => {
+    const service = new ReviewService(await createPile(createCliRepo().dir), null);
+    Object.assign(service, { octokit: {}, repo: { owner: "o", repo: "r" }, prDetail: () => answers.shift()!() });
+    return { service, memo: (service as unknown as { memo: Map<string, { at: number }> }).memo };
+  };
+
+  it("stops saying 'refreshing' and asking GitHub again for a while after a refresh fails", async () => {
+    let calls = 0;
+    const { service, memo } = await stub([
+      async () => ({ v: "first" }),
+      async () => {
+        calls++;
+        throw new Error("rate limited");
+      },
+      async () => ({ v: "too soon" }),
+    ]);
+    const ref = { kind: "pr" as const, number: 1 };
+    await service.detail(ref);
+    memo.get("pr/1")!.at -= 20_000;
+    expect(await service.detail(ref)).toEqual({ v: "first", refreshing: true });
+    await new Promise((r) => setTimeout(r, 10));
+    // The refresh failed: the cached answer stands, unflagged, and GitHub isn't asked again.
+    expect(await service.detail(ref)).toEqual({ v: "first" });
+    expect(calls).toBe(1);
+  });
+
+  it("answers a fresh inbox with the full build, not the quick list, before there is one", async () => {
+    const service = new ReviewService(await createPile(createCliRepo().dir), null);
+    const builds: Array<(v: unknown) => void> = [];
+    Object.assign(service, { loadInbox: () => new Promise((resolve) => builds.push(resolve)) });
+    const fresh = service.inbox({ fresh: true });
+    builds[0]({ name: "full", groups: [] });
+    expect(await fresh).toEqual({ name: "full", groups: [] });
+  });
+
+  it("shares a read that's still on its way instead of starting another", async () => {
+    let loads = 0;
+    let land!: (v: unknown) => void;
+    const { service, memo } = await stub([
+      () => {
+        loads++;
+        return new Promise((r) => (land = r));
+      },
+      async () => {
+        loads++;
+        return { v: "second" };
+      },
+    ]);
+    const ref = { kind: "pr" as const, number: 1 };
+    const first = service.detail(ref);
+    memo.get("pr/1")!.at -= 20_000; // slower than the fresh window
+    const second = service.detail(ref);
+    land({ v: "first" });
+    expect([await first, await second]).toEqual([{ v: "first" }, { v: "first" }]);
+    expect(loads).toBe(1);
+  });
+
+  it("replaces a read that hangs once it's past the stale window", async () => {
+    let loads = 0;
+    const { service, memo } = await stub([
+      () => {
+        loads++;
+        return new Promise(() => {}); // never answers
+      },
+      async () => {
+        loads++;
+        return { v: "second" };
+      },
+    ]);
+    const ref = { kind: "pr" as const, number: 1 };
+    void service.detail(ref);
+    memo.get("pr/1")!.at -= 6 * 60_000; // older than the 5 minute stale window
+    expect(await service.detail(ref)).toEqual({ v: "second" });
+    expect(loads).toBe(2);
+  });
+
+  it("replaces a page read that has hung past a minute with a blocking one", async () => {
+    let loads = 0;
+    const { service, memo } = await stub([
+      () => {
+        loads++;
+        return new Promise(() => {});
+      },
+      async () => {
+        loads++;
+        return { v: "second" };
+      },
+    ]);
+    const ref = { kind: "pr" as const, number: 1 };
+    void service.detail(ref);
+    memo.get("pr/1")!.at -= 90_000; // past a minute, well within the 5 minute stale window
+    expect(await service.detail(ref)).toEqual({ v: "second" });
+    expect(loads).toBe(2);
+  });
+
+  it("never flags branch pages (they're re-read every few seconds anyway)", async () => {
+    const service = new ReviewService(await createPile(createCliRepo().dir), null);
+    let n = 0;
+    Object.assign(service, { branchDetail: async () => ({ v: ++n }) });
+    const memo = (service as unknown as { memo: Map<string, { at: number }> }).memo;
+    const ref = { kind: "branch" as const, name: "x" };
+    await service.detail(ref);
+    memo.get("branch/x")!.at -= 10_000;
+    expect(await service.detail(ref)).toEqual({ v: 1 });
+  });
+
+  it("answers a fresh inbox with a build that started after the latest change", async () => {
+    const service = new ReviewService(await createPile(createCliRepo().dir), null);
+    const builds: Array<(v: unknown) => void> = [];
+    Object.assign(service, { loadInbox: () => new Promise((resolve) => builds.push(resolve)) });
+    const memo = (service as unknown as { memo: Map<string, { at: number }> }).memo;
+    const first = service.inbox(); // starts the full build (0) and a quick one (1)
+    const inbox = (name: string) => ({ name, groups: [] });
+    builds[1](inbox("quick"));
+    await first;
+    builds[0](inbox("A"));
+    await new Promise((r) => setTimeout(r, 0));
+    memo.get("inbox")!.at -= 60_000;
+    await service.inbox(); // stale: rebuild B starts
+    service.invalidate({ kind: "pr", number: 1 }); // a change while B is being built
+    const fresh = service.inbox({ fresh: true });
+    builds[2](inbox("B (from before the change)"));
+    while (builds.length < 4) await new Promise((r) => setTimeout(r, 1));
+    builds[3](inbox("C"));
+    expect(await fresh).toEqual(inbox("C"));
+  });
+});
 
 describe("inbox membership", () => {
   const groups = async (opts: Parameters<typeof fakeGitHub>[0]) => {
@@ -338,3 +469,174 @@ describe("PR pages over GraphQL", () => {
   });
 });
 
+
+describe("status after a change", () => {
+  // A stack of three drafts, all yours: #1 ← #2 ← #3.
+  const setup = async () => {
+    const fake = fakeGitHub({ prs: 12 });
+    for (const p of fake.prs.slice(0, 3)) Object.assign(p, { author: "me", draft: true });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const entryState = async (page: number, number: number) =>
+      (await service.detail({ kind: "pr", number: page })).stack.find((e) => (e.ref as { number: number }).number === number)?.state;
+    const inboxState = async (number: number) =>
+      (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === number)?.state;
+    return { fake, service, entryState, inboxState };
+  };
+
+  it("shows a PR marked ready on every page of its stack at once, even while GitHub search lags", async () => {
+    const { fake, service, entryState, inboxState } = await setup();
+    // Every page and the inbox were seen (and cached) while all three were drafts.
+    for (const n of [1, 2, 3]) expect(await entryState(n, 1)).toBe("draft");
+    expect(await inboxState(1)).toBe("draft");
+    fake.freezeSearch();
+
+    expect((await service.update(1, { draft: false })).state).toBe("open");
+    // The neighbours' pages, asked without `fresh` (as a prefetch does), and the inbox.
+    expect(await entryState(2, 1)).toBe("open");
+    expect(await entryState(3, 1)).toBe("open");
+    expect(await inboxState(1)).toBe("open");
+    // And it doesn't regress on a later refresh while search still has the old answer.
+    service.invalidate({ kind: "pr", number: 2 });
+    expect(await entryState(2, 1)).toBe("open");
+  });
+
+  it("shows the newest state seen anywhere: someone changed it again right after", async () => {
+    // Our mutation says ready; then someone turns it back into a draft. The PR page reads
+    // that newer state, and the lagging search rows on other pages follow it. (A
+    // model of these orderings: docs/models/write_overlay.qnt.)
+    const { fake, service, entryState } = await setup();
+    await entryState(2, 1);
+    fake.freezeSearch();
+    const ready = fake.github.prs.markReadyForReview.bind(fake.github.prs);
+    fake.github.prs.markReadyForReview = async (n: number) => {
+      const answer = await ready(n);
+      await fake.setDraft(n, true);
+      return answer;
+    };
+    expect((await service.update(1, { draft: false })).state).toBe("draft");
+    expect(await entryState(2, 1)).toBe("draft");
+  });
+
+  it("keeps a PR marked ready on its own page while reads by number still lag", async () => {
+    const { fake, service } = await setup();
+    await service.detail({ kind: "pr", number: 1 });
+    fake.freezeSearch({ reads: true });
+    const detail = await service.update(1, { draft: false });
+    expect(detail.state).toBe("open");
+    // The merge panel agrees with the state: no draft blocker from the lagging read.
+    expect(detail.merge!.single.blockers).not.toContain("PR is still a draft");
+    service.invalidate({ kind: "pr", number: 1 });
+    expect((await service.detail({ kind: "pr", number: 1 })).state).toBe("open");
+  });
+
+  it("corrects a GitHub stack's listing, which has no update time, right after a change", async () => {
+    const fake = fakeGitHub({ prs: 12, nativeStacks: [[1, 2, 3]] });
+    for (const p of fake.prs.slice(0, 3)) Object.assign(p, { author: "me", draft: true });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const entry = async (page: number) => (await service.detail({ kind: "pr", number: page })).stack.find((e) => (e.ref as { number: number }).number === 1)!;
+    expect((await entry(2)).state).toBe("draft");
+    fake.freezeSearch({ reads: true });
+    await service.update(1, { draft: false });
+    const after = await entry(2);
+    expect(after.state).toBe("open");
+    expect(after.blockers ?? []).not.toContain("PR is still a draft");
+  });
+
+  it("corrects search results too", async () => {
+    const { fake, service } = await setup();
+    fake.freezeSearch();
+    await service.update(1, { draft: false });
+    expect((await service.search("#1")).find((i) => i.ref.kind === "pr" && i.ref.number === 1)?.state).toBe("open");
+  });
+
+  it("records a draft change that went through even when another part of the edit was refused", async () => {
+    const { fake, service, entryState } = await setup();
+    await entryState(2, 1);
+    fake.freezeSearch();
+    fake.github.client.api.issues.setLabels = (async () => {
+      throw Object.assign(new Error("Validation Failed"), { status: 422 });
+    }) as never;
+    await expect(service.update(1, { draft: false, labels: ["x"] })).rejects.toThrow();
+    expect(await entryState(2, 1)).toBe("open");
+  });
+
+  it("runs one PR's draft changes in the order they were asked for", async () => {
+    const { fake, service } = await setup();
+    const ready = fake.github.prs.markReadyForReview.bind(fake.github.prs);
+    // Ready is slow; Draft, asked right after, must not overtake it.
+    fake.github.prs.markReadyForReview = async (n: number) => {
+      await new Promise((r) => setTimeout(r, 40));
+      return ready(n);
+    };
+    await Promise.all([service.update(1, { draft: false }), service.update(1, { draft: true })]);
+    expect(fake.prs[0].draft).toBe(true);
+    expect((await service.detail({ kind: "pr", number: 1 })).state).toBe("draft");
+  });
+
+  it("records draft answers in the order they ran, even when another part of an edit is slow", async () => {
+    const { fake, service, entryState } = await setup();
+    await entryState(2, 1);
+    fake.freezeSearch();
+    fake.github.client.api.issues.setLabels = (async () => new Promise((r) => setTimeout(r, 60))) as never;
+    // Both changes land within the same second, as two quick clicks do on GitHub.
+    const second = "2026-12-01T12:00:05Z";
+    for (const name of ["markReadyForReview", "convertToDraft"] as const) {
+      const real = fake.github.prs[name].bind(fake.github.prs);
+      fake.github.prs[name] = async (n: number) => {
+        const answer = await real(n);
+        fake.prs[n - 1].updatedAt = second;
+        return { ...answer, updatedAt: second };
+      };
+    }
+    // Ready + a slow label, then straight back to draft.
+    await Promise.all([service.update(1, { draft: false, labels: ["x"] }), service.update(1, { draft: true })]);
+    expect(fake.prs[0].draft).toBe(true);
+    expect(await entryState(2, 1)).toBe("draft");
+  });
+
+  it("leaves merged PRs out when looking stack PRs up by number", async () => {
+    const fake = fakeGitHub({ prs: 12 });
+    fake.prs[4].merged = true;
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const found = await (service as unknown as { openPRsByNumber: (n: number[]) => Promise<Array<{ number: number }>> }).openPRsByNumber([4, 5]);
+    expect(found.map((p) => p.number)).toEqual([4]);
+  });
+
+  it("reads the stack's neighbours again on an explicit refresh", async () => {
+    const { fake, service, entryState } = await setup();
+    expect(await entryState(2, 1)).toBe("draft");
+    // #1 marked ready on github.com: the page alone, re-read, still has its cached list.
+    await fake.setDraft(1, false);
+    service.reread({ kind: "pr", number: 2 });
+    service.refreshAll();
+    expect(await entryState(2, 1)).toBe("open");
+  });
+
+  it("serves a cached inbox as things are now (a merged PR drops out)", async () => {
+    const { service } = await setup();
+    await service.inbox();
+    await service.inbox({ fresh: true });
+    (service as unknown as { writes: { merged(n: number): void } }).writes.merged(1);
+    const numbers = (await service.inbox()).groups.flatMap((g) => g.items).map((i) => (i.ref.kind === "pr" ? i.ref.number : 0));
+    expect(numbers).not.toContain(1);
+  });
+
+  it("re-reads one page without the cost of a change (inbox and PR list stay)", async () => {
+    const { service } = await setup();
+    await service.detail({ kind: "pr", number: 2 });
+    const before = (service as unknown as { inboxVersion: number }).inboxVersion;
+    service.reread({ kind: "pr", number: 2 });
+    expect((service as unknown as { inboxVersion: number }).inboxVersion).toBe(before);
+  });
+
+  it("still shows changes made elsewhere after its own", async () => {
+    const { fake, service, entryState } = await setup();
+    await entryState(2, 1);
+    await service.update(1, { draft: false });
+    // Someone turns #1 back into a draft on github.com; search catches up.
+    await fake.setDraft(1, true);
+    fake.catchUp();
+    service.invalidate({ kind: "pr", number: 2 });
+    expect(await entryState(2, 1)).toBe("draft");
+  });
+});

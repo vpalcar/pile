@@ -34,7 +34,7 @@ export {
 } from "./client.js";
 
 // PR operations
-export { PROperations, createPROperations, type AsyncMergeOptions, type NativeStack } from "./pr.js";
+export { PROperations, createPROperations, type AsyncMergeOptions, type DraftState, type NativeStack } from "./pr.js";
 
 // Native GitHub stacks
 export { syncStack, type StackLink, type StackSyncResult } from "./stacks.js";

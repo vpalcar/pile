@@ -235,8 +235,20 @@ describe("async merge (native stacks)", () => {
       if (url.pathname === "/repos/o/r/pulls/5/merge-async") return { status: 202, body: asyncBody("merged") };
       return undefined;
     });
-    await prs.merge(5, "squash");
+    expect(await prs.merge(5, "squash")).toBe("merged");
     expect(requests).toEqual(["PUT /repos/o/r/pulls/5/merge", "PUT /repos/o/r/pulls/5/merge-async"]);
+  });
+
+  it("says when the fallback didn't merge: queued, or not finished", async () => {
+    const refusing = (status: string) =>
+      fakeGitHub((url) => {
+        if (url.pathname === "/repos/o/r/pulls/5/merge") return { status: 403, body: { message: "Use the asynchronous merge endpoint instead." } };
+        if (url.pathname === "/repos/o/r/pulls/5/merge-async") return { status: 202, body: asyncBody(status) };
+        return undefined;
+      });
+    expect(await refusing("enqueued").prs.merge(5)).toBe("enqueued");
+    // Pending with nothing to poll: GitHub hasn't said it merged.
+    expect(await refusing("pending").prs.merge(5)).toBe("pending");
   });
 
   it("does not fall back for other 403s", async () => {

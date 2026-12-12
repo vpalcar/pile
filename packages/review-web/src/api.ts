@@ -123,6 +123,8 @@ export interface Inbox {
   quota?: { remaining: number; limit: number; resetAt: string | null } | null;
   groups: InboxGroup[];
   fetchedAt: string;
+  /** Served from the server's cache while it reads a fresh copy: ask again shortly. */
+  refreshing?: boolean;
   /** Checks, reviews and sizes are still loading; ask again shortly. */
   partial?: boolean;
 }
@@ -209,6 +211,8 @@ export interface DiffFile {
 
 export interface Detail {
   ref: ItemRef;
+  /** Served from the server's cache while it reads a fresh copy: ask again shortly. */
+  refreshing?: boolean;
   title: string;
   number: number | null;
   url: string | null;

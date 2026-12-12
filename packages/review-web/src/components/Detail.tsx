@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowRight, Check, ChevronDown, CircleAlert, Copy, Exter
 import type { CheckRun, Inbox, Session, Detail as DetailData, InboxItem, ItemRef, PRUpdate, ReviewRequest, StackEntry, TimelineEntry } from "../api";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "../lib/client";
-import { keys, queryClient, refKey, useOptions } from "../lib/queries";
+import { invalidateStackPages, keys, queryClient, refKey, shareDetail, useOptions } from "../lib/queries";
 import { afterReview } from "../lib/inbox";
 import { detailReadiness, entryReadiness, type Readiness } from "../lib/status";
 import { absoluteTime, copy, modKey, navigate, plural, timeAgo, useNow, useShortcuts } from "../lib/util";
@@ -65,20 +65,28 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
 
   // Edits show at once, roll back if GitHub refuses, and refresh the inbox either way.
   const update = useMutation({
+    // (Polls of this page pause while it runs: see useDetail.)
+    mutationKey: ["update", refKey(detail.ref)],
     mutationFn: ({ change }: { change: PRUpdate; optimistic: (d: DetailData) => DetailData; done?: string }) => api.update(detail.number!, change),
     onMutate: async ({ optimistic }) => {
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<DetailData>(key);
-      queryClient.setQueryData<DetailData>(key, (d) => d && optimistic(d));
+      queryClient.setQueryData<DetailData>(key, previous && optimistic(previous));
       return { previous };
     },
     onError: (error, _change, context) => {
       queryClient.setQueryData(key, context?.previous);
+      // Part of the change may have gone through (a draft change, with a label refused):
+      // read what GitHub has now, here and on the stack's other pages.
+      void queryClient.invalidateQueries({ queryKey: key });
+      void invalidateStackPages(detail.ref);
       toast(<span className="text-bad">{error.message}</span>, { key: "update" });
     },
     onSuccess: (fresh, { done }) => {
       queryClient.setQueryData(key, fresh);
       if (done) toast(done, { key: "update" });
+      // The stack's other pages and the inbox show this PR too: they change with it.
+      void shareDetail(fresh);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: keys.inbox }),
   });
@@ -97,7 +105,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
     onSuccess: (result) => {
       toast(
         result.queued ? (
-          "GitHub queued the merge; it finishes shortly"
+          `${result.merged.length ? `Merged ${result.merged.map((n) => `#${n}`).join(", ")}; ` : ""}GitHub queued the merge; it finishes shortly`
         ) : (
           <>
             <GitMerge size={14} className="text-merged" />

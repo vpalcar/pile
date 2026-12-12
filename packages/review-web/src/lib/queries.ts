@@ -1,8 +1,9 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Detail, InboxItem, ItemRef, Preferences } from "../api";
 import { api, RequestError } from "./client";
 import { keepKnownSignals } from "./inbox";
+import { refKey, shareDetail as shareWith, stackPages } from "./share";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -16,7 +17,7 @@ export const queryClient = new QueryClient({
   },
 });
 
-export const refKey = (ref: ItemRef) => (ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
+export { refKey };
 
 export const keys = {
   session: ["session"] as const,
@@ -50,7 +51,8 @@ export const useInbox = () =>
     queryFn: () => fetchInbox(invalidated(keys.inbox)),
     // The first answer may be the quick list; ask again until the full one is ready.
     // Each refresh costs GitHub requests (see the server's request budget): once a minute.
-    refetchInterval: (query) => (query.state.data?.partial ? 1200 : 60_000),
+    // An answer from the server's cache while it reads a fresh one (`refreshing`): again shortly.
+    refetchInterval: (query) => (query.state.data?.partial ? 1200 : query.state.data?.refreshing ? 2000 : 60_000),
   });
 
 // -----------------------------------------------------------------------------
@@ -60,21 +62,74 @@ export const useInbox = () =>
 export const checksRunning = (detail: Detail | undefined) =>
   !!detail && (detail.checks.some((c) => c.state === "pending") || detail.stack.some((e) => e.checks?.state === "pending"));
 
-export const useDetail = (ref: ItemRef | null) =>
-  useQuery({
+/**
+ * A PR or branch page. An invalidated one (after a change, or a manual refresh) asks
+ * past the server's cache, and so does a prefetch of it: a neighbour warmed right after
+ * a change must not bring back what the change replaced.
+ */
+const fetchDetail = (ref: ItemRef) => {
+  const key = keys.detail(ref);
+  // While this page's own change is on its way, a poll keeps what's shown: the server's
+  // answer would be from before the change. (Polling itself carries on.)
+  // (Unless it was invalidated: then what GitHub has is wanted, after an error, say.)
+  // The one re-read after the page opened goes past the server's cache (see useDetail);
+  // held back by an edit, it waits for the next poll.
+  const current = queryClient.getQueryData<Detail>(key);
+  if (current && !invalidated(key) && queryClient.isMutating({ mutationKey: ["update", refKey(ref)] }) > 0) return Promise.resolve(current);
+  const opened = openedPages.get(refKey(ref));
+  const reread = !!opened && !opened.reread && Date.now() - opened.at >= 15_000;
+  // While checks run, poll past the server's cache so progress shows up live.
+  const answer = api.detail(ref, reread || invalidated(key) || checksRunning(current));
+  // (Done once it has answered, or failed: a page that fails isn't asked every second.)
+  if (reread) void answer.finally(() => (opened.reread = true)).catch(() => {});
+  return answer;
+};
+
+/** When each page was opened, and whether its one re-read has gone (see useDetail). */
+const openedPages = new Map<string, { at: number; reread: boolean }>();
+
+export function useDetail(ref: ItemRef | null) {
+  // When this page was opened: it's read once more 16s later (see below).
+  const id = ref && refKey(ref);
+  const openedAt = useMemo(() => {
+    const at = Date.now();
+    if (id) openedPages.set(id, { at, reread: false });
+    return at;
+  }, [id]);
+  return useQuery({
     queryKey: ref ? keys.detail(ref) : ["detail", null],
     enabled: !!ref,
-    queryFn: () => {
-      const key = keys.detail(ref!);
-      // While checks run, poll past the server's cache so progress shows up live.
-      return api.detail(ref!, invalidated(key) || checksRunning(queryClient.getQueryData(key)));
+    queryFn: () => fetchDetail(ref!),
+    // An answer from the server's cache while it reads a fresh one: again in a moment, so a
+    // change made elsewhere (pile submit, github.com) shows in seconds, not at the next poll.
+    // And once, 16s after the page is opened: GitHub's reads trail its writes by a second
+    // or two, so a page opened right after a change can come back from before it; by then
+    // the server's 15s cache has gone and it reads again. About one GraphQL point a page.
+    refetchInterval: (query) => {
+      if (query.state.data?.refreshing) return 2000;
+      if (checksRunning(query.state.data)) return 15_000;
+      // (Until the re-read has happened: a slow first load, or an edit, may have delayed it;
+      // not past half a minute, nor for a page that's failing.)
+      const opened = ref ? openedPages.get(refKey(ref)) : undefined;
+      if (opened && !opened.reread && query.state.status !== "error" && Date.now() - opened.at < 30_000) return Math.max(1000, opened.at + 16_000 - Date.now());
+      const sinceOpened = Date.now() - openedAt;
+      return sinceOpened < 16_000 ? 16_000 - sinceOpened : 60_000;
     },
-    refetchInterval: (query) => (checksRunning(query.state.data) ? 15_000 : 60_000),
   });
+}
 
-/** Warms a detail in the background (hover, neighbors), so opening it is instant. */
+/**
+ * Warms a detail in the background (hover, neighbors), so opening it is instant. Past the
+ * server's cache only when invalidated: a page you haven't opened needn't follow its checks.
+ */
 export const prefetchDetail = (ref: ItemRef) =>
-  queryClient.prefetchQuery({ queryKey: keys.detail(ref), queryFn: () => api.detail(ref), staleTime: 30_000 });
+  queryClient.prefetchQuery({ queryKey: keys.detail(ref), queryFn: () => api.detail(ref, invalidated(keys.detail(ref))), staleTime: 30_000 });
+
+/** See share.ts: a PR's change shown on its stack's other pages. */
+export const shareDetail = (detail: Detail) => shareWith(queryClient, detail);
+/** Marks the other cached pages that list this PR to be re-read past the server's cache. */
+export const invalidateStackPages = (ref: ItemRef) =>
+  Promise.all(stackPages(queryClient, ref).map((queryKey) => queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" })));
 
 // -----------------------------------------------------------------------------
 // Repository options (reviewers, assignees, labels)

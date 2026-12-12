@@ -57,14 +57,16 @@ export const detailReadiness = (detail: Detail): Readiness =>
 
 /**
  * Stack entries carry their own checks and review state (fetched with the PR page);
- * the inbox only fills in for entries without them, such as local branches.
+ * the inbox only fills in for entries without them, such as local branches. The state
+ * (draft, open, merged) is always the entry's: the page keeps its own stack current
+ * (see share.ts and the server's writes.ts), while the inbox is polled on its own.
  */
 export function entryReadiness(entry: StackEntry, items: InboxItem[]): Readiness {
   const item = items.find((i) =>
     entry.ref.kind === "pr" ? i.ref.kind === "pr" && i.ref.number === entry.ref.number : i.ref.kind === "branch" && i.ref.name === entry.ref.name,
   );
-  if (entry.checks !== undefined) {
-    return readiness({ state: entry.state, decision: entry.reviewDecision, checks: entry.checks, unpushed: item?.local?.unpushed });
+  if (entry.checks !== undefined || !item) {
+    return readiness({ state: entry.state, decision: entry.reviewDecision, checks: entry.checks ?? null, unpushed: item?.local?.unpushed });
   }
-  return item ? itemReadiness(item) : readiness({ state: entry.state, decision: entry.reviewDecision, checks: null });
+  return itemReadiness({ ...item, state: entry.state, reviewDecision: entry.reviewDecision ?? item.reviewDecision });
 }

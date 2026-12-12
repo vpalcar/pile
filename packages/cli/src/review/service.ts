@@ -52,6 +52,7 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
 };
 
 import { ReviewError } from "./errors.js";
+import { Writes } from "./writes.js";
 import { AttachmentStore, ghWithAttachments, videosAsPlayers, type Attachment } from "./attachments.js";
 export { ReviewError };
 
@@ -64,6 +65,10 @@ const GRAPHQL_RETRY_MS = 10 * 60_000;
 /** How long a branch's stack neighbours are trusted before GitHub is asked again. */
 const STACK_LINKS_MS = 60_000;
 const OPEN_PRS_MS = 15_000;
+/** After a background refresh fails (quota, outage), the cached answer stands this long. */
+const RETRY_FAILED_MS = 30_000;
+/** How long a read still on its way is shared before another is started. */
+const PENDING_SHARE_MS = 60_000;
 const PENDING_CHECKS_MS = 60_000;
 /** How often the inbox is rebuilt from GitHub; much less often when the quota runs low. */
 const INBOX_FRESH_MS = 20_000;
@@ -108,7 +113,17 @@ export class ReviewService {
   private trunkReview = false;
   /** The nodes behind those: reviews and check counts for others' stack entries. */
   private stackNodes = new Map<number, InboxNode>();
-  private memo = new Map<string, { at: number; value: Promise<unknown> }>();
+  private memo = new Map<string, { at: number; value: Promise<unknown>; pending?: boolean }>();
+  /** The newest state seen per PR, laid over reads that lag behind it (see writes.ts). */
+  private writes = new Writes();
+  /** Keys whose stale value was served while a refresh runs (one refresh at a time). */
+  private refreshing = new Map<string, Promise<unknown>>();
+  /** When each background refresh started (one past a minute has likely hung). */
+  private refreshStarted = new Map<string, number>();
+  /** The draft/ready change running per PR: the next one waits for it. */
+  private draftChanges = new Map<number, Promise<unknown>>();
+  /** When a key's last background refresh failed: no retry for a while (quota, outage). */
+  private refreshFailed = new Map<string, number>();
 
   constructor(
     private readonly pile: PileInstance,
@@ -173,11 +188,13 @@ export class ReviewService {
         : rest();
       this.openPRs = { at: Date.now(), prs };
     }
-    return this.openPRs.prs;
+    return this.openPRs.prs.then((prs) => this.writes.open(prs));
   }
 
   /** The slow pass: the same PRs with sizes and check counts. */
   private async fullInboxGraphQL(): Promise<ListedPR[]> {
+    const version = this.inboxVersion;
+    this.inboxIncomplete = false;
     try {
       const { viewer, defaultBranch, nodes, requested, openInRepo } = await fetchInboxGraphQL(this.octokit!, this.repo!, { full: true });
       if (nodes.length === 0 && openInRepo > 0) {
@@ -186,11 +203,28 @@ export class ReviewService {
       }
       this.reviewRequested = requested;
       if (viewer) this.graphqlViewer = viewer as { login: string; avatar_url: string };
-      this.inboxNodes = new Map(nodes.map((n) => [n.number, n]));
-      const listed = nodes.map((n) => listedFromNode(n, defaultBranch) as unknown as ListedPR);
-      // PR pages share this list (their stacks) instead of asking again.
-      this.openPRs = { at: Date.now(), prs: Promise.resolve(listed) };
-      return listed;
+      // A PR already known in a newer version (read since this query started) keeps it.
+      this.inboxNodes = new Map(nodes.map((n) => {
+        const known = this.inboxNodes.get(n.number);
+        // (A newer quick read has no checks or sizes: those come from this one, when it's
+        // of the same head commit.)
+        if (!known || known.updatedAt <= n.updatedAt) return [n.number, n];
+        const sameHead = known.headRefOid === n.headRefOid;
+        // A push since: this pass has no checks for the new head; build again soon.
+        // (Once per change: if the next pass still lags the push, the usual age decides.)
+        if (!sameHead && this.inboxRebuiltFor.get(n.number) !== known.headRefOid) {
+          this.inboxIncomplete = true;
+          this.inboxRebuiltFor.set(n.number, known.headRefOid);
+        }
+        return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: known.commits ?? n.commits } : known];
+      }));
+      const listed = nodes.map((n) => listedFromNode(this.inboxNodes.get(n.number) ?? n, defaultBranch) as unknown as ListedPR);
+      // (Only open PRs' pushes matter: the rest are let go.)
+      for (const number of this.inboxRebuiltFor.keys()) if (!this.inboxNodes.has(number)) this.inboxRebuiltFor.delete(number);
+      // PR pages share this list (their stacks) instead of asking again, unless something
+      // changed while it was read (then it's from before the change).
+      if (version === this.inboxVersion) this.openPRs = { at: Date.now(), prs: Promise.resolve(listed) };
+      return this.writes.open(listed);
     } catch (error) {
       // An empty search only means the inbox comes from the PR list; GraphQL stays on.
       if (!this.searchUnreliable) this.graphqlFailed(error);
@@ -204,8 +238,10 @@ export class ReviewService {
     if (this.graphql()) {
       try {
         const [nodes, viewer] = await Promise.all([searchPRsGraphQL(this.octokit, this.repo, text), this.viewer()]);
-        return nodes.map((n) => {
-          const pr = listedFromNode(n, "main") as unknown as ListedPR;
+        // The search index trails changes most of all: merged PRs drop out, states are corrected.
+        const byNumber = new Map(nodes.map((n) => [n.number, n]));
+        return this.writes.open(nodes.map((n) => listedFromNode(n, "main") as unknown as ListedPR)).map((pr) => {
+          const n = byNumber.get(pr.number)!;
           return { ...this.basicPRItem(pr), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
         });
       } catch (error) {
@@ -268,31 +304,110 @@ export class ReviewService {
 
   /**
    * Serves a recent result immediately (under a minute old) and refreshes it in the
-   * background once it is older than `freshMs`; failures are never cached.
+   * background once it is older than `freshMs`. A failed read isn't cached; after a
+   * failed background refresh the old value stands for RETRY_FAILED_MS before retrying.
    */
   private cached<T>(key: string, freshMs: number, load: () => Promise<T>, staleMs = 60_000): Promise<T> {
     const hit = this.memo.get(key);
     const age = hit ? Date.now() - hit.at : Infinity;
-    if (hit && age < freshMs) return hit.value as Promise<T>;
+    // Fresh, or stale with its refresh on the way (or failed moments ago): the value we have.
+    const failedAt = this.refreshFailed.get(key);
+    if (failedAt !== undefined && Date.now() - failedAt >= RETRY_FAILED_MS) this.refreshFailed.delete(key);
+    // (A background refresh on its way past a minute has likely hung: another may start.)
+    const started = this.refreshStarted.get(key);
+    if (started !== undefined && Date.now() - started >= PENDING_SHARE_MS) {
+      this.refreshing.delete(key);
+      this.refreshStarted.delete(key);
+    }
+    const waiting = this.refreshing.has(key) || this.refreshFailed.has(key);
+    // (A read still on its way counts as fresh: one read at a time.)
+    // A read on its way is shared (rather than starting another), for up to a minute: one
+    // that takes longer has likely hung, and is replaced.
+    const hung = !!hit?.pending && age >= Math.min(staleMs, PENDING_SHARE_MS);
+    if (hit && !hung && (hit.pending || age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
     const next = load();
-    const entry = { at: Date.now(), value: next };
-    next.catch(() => {
-      if (this.memo.get(key) === entry) this.memo.delete(key);
-    });
-    if (hit && age < staleMs) {
+    const entry: { at: number; value: Promise<unknown>; pending?: boolean } = { at: Date.now(), value: next, pending: true };
+    // Its age counts from when it was read, not when reading started (a slow read is fresh).
+    next.then(
+      () => {
+        entry.at = Date.now();
+        entry.pending = false;
+        this.refreshFailed.delete(key);
+      },
+      () => {
+        entry.pending = false;
+        if (this.memo.get(key) === entry) this.forget(key);
+      },
+    );
+    // (A hung read isn't stale-but-recent: it's replaced by a blocking read below.)
+    if (hit && !hit.pending && age < staleMs) {
       // Stale but recent: answer now, swap in the new value when it lands, unless the
       // entry was invalidated meanwhile (a review was just posted, say): then this
-      // result predates the change and must not replace the fresh one.
-      next.then(() => this.memo.get(key) === hit && this.memo.set(key, entry)).catch(() => {});
+      // result predates the change and must not replace the fresh one. Callers can
+      // tell the answer is being refreshed (`refreshing`), and ask again shortly.
+      this.refreshing.set(key, next);
+      this.refreshStarted.set(key, Date.now());
+      next
+        .then(
+          // (Only the latest refresh: one let go as hung may still land, later and older.)
+          () => this.memo.get(key) === hit && this.refreshing.get(key) === next && this.memo.set(key, entry),
+          // (Unless the key was forgotten meanwhile: its new entry has nothing to do with it.)
+          () => this.refreshing.get(key) === next && this.refreshFailed.set(key, Date.now()),
+        )
+        .finally(() => {
+          if (this.refreshing.get(key) !== next) return;
+          this.refreshing.delete(key);
+          this.refreshStarted.delete(key);
+        });
       return hit.value as Promise<T>;
     }
+    // A blocking read: any refresh of the old entry no longer matters.
+    this.refreshing.delete(key);
+    this.refreshStarted.delete(key);
     this.memo.set(key, entry);
     return next;
   }
 
+  /** Drops a cached read, and with it any note that it's being refreshed. */
+  private forget(key: string): void {
+    this.memo.delete(key);
+    this.refreshing.delete(key);
+    this.refreshFailed.delete(key);
+  }
+
+  /**
+   * A page asked for past the cache (a manual refresh, a page re-read after a change,
+   * a poll while checks run): read it again with its stack, the open-PR list and the
+   * stack lookups included (two small queries), but not the inbox: it isn't a change.
+   */
+  reread(ref: ItemRef): void {
+    this.forget(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
+    // Its stack's entries (checks running below it, say) are read again too. (Lookups
+    // are keyed by the other members, not the page: all of them go, one small query each.)
+    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/")) this.forget(key);
+    if (ref.kind === "pr") {
+      this.recentReads.delete(`pr/${ref.number}`);
+      this.recentReads.delete(`reviews/${ref.number}`);
+    }
+    // And the open-PR list it's built from (one quick query).
+    this.openPRs = null;
+  }
+
+  /**
+   * An explicit refresh: the PR list, stack lookups and stack members are read again
+   * (pages and the inbox are re-read by the requests that follow).
+   */
+  refreshAll(): void {
+    this.invalidate();
+    this.inboxFailedAt = -Infinity;
+    this.stackLinks.clear();
+    this.stackExtras.clear();
+    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/")) this.forget(key);
+  }
+
   /** Forget cached reads, e.g. after a comment or review changes them. */
   invalidate(ref?: ItemRef): void {
-    if (ref) this.memo.delete(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
+    if (ref) this.forget(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
     if (ref?.kind === "pr") {
       this.recentReads.delete(`pr/${ref.number}`);
       this.recentReads.delete(`reviews/${ref.number}`);
@@ -301,7 +416,7 @@ export class ReviewService {
     // The full inbox is kept and served until its replacement is ready: dropping it
     // would fall back to the quick list, whose missing checks read as "Open".
     this.inboxVersion++;
-    this.memo.delete("inbox-fast");
+    this.forget("inbox-fast");
     // Who's requested to review lives on the PR list, so that has to be read again too.
     this.openPRs = null;
   }
@@ -384,22 +499,57 @@ export class ReviewService {
   async inbox({ fresh = false } = {}): Promise<Inbox> {
     const full = this.memo.get("inbox");
     if (!full) {
+      // Asked for fresh: wait for the full one rather than answer with the quick list.
+      if (fresh) {
+        if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
+        return this.current((await this.refreshInbox(true)) ?? (await this.cached("inbox-fast", 5_000, () => this.loadInbox(false))));
+      }
       this.refreshInbox();
-      return this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
+      return this.current(await this.cached("inbox-fast", 5_000, () => this.loadInbox(false)));
     }
-    const stale = this.inboxBuiltFrom !== this.inboxVersion || Date.now() - full.at > (this.lowOnQuota() ? INBOX_FRESH_LOW_QUOTA_MS : INBOX_FRESH_MS);
-    if (fresh) return (await this.refreshInbox()) ?? (full.value as Promise<Inbox>);
+    const stale = this.inboxIncomplete || this.inboxBuiltFrom !== this.inboxVersion || Date.now() - full.at > (this.lowOnQuota() ? INBOX_FRESH_LOW_QUOTA_MS : INBOX_FRESH_MS);
+    if (fresh) {
+      // A rebuild that started before the latest change has its old state: wait for the next.
+      if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
+      return this.current((await this.refreshInbox(true)) ?? ((await full.value) as Inbox));
+    }
     if (stale) this.refreshInbox();
-    return full.value as Promise<Inbox>;
+    const inbox = this.current((await full.value) as Inbox);
+    return this.inboxRefresh && !this.lowOnQuota() ? { ...inbox, refreshing: true } : inbox;
+  }
+
+  /**
+   * An inbox as things are now: rows of PRs merged or closed since it was built drop out,
+   * and states are the newest known (see writes.ts). Cached inboxes are served through it.
+   */
+  private current(inbox: Inbox): Inbox {
+    const now = (item: InboxItem) => {
+      if (item.ref.kind !== "pr" || item.state === "local") return item;
+      const pr = this.writes.apply({ number: item.ref.number, state: item.state === "merged" || item.state === "closed" ? "closed" : "open", draft: item.state === "draft", merged_at: item.state === "merged" ? item.updatedAt : null, updated_at: item.updatedAt ?? undefined });
+      return { ...item, state: prState(pr) };
+    };
+    return {
+      ...inbox,
+      groups: inbox.groups.map((g) => ({ ...g, items: g.items.map(now).filter((i) => i.state === "open" || i.state === "draft" || i.state === "local") })),
+    };
   }
 
   /** Bumped by every change; a full inbox built from an older version is stale. */
   private inboxVersion = 0;
   private inboxBuiltFrom = -1;
   private inboxRefresh: Promise<Inbox | undefined> | null = null;
-  private refreshInbox(): Promise<Inbox | undefined> {
+  private inboxRefreshFrom = -1;
+  private inboxFailedAt = -Infinity;
+  /** The last full inbox lacks some checks (a push came during it): rebuilt at the next ask. */
+  private inboxIncomplete = false;
+  /** The head each PR last had an extra rebuild for: one per push, however long search lags. */
+  private inboxRebuiltFor = new Map<number, string>();
+  private refreshInbox(asked = false): Promise<Inbox | undefined> {
     if (this.inboxRefresh) return this.inboxRefresh;
+    // Failed moments ago (quota, outage): not again yet, unless someone asked for it.
+    if (!asked && Date.now() - this.inboxFailedAt < RETRY_FAILED_MS) return Promise.resolve(undefined);
     const version = this.inboxVersion;
+    this.inboxRefreshFrom = version;
     const next = this.loadInbox(true);
     this.inboxRefresh = next
       .then((inbox) => {
@@ -408,7 +558,10 @@ export class ReviewService {
         this.warmDetails(inbox);
         return inbox;
       })
-      .catch(() => undefined)
+      .catch(() => {
+        this.inboxFailedAt = Date.now();
+        return undefined;
+      })
       .finally(() => {
         this.inboxRefresh = null;
         // Something changed while this was being built: build again.
@@ -418,9 +571,12 @@ export class ReviewService {
   }
 
   private async loadInbox(enrich: boolean): Promise<Inbox> {
+    // (Set again by the GraphQL full pass if it misses checks; no other pass can.)
+    if (enrich) this.inboxIncomplete = false;
     // Over GraphQL the full inbox is the slower second pass (sizes and checks); the
     // quick one is the shared list of your PRs and review requests.
     // The full pass already has everything the quick list has, so it replaces it.
+    // (Both lists come through the newest states known: see writes.ts.)
     const prsP = enrich && this.graphql() && !this.searchUnreliable ? this.fullInboxGraphQL().catch(() => this.listOpenPRs()) : this.listOpenPRs();
     const [prs, refs, currentBranch] = await Promise.all([prsP, this.pile.git.getRefs(), this.pile.git.getCurrentBranch()]);
     const viewer = await this.viewer();
@@ -438,7 +594,10 @@ export class ReviewService {
     const yours = (pr: ListedPR) => !!viewer && (pr.user?.login === viewer.login || requestedFromYou(pr));
     const prItems =
       enrich || fromGraphQL
-        ? await mapPRs(prs, (pr) => (yours(pr) ? this.inboxItem(pr, viewer?.login ?? null, refs, currentBranch) : Promise.resolve(this.basicPRItem(pr))))
+        ? await mapPRs(prs, async (pr) =>
+            // A reused row keeps its old state: the state always comes from the PR as it is now.
+            yours(pr) ? { ...(await this.inboxItem(pr, viewer?.login ?? null, refs, currentBranch)), state: prState(pr) } : this.basicPRItem(pr),
+          )
         : prs.map((pr) => this.basicPRItem(pr));
     const positions = chainPositions(prs.map((pr) => ({ head: pr.head.ref, base: pr.base.ref })));
     for (const item of prItems) {
@@ -625,10 +784,14 @@ export class ReviewService {
   // ---------------------------------------------------------------------------
   // Detail
 
-  detail(ref: ItemRef): Promise<Detail> {
-    return ref.kind === "pr"
-      ? this.cached(`pr/${ref.number}`, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
-      : this.cached(`branch/${ref.name}`, 3_000, () => this.branchDetail(ref.name));
+  async detail(ref: ItemRef): Promise<Detail> {
+    const key = ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`;
+    const detail = await (ref.kind === "pr"
+      ? this.cached(key, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
+      : this.cached(key, 3_000, () => this.branchDetail(ref.name)));
+    // An older answer while a fresh one is read: the app asks again in a moment. (PR pages
+    // only: a branch page is re-read every few seconds anyway. Not while quota is low.)
+    return ref.kind === "pr" && this.refreshing.has(key) && !this.lowOnQuota() ? { ...detail, refreshing: true } : detail;
   }
 
   private async prDetail(number: number): Promise<Detail> {
@@ -709,6 +872,9 @@ export class ReviewService {
       context: Promise<[Awaited<ReturnType<ReviewService["viewer"]>>, Awaited<ReturnType<PileInstance["git"]["getRefs"]>>, string]>;
     },
   ): Promise<Detail> {
+    // The PR's own read can lag a draft/ready change for a moment: everything below
+    // (state, merge blockers, what you can do) works from the newest state known.
+    pr = this.writes.apply(pr);
     const { files, reviews, inline, checks } = got;
     const [stack, [viewer, refs, currentBranch]] = await Promise.all([this.prStack(pr), got.context]);
     const [timeline, local] = await Promise.all([
@@ -794,8 +960,15 @@ export class ReviewService {
     const needsApproval = (p: ListedPR | FullPR, decision: InboxItem["reviewDecision"]) =>
       githubDecision(p) === "REVIEW_REQUIRED" || (this.trunkReview && p.base.ref !== trunk && decision !== "approved");
     return mapLimit(entries, 4, async (entry) => {
-      const listed = entry.ref.kind === "pr" ? byNumber.get(entry.ref.number) : undefined;
+      const found = entry.ref.kind === "pr" ? byNumber.get(entry.ref.number) : undefined;
+      const listed = found && this.writes.apply(found);
+      // (Not found: perhaps a lookup has just shown it merged; the overlay knows.)
+      if (!listed && entry.ref.kind === "pr") return { ...entry, state: prState(this.writes.apply({ number: entry.ref.number, state: entry.state === "merged" || entry.state === "closed" ? "closed" : "open", draft: entry.state === "draft", merged_at: entry.state === "merged" ? new Date().toISOString() : null })) };
       if (!listed || entry.state === "merged" || entry.state === "closed") return entry;
+      // The state the blockers below are judged on (a timed read, through the overlay),
+      // rather than an untimed stack listing's. Merged or closed: nothing to judge.
+      entry = { ...entry, state: prState(listed) };
+      if (entry.state === "merged" || entry.state === "closed") return entry;
       const node = this.inboxNodes.get(listed.number) ?? this.stackNodes.get(listed.number);
       if (node) {
         // From the inbox query: no requests.
@@ -839,14 +1012,17 @@ export class ReviewService {
       if (this.graphql()) {
         const found = await prsByNumberGraphQL(this.octokit!, this.repo!, numbers).catch(() => null);
         if (found) {
-          return found.nodes.map((n) => {
-            this.stackNodes.set(n.number, n);
-            return listedFromNode(n, found.defaultBranch ?? "main") as unknown as ListedPR;
-          });
+          // Merged or closed ones teach the overlay (other reads may still say open), then drop out.
+          return this.writes.open(
+            found.nodes.map((n) => {
+              this.stackNodes.set(n.number, n);
+              return listedFromNode(n, found.defaultBranch ?? "main") as unknown as ListedPR;
+            }),
+          );
         }
       }
       const prs = await Promise.all(numbers.map((n) => this.octokit!.pulls.get({ ...this.repo!, pull_number: n }).then((r) => r.data as unknown as ListedPR, () => null)));
-      return prs.filter((p): p is ListedPR => !!p && p.state === "open");
+      return this.writes.open(prs.filter((p): p is ListedPR => !!p));
     });
   }
 
@@ -882,7 +1058,7 @@ export class ReviewService {
         title: e.title ?? titles.get(e.number) ?? `#${e.number}`,
         branch: e.head.ref,
         base: i === 0 ? pr.base.repo.default_branch : entries[i - 1].head.ref,
-        state: prState(e),
+        state: prState(this.writes.apply(e)),
         reviewDecision: null,
         isCurrent: e.number === pr.number,
       }));
@@ -939,15 +1115,19 @@ export class ReviewService {
       for (const p of tree) if (p.number !== pr.number && !this.inboxNodes.has(p.number)) this.stackExtras.set(p.number, p as ListedPR);
     }
     if (tree.length < 2) return [];
-    return tree.map((p) => ({
-      ref: { kind: "pr" as const, number: p.number },
-      title: p.title,
-      branch: p.head.ref,
-      base: p.base.ref,
-      state: prState(p),
-      reviewDecision: null,
-      isCurrent: p.number === pr.number,
-    }));
+    return tree.map((read) => {
+      // State and time from the same (newest known) read.
+      const p = this.writes.apply(read);
+      return {
+        ref: { kind: "pr" as const, number: p.number },
+        title: p.title,
+        branch: p.head.ref,
+        base: p.base.ref,
+        state: prState(p),
+        reviewDecision: null,
+        isCurrent: p.number === pr.number,
+      };
+    });
   }
 
   private async branchDetail(branch: string): Promise<Detail> {
@@ -1131,8 +1311,18 @@ export class ReviewService {
         // One atomic merge of everything below and including this PR.
         const result = await github.prs.mergeAsyncAndWait(number, info.method, { sha: detail.headSha });
         if (result.status === "enqueued") return { merged: [], queued: true };
-        const merged = new Set((await github.prs.getMergedInStack(native.number)).map((m) => m.number));
-        for (const entry of chain) if (tracked(entry.branch)) await cleanupMergedBranch(this.pile, github, entry.branch, trunk, false);
+        // GitHub says merged: every PR up to this one is (a read right after can still lag).
+        // Not finished yet: what a read shows merged is.
+        if (result.status === "merged") for (const n of numbers) this.writes.merged(n);
+        // (A read that fails after a merge GitHub confirmed doesn't undo it.)
+        const found = (await github.prs.getMergedInStack(native.number).catch(() => [])).map((m) => m.number);
+        const merged = new Set(result.status === "merged" ? [...numbers, ...found] : found);
+        for (const n of numbers) if (merged.has(n)) this.writes.merged(n);
+        for (const [i, entry] of chain.entries()) if (merged.has(numbers[i]) && tracked(entry.branch)) await cleanupMergedBranch(this.pile, github, entry.branch, trunk, false);
+        if (result.status !== "merged" && !merged.has(number)) {
+          const done = numbers.filter((n) => merged.has(n));
+          throw new Error(`GitHub hasn't finished the merge yet${done.length ? ` (${done.map((n) => `#${n}`).join(", ")} merged)` : ""}: refresh in a moment.`);
+        }
         return { merged: numbers.filter((n) => merged.has(n)), queued: false };
       }
 
@@ -1140,8 +1330,16 @@ export class ReviewService {
       for (const [i, entry] of chain.entries()) {
         const n = numbers[i];
         const { data: pr } = await this.octokit!.pulls.get({ ...this.repo!, pull_number: n });
-        await github.prs.merge(n, info.method);
+        // A merge queue may take it instead (or GitHub not finish yet): that's not merged
+        // (yet), nor are those above.
+        const outcome = await github.prs.merge(n, info.method);
+        if (outcome === "enqueued") return { merged, queued: true };
+        if (outcome === "pending") {
+          const before = merged.length ? ` (${merged.map((m) => `#${m}`).join(", ")} merged)` : "";
+          throw new Error(`GitHub hasn't finished merging #${n} yet${before}: refresh in a moment.`);
+        }
         merged.push(n);
+        this.writes.merged(n);
         // PRs that were based on the merged branch move onto its base.
         const children = (await this.octokit!.paginate(this.octokit!.pulls.list, { ...this.repo!, state: "open", base: entry.branch, per_page: 100 })) as ListedPR[];
         await Promise.all(children.map((child) => github.prs.update({ number: child.number, base: pr.base.ref })));
@@ -1153,7 +1351,9 @@ export class ReviewService {
     } finally {
       this.openPRs = null;
       this.stackLinks.clear();
-      this.memo.clear();
+      // Everything read may have changed. The full inbox stays until its rebuild (the
+      // version bump below) is ready: without it the quick list would read "Open".
+      for (const key of [...this.memo.keys()]) if (key !== "inbox") this.forget(key);
       this.inboxVersion++;
     }
   }
@@ -1291,16 +1491,45 @@ export class ReviewService {
     // Setting labels creates any that don't exist yet.
     if (labels) tasks.push(api.issues.setLabels({ ...repo, issue_number: number, labels }));
     if ((body !== undefined && !viaGh) || title !== undefined) tasks.push(api.pulls.update({ ...repo, pull_number: number, body: viaGh ? undefined : body, title }));
-    if (draft !== undefined) tasks.push(draft ? this.github!.prs.convertToDraft(number) : this.github!.prs.markReadyForReview(number));
-    try {
-      await Promise.all(tasks);
-    } catch (error) {
-      this.invalidate({ kind: "pr", number });
-      throw cleanGitHubError(error);
+    // GitHub's answer to the mutation itself: a read right after it can still say the old state.
+    let drafted: { draft: boolean; updatedAt: string } | undefined;
+    if (draft !== undefined) {
+      // One PR's draft changes run in order, so the last answer is the last change
+      // (GitHub's times are to the second: two quick toggles can't be told apart).
+      const before = this.draftChanges.get(number) ?? Promise.resolve();
+      const change = before
+        .catch(() => {})
+        .then(() => (draft ? this.github!.prs.convertToDraft(number) : this.github!.prs.markReadyForReview(number)))
+        .then((r) => {
+          // Recorded as soon as GitHub answers, in the order the changes ran.
+          drafted = r;
+          this.writes.draft(number, r.draft, r.updatedAt);
+        });
+      this.draftChanges.set(number, change);
+      change.finally(() => this.draftChanges.get(number) === change && this.draftChanges.delete(number)).catch(() => {});
+      tasks.push(change);
     }
-    if (labels) this.memo.delete("options");
-    this.invalidate({ kind: "pr", number });
+    // Every change is let finish: a draft/ready change that went through is recorded
+    // even when another part of the same edit (say, a label) was refused.
+    const failed = (await Promise.allSettled(tasks)).find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (labels) this.forget("options");
+    // Every page whose stack shows this PR has its old state (noted above, against
+    // GitHub's time, as reads lag the change): forget them.
+    if (drafted) {
+      this.changed(number);
+    } else {
+      this.invalidate({ kind: "pr", number });
+    }
+    if (failed) throw cleanGitHubError(failed.reason);
     return this.detail({ kind: "pr", number });
+  }
+
+  /** A change to one PR that other pages show too (stack entries): forget every PR page. Rare. */
+  private changed(number: number): void {
+    this.invalidate({ kind: "pr", number });
+    for (const key of [...this.memo.keys()]) {
+      if (key.startsWith("pr/") || key.startsWith("prs/") || key.startsWith("branch/")) this.forget(key);
+    }
   }
 
   /** Re-runs one GitHub Actions job, or every failed job on the PR's head commit. */
