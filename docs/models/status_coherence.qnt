@@ -42,7 +42,7 @@ module coherence {
   const KEPT_BY_ROLLUP: bool
 
   pure val LAG = 1    // the most a read trails GitHub (READ_LAG_MS, 5s)
-  pure val OURS = 2   // our own change stands this long over reads that differ (OURS_MS, 20s)
+  pure val OURS = 2   // our own change stands this long over reads that differ (OURS_MS, a minute)
   pure val HOLD = 3   // earlier code: our auto-merge change held a minute
   pure val KEPT = 3   // named checks kept a minute
   pure val MAXT = 8

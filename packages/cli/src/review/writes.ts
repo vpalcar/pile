@@ -131,7 +131,8 @@ export class Writes {
  * after ours) of when it was made. Modelled in docs/models/status_coherence.qnt.
  */
 export const READ_LAG_MS = 5_000;
-export const OURS_MS = UNTIMED_MS;
+/** Our own change: a minute, the most the inbox's search was taken to trail (auto_merge.qnt). */
+export const OURS_MS = 60_000;
 
 export class AutoMergeSeen<A extends object> {
   /**
