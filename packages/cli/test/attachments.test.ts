@@ -61,5 +61,7 @@ describe("gh, for uploads", () => {
     expect(await withGh(null, ghAttachProblem)).toMatchObject({ code: "GH_MISSING" });
     expect(await withGh(`echo "Usage: gh pr edit [flags]"`, ghAttachProblem)).toMatchObject({ code: "GH_TOO_OLD" });
     expect(await withGh(`echo "  -a, --attach file   Attach a file"`, ghAttachProblem)).toBeNull();
+    // A gh that fails to answer isn't called too old: the upload says what's wrong.
+    expect(await withGh(`exit 1`, ghAttachProblem)).toBeNull();
   });
 });

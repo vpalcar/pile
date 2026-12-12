@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { createPile } from "@pile/core";
 import { startReviewServer } from "../src/review/server.js";
 import { ReviewService } from "../src/review/service.js";
-import { chooseContent, leftLocal, usedAssets, videoLabels, withoutAssets } from "../src/utils/draft-submit.js";
+import { chooseContent, isUploadOf, leftLocal, usedAssets, videoLabels, withoutAssets } from "../src/utils/draft-submit.js";
 import { finishDraft, finishQueuedDraft, resumeDraft, uploadDraftAssets } from "../src/utils/draft-upload.js";
 import { DraftStore, type Draft } from "../src/utils/drafts.js";
 import { createCliRepo } from "./helpers.js";
@@ -144,6 +144,12 @@ describe("DraftStore", () => {
     slow.end(Buffer.alloc(5));
     const clip = await pending;
     expect(drafts.get("a").assets.map((f) => f.name)).toContain(clip.name);
+    // One left by a server that stopped mid-upload, quiet for minutes, doesn't keep it for good.
+    const stale = join(drafts.folder("a"), "assets", ".gone-123456.mp4.part");
+    writeFileSync(stale, "half");
+    expect(drafts.uploading("a")).toBe(true);
+    utimesSync(stale, new Date(Date.now() - 5 * 60_000), new Date(Date.now() - 5 * 60_000));
+    expect(drafts.uploading("a")).toBe(false);
     expect(drafts.removeIfUnchanged("a", drafts.get("a"))).toBe(true);
     expect(existsSync(drafts.folder("a"))).toBe(false);
   });
@@ -498,6 +504,24 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
     expect(outcome).toEqual({ used: true });
     expect(gh).toBe(0);
     expect(drafts.exists("a")).toBe(false);
+  });
+
+  it("takes gh's rewrite as an upload that went through, though pile was cut off before noting it", async () => {
+    const { drafts, seen, content } = await setup();
+    const name = seen.assets[0].name;
+    expect(isUploadOf("Look ![s](https://github.com/user-attachments/assets/9)", seen.body, seen.assets)).toBe(true);
+    expect(isUploadOf("Look [s](https://github.com/user-attachments/assets/9)", `Look ![s](./${name})`, seen.assets)).toBe(true);
+    expect(isUploadOf("Look ![s](https://github.com/user-attachments/assets/9) and more", seen.body, seen.assets)).toBe(false);
+    expect(isUploadOf("Look (edited)", seen.body, seen.assets)).toBe(false);
+    const rewritten = "Look ![s](https://github.com/user-attachments/assets/9)";
+    let gh = 0;
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen, content, pr: { number: 4, title: "T", body: rewritten }, repo: "o/r",
+      prs: { get: async () => ({ body: rewritten }), update: async () => {} },
+      upload: async () => (gh++, ""),
+    });
+    expect(outcome).toEqual({ used: true });
+    expect(gh).toBe(0);
   });
 
   it("doesn't put the draft's title back over one changed on GitHub since", async () => {

@@ -308,12 +308,15 @@ export function SubmitCommand({
           !!existingPR && !existingPR.merged && drafts.submitted(branch)?.pr === existingPR.number && drafts.exists(branch);
 
         // Files go up with gh: without it, stop before opening a PR that would lack them.
-        const needGh = plans.filter(({ branch, existingPR }) => (existingPR && !resuming(branch, existingPR) ? false : contentFor(branch).files > 0));
+        // (Not for a create that will only be queued, nor a resume whose files are up already.)
+        const needGh = plans.filter(({ branch, existingPR }) =>
+          unknown.has(branch) ? false : existingPR ? resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded && contentFor(branch).files > 0 : contentFor(branch).files > 0,
+        );
         if (needGh.length > 0) {
           const problem = await ghAttachProblem();
           if (problem) {
             const names = needGh.map((p) => p.branch).join(", ");
-            throw Object.assign(new Error(`${problem.message}: the draft for ${names} shows images or videos. No PR was opened for ${needGh.length === 1 ? "it" : "them"}, and the draft is kept`), {
+            throw Object.assign(new Error(`${problem.message}: the draft for ${names} shows images or videos. Nothing was opened or finished, and the draft is kept`), {
               code: problem.code,
               hint: `${problem.hint ?? ""} Then run \`pile submit\` again.`.trim(),
             });
@@ -376,8 +379,11 @@ export function SubmitCommand({
             } catch (prErr) {
               // Back online by the create, for a branch whose PR the lookup missed: that PR is the one.
               if (unknown.has(branch) && /already exists/i.test(prErr instanceof Error ? prErr.message : "")) {
-                const found = await github.prs.findByBranch(branch);
-                if (found) return { branch, prNumber: found.number, prUrl: found.html_url, created: false };
+                const found = await github.prs.findByBranch(branch).catch(() => null);
+                if (found) {
+                  if (found.base.ref !== baseBranch) await github.prs.update({ number: found.number, base: baseBranch });
+                  return { branch, prNumber: found.number, prUrl: found.html_url, created: false };
+                }
               }
               if (!isNetworkError(prErr)) throw prErr;
               pile.state.queueOperation({
@@ -400,6 +406,13 @@ export function SubmitCommand({
             }
           })
         );
+
+        // A create queued offline earlier for a branch that has its PR now is out of date: dropped,
+        // so \`pile sync\` doesn't act on it (its base and reviewers are from then).
+        const opened = new Set(outcomes.flatMap((o) => (o && !("operation" in o) ? [o.branch] : [])));
+        for (const op of pile.state.getPendingOps().operations) {
+          if (op.type === "create_pr" && opened.has((op.payload as { branch?: string }).branch ?? "")) pile.state.removeOperation(op.id);
+        }
 
         // Record results in stack order (state writes are synchronous git config calls)
         plans.forEach(({ branch, existingPR }, i) => {

@@ -579,7 +579,29 @@ describe("OfflineQueueProcessor: a queued create_pr", () => {
     } as never;
     const result = await new OfflineQueueProcessor({ prs, cache, maxRetries: 3 }).process(op({ branch: "a", title: "T", body: "B", base: "main", reviewers: ["bob"] }) as never, () => {}, () => {});
     expect(result.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true } });
-    // What the create asked for that an open PR can take: retargeted, reviewers asked.
-    expect(calls).toEqual([{ number: 7, base: "main" }, { n: 7, r: ["bob"] }]);
+    // Not retargeted to the base it was queued with (out of date by now, perhaps), nor asked again.
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("OfflineQueueProcessor: after an op goes through", () => {
+  it("runs the follow-up before the op leaves the queue, and a failing follow-up doesn't fail the op", async () => {
+    const order: string[] = [];
+    const prs = {
+      findByBranch: async () => null,
+      create: async () => ({ number: 5, title: "T", body: "B" }),
+    } as never;
+    const ops = { operations: ["1", "2"].map((id) => ({ id, type: "create_pr" as const, payload: { branch: `b${id}`, title: "T", body: "B", base: "main" }, createdAt: "", retries: 0 })) };
+    const result = await new OfflineQueueProcessor({ prs, cache: { cachePR: () => {} } as never, maxRetries: 3 }).process(
+      ops as never,
+      (id) => void order.push(`removed ${id}`),
+      () => {},
+      async (op, pr) => {
+        order.push(`finished ${op.id} #${pr?.number}`);
+        if (op.id === "2") throw new Error("upload failed");
+      },
+    );
+    expect(order).toEqual(["finished 1 #5", "removed 1", "finished 2 #5", "removed 2"]);
+    expect(result.processed).toBe(2);
   });
 });

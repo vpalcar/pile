@@ -34,7 +34,13 @@ export class OfflineQueueProcessor {
   async process(
     ops: PendingOps,
     onOperationComplete: (id: string, success: boolean) => void,
-    onOperationRetry: (id: string) => void
+    onOperationRetry: (id: string) => void,
+    /**
+     * Run for each op that went through, before it leaves the queue (a PR opened from a
+     * draft is finished from it here: cut off before that, the op is still queued and the
+     * next replay finds its PR). Its own failures are its own to report.
+     */
+    afterSuccess?: (operation: PendingOperation, pr: ProcessResult["results"][number]["pr"]) => Promise<void>
   ): Promise<ProcessResult> {
     const results: ProcessResult["results"] = [];
     let processed = 0;
@@ -55,6 +61,7 @@ export class OfflineQueueProcessor {
         const pr = await this.processOperation(op);
         processed++;
         results.push({ operation: op, success: true, ...(pr ? { pr } : {}) });
+        await afterSuccess?.(op, pr ?? undefined).catch(() => {});
         onOperationComplete(op.id, true);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -111,14 +118,10 @@ export class OfflineQueueProcessor {
     // Queued while GitHub couldn't be asked whether the branch had a PR: if it has, that's the one.
     const open = await this.prs.findByBranch(payload.branch as string);
     if (open) {
-      // It still gets what the create asked for that an open PR can take: its base and reviewers.
-      const base = payload.base as string | undefined;
-      const now = base && open.base.ref !== base ? await this.prs.update({ number: open.number, base }) : open;
-      if (payload.reviewers && Array.isArray(payload.reviewers) && payload.reviewers.length > 0) {
-        await this.prs.requestReviewers(open.number, payload.reviewers as string[]);
-      }
-      this.cache.cachePR(now);
-      return { number: now.number, title: now.title, body: now.body, existed: true };
+      // Left alone: the queue's base and reviewers are from when it was queued, and may be
+      // out of date (\`pile submit\` sets the base from the stack as it is now).
+      this.cache.cachePR(open);
+      return { number: open.number, title: open.title, body: open.body, existed: true };
     }
     const pr = await this.prs.create({
       title: payload.title as string,

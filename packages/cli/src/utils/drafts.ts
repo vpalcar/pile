@@ -49,6 +49,9 @@ export interface Submitted {
   sent?: string;
 }
 
+/** A partial upload not written to for this long has stopped (its server went away). */
+const STALLED_UPLOAD_MS = 2 * 60_000;
+
 /** File names we create: no separators, no leading dot, so they can't point outside the assets folder. */
 const ASSET_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,120}$/;
 
@@ -170,10 +173,21 @@ export class DraftStore {
     return true;
   }
 
-  /** Whether a file is still going up into the draft. */
-  uploading(branch: string): boolean {
+  /**
+   * Whether a file is still going up into the draft: a partial file written to lately. One
+   * left by a server that stopped mid-upload goes quiet, and doesn't keep the draft for good.
+   */
+  uploading(branch: string, now = Date.now()): boolean {
+    const dir = this.assetsDir(branch);
     try {
-      return readdirSync(this.assetsDir(branch)).some((name) => name.startsWith(".") && name.endsWith(".part"));
+      return readdirSync(dir).some((name) => {
+        if (!name.startsWith(".") || !name.endsWith(".part")) return false;
+        try {
+          return now - statSync(join(dir, name)).mtimeMs < STALLED_UPLOAD_MS;
+        } catch {
+          return false; // done (or gone) since the listing
+        }
+      });
     } catch {
       return false;
     }

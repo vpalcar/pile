@@ -1,5 +1,5 @@
 import { ghWithAttachments, videosAsPlayers } from "../review/attachments.js";
-import { chooseContent, leftLocal, usedAssets, videoLabels, type PRContent } from "./draft-submit.js";
+import { chooseContent, isUploadOf, leftLocal, usedAssets, videoLabels, type PRContent } from "./draft-submit.js";
 import type { Draft, DraftStore } from "./drafts.js";
 
 export interface DraftUploadDeps {
@@ -195,13 +195,17 @@ export async function resumeDraft(
   if (!mark || mark.pr !== pr.number) return null;
   // (Edited on GitHub since: rewriting it with the draft would undo that. Once gh has
   // uploaded the files, the description is its rewrite: only the read back is left.)
-  if (!mark.uploaded && (pr.body ?? "") !== mark.body) {
+  // (gh's rewrite of the draft is an upload that went through, though pile was cut off
+  // before it could note so.)
+  const uploaded = !!mark.uploaded || ((pr.body ?? "") !== mark.body && isUploadOf(pr.body ?? "", options.seen.body, options.seen.assets));
+  if (!uploaded && (pr.body ?? "") !== mark.body) {
     return { used: false, kept: `#${pr.number}'s description was changed after pile opened it, so the rest of the draft wasn't added; add it on GitHub. The draft is kept in ${drafts.folder(branch)}` };
   }
   // (The files went up with the description of that day: one edited since isn't on the PR.)
   if (mark.uploaded && options.seen.body !== mark.sent) {
+    drafts.unmarkSubmitted(branch); // (said once: nothing a later submit can do about it)
     return { used: false, kept: `the draft's description was changed after its files went up to #${pr.number}, so the changes aren't on the PR; add them on GitHub. The draft is kept in ${drafts.folder(branch)}` };
   }
-  const resume = { uploaded: !!mark.uploaded, titleChanged: mark.title !== undefined && pr.title !== mark.title, openedWith: mark.body };
+  const resume = { uploaded, titleChanged: mark.title !== undefined && pr.title !== mark.title, openedWith: mark.body };
   return finishDraft({ ...options, posted: { title: pr.title, body: pr.body ?? "" }, number: pr.number, resume });
 }

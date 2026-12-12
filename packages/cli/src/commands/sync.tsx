@@ -130,6 +130,10 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
             maxRetries: 3,
           });
 
+          // A PR queued from a draft is finished from it as soon as it's open (its files, and
+          // what changed since), before its op leaves the queue.
+          const draftStore = new DraftStore(await pile.git.getRepoRoot());
+          const finished: NonNullable<QueueResult["drafts"]> = [];
           const queueProcessResult = await processor.process(
             pile.state.getPendingOps(),
             (id, success) => {
@@ -139,23 +143,24 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
             },
             (id) => {
               pile.state.incrementOperationRetry(id);
+            },
+            async (operation, pr) => {
+              if (!pr || operation.type !== "create_pr") return;
+              const branch = String((operation.payload as { branch?: unknown }).branch ?? "");
+              try {
+                const done = await finishQueuedDraft({
+                  drafts: draftStore,
+                  payload: operation.payload as Record<string, unknown>,
+                  pr,
+                  repo: `${github.client.repoOwner}/${github.client.repoName}`,
+                  prs: github.prs,
+                });
+                if (done) finished.push({ branch: done.branch, pr: pr.number, draft: done.outcome });
+              } catch (error) {
+                finished.push({ branch, pr: pr.number, draft: { used: false, kept: `${error instanceof Error ? error.message : String(error)}; the draft is kept in ${draftStore.folder(branch)}` } });
+              }
             }
           );
-
-          // A PR queued from a draft is finished from it now: its files, and what changed since.
-          const draftStore = new DraftStore(await pile.git.getRepoRoot());
-          const finished: NonNullable<QueueResult["drafts"]> = [];
-          for (const { operation, success, pr } of queueProcessResult.results) {
-            if (!success || !pr || operation.type !== "create_pr") continue;
-            const done = await finishQueuedDraft({
-              drafts: draftStore,
-              payload: operation.payload as Record<string, unknown>,
-              pr,
-              repo: `${github.client.repoOwner}/${github.client.repoName}`,
-              prs: github.prs,
-            });
-            if (done) finished.push({ branch: done.branch, pr: pr.number, draft: done.outcome });
-          }
 
           queue = {
             processed: queueProcessResult.processed,
@@ -344,7 +349,7 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
                   </Text>
                 )}
                 {queueResult.drafts?.map((d) => (
-                  <Text key={d.branch} color={d.draft.kept ? "yellow" : "green"}>
+                  <Text key={`${d.branch}-${d.pr}`} color={d.draft.kept ? "yellow" : "green"}>
                     {"  "}
                     {d.draft.kept ? `! #${d.pr} (${d.branch}): ${d.draft.kept}` : `✓ #${d.pr} (${d.branch}) has its draft`}
                   </Text>

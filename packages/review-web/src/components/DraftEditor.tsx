@@ -48,12 +48,39 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const rev = useRef("");
   const uploads = useRef(0);
 
+  // Text this tab couldn't save (a conflict, a failed save) when it left the draft is kept
+  // in the browser, and offered again the next time the draft opens here.
+  const stashKey = `pile-draft-unsaved:${branch}`;
+  const stash = () => {
+    try {
+      localStorage.setItem(stashKey, JSON.stringify(wanted()));
+    } catch {
+      // (Storage off: nothing more to do.)
+    }
+  };
+  const unstash = () => {
+    try {
+      localStorage.removeItem(stashKey);
+    } catch {
+      // (Storage off.)
+    }
+  };
+  const stashed = (): { title: string; body: string } | null => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(stashKey) ?? "null") as { title?: unknown; body?: unknown } | null;
+      return kept && typeof kept.title === "string" && typeof kept.body === "string" ? { title: kept.title, body: kept.body } : null;
+    } catch {
+      return null;
+    }
+  };
+
   /** Shows `draft` as the saved state, replacing what this tab has. */
   const adopt = (draft: Draft) => {
     saved.current = latest.current = { title: draft.title, body: draft.body };
     rev.current = draft.rev;
     failed.current = false;
     conflicted.current = false;
+    unstash();
     setConflict(false);
     setTitle(draft.title);
     setText(draft.body);
@@ -67,7 +94,18 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
       .draft(branch)
       .then((draft: Draft) => {
         if (!live) return;
+        // Left unsaved here last time, and not what's saved: offered as this tab's version.
+        const kept = stashed();
         adopt(draft);
+        if (kept && (kept.title !== draft.title || kept.body !== draft.body)) {
+          latest.current = kept;
+          setTitle(kept.title);
+          setText(kept.body);
+          failed.current = true;
+          conflicted.current = true;
+          setConflict(true);
+          stateRef.current("conflict");
+        } else if (kept) unstash();
         setLoaded(true);
       })
       .catch((error: Error) => live && setLoadError(error.message));
@@ -101,6 +139,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           saved.current = next;
           rev.current = draft.rev;
           failed.current = false;
+          if (next.title === wanted().title && next.body === wanted().body) unstash();
         })
         .catch((error: Error) => {
           failed.current = true;
@@ -155,7 +194,11 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   // The last edit goes out when the page closes or another branch opens, and when the tab is
   // left; a tab coming back shows what another tab saved meanwhile, unless it has edits of its own.
   useEffect(() => {
-    const closing = () => void flush(true);
+    const unsavedText = () => failed.current || conflicted.current || wanted().title !== saved.current.title || wanted().body !== saved.current.body;
+    const closing = () => {
+      if (unsavedText()) stash();
+      void flush(true);
+    };
     const visibility = () => {
       if (document.visibilityState === "hidden") return void flush(true);
       const clean = () =>
@@ -184,6 +227,8 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
       window.removeEventListener("pagehide", closing);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("focus", visibility);
+      // (Another branch opened: kept here until saved, which a conflict holds back.)
+      if (unsavedText()) stash();
       void flush();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

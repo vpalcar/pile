@@ -161,6 +161,8 @@ export function ghAttachProblem(): Promise<ReviewError | null> {
       if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
         return resolve(new ReviewError(501, "GH_MISSING", "Uploading images and videos needs the GitHub CLI", "Install gh 2.99 or later (https://cli.github.com) and run `gh auth login`."));
       }
+      // (gh there but failing to answer, a timeout say: the upload itself will say what's wrong.)
+      if (error) return resolve(null);
       if (!/--attach\b/.test(stdout)) {
         return resolve(new ReviewError(501, "GH_TOO_OLD", "Uploading images and videos needs gh 2.99 or later", "Update the GitHub CLI (for example `brew upgrade gh`)."));
       }

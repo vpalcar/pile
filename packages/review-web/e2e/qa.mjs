@@ -1204,6 +1204,12 @@ await check("draft: two tabs on one draft: a tab coming back shows the other's t
   // Closing now would lose this tab's text: the browser asks first. Once saved, it doesn't.
   const asks = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
   expect(await asks(), "asks before closing with a refused save");
+  // Opening another branch and coming back: this tab's text is still there, still asking.
+  await page.goto(`${server.url}/#/branch/spike%2Fparser`);
+  await page.waitForSelector("[data-draft-editor]");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "Title from tab 1", "kept across branches");
   // Keeping this tab's version saves it over the other, on purpose.
   await page.click("[data-draft-keep-mine]");
   await page.waitForSelector("[data-draft-state=saved]");

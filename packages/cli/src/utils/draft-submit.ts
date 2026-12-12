@@ -50,3 +50,18 @@ export function leftLocal(body: string, assets: DraftAsset[]): string[] {
 export function videoLabels(body: string, videos: string[]): string[] {
   return videos.flatMap((name) => [...body.matchAll(new RegExp(`!\\[([^\\]]*)\\]\\(\\./${escape(name)}\\)`, "g"))].map((m) => m[1]));
 }
+
+const UPLOADED = /!?\[([^\]]*)\]\(https:\/\/github\.com\/user-attachments\/assets\/[^)\s]+\)/g;
+
+/**
+ * Whether `prBody` is gh's rewrite of `draftBody`: the same text, with each of the draft's
+ * files (`./name`) swapped for an uploaded asset, as an image or (a video) a link. Tells
+ * an upload that went through, from a description someone changed on GitHub.
+ */
+export function isUploadOf(prBody: string, draftBody: string, assets: DraftAsset[]): boolean {
+  const used = usedAssets(draftBody, assets);
+  if (used.length === 0) return false;
+  let local = draftBody;
+  for (const { name } of used) local = local.replace(new RegExp(`!?\\[([^\\]]*)\\]\\(\\./${escape(name)}\\)`, "g"), "[$1](@)");
+  return prBody.replace(UPLOADED, "[$1](@)") === local;
+}
