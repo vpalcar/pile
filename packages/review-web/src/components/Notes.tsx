@@ -38,7 +38,15 @@ export function NotesProvider({ detail, currentBranch, children }: { detail: Det
   const toast = useToast();
   const key = keys.notes(detail.branch);
   // The agent answers through `pile notes`, outside the app: poll so replies show up live.
-  const { data: notes = [] } = useQuery({ queryKey: key, queryFn: () => api.notes(detail.branch), staleTime: 2_000, refetchInterval: 4_000 });
+  // (Not while a change is on its way: a poll sent then could read the file before the
+  // change is written and show the note as it was until the next one.)
+  const writeKey = ["notes-write", detail.branch];
+  const { data: notes = [] } = useQuery({
+    queryKey: key,
+    queryFn: () => api.notes(detail.branch),
+    staleTime: 2_000,
+    refetchInterval: () => (queryClient.isMutating({ mutationKey: writeKey }) ? false : 4_000),
+  });
   const seen = useRef<Map<string, number> | null>(null);
   useEffect(() => {
     const replies = new Map(notes.map((n) => [n.id, n.replies?.filter((r) => r.author === "agent").length ?? 0]));
@@ -59,41 +67,46 @@ export function NotesProvider({ detail, currentBranch, children }: { detail: Det
   }, [notes, toast]);
   const github = detail.number !== null && detail.can.comment;
   const [target, setTarget] = useState<CommentTarget>(github && detail.can.review ? "github" : "agent");
-  const refresh = () => queryClient.invalidateQueries({ queryKey: key });
   const fail = (error: Error) => toast(<span className="text-bad">{error.message}</span>, { key: "note" });
+  // Every change to the notes: a poll already on its way may have read the file before
+  // the change was written, so it's cancelled first (and the list read again after),
+  // or it lands later and puts the old text back. The server's answer is shown as soon
+  // as it comes. `optimistic` shows the change before that.
+  const useWrite = <V,>(write: (v: V) => Promise<AgentNote | null>, optimistic?: (all: AgentNote[], v: V) => AgentNote[], adds = false) =>
+    useMutation({
+      mutationKey: writeKey,
+      mutationFn: write,
+      onMutate: async (v: V) => {
+        await queryClient.cancelQueries({ queryKey: key });
+        if (optimistic) queryClient.setQueryData<AgentNote[]>(key, (all = []) => optimistic(all, v));
+      },
+      // (Only a new note is added: one deleted meanwhile stays deleted.)
+      onSuccess: (note: AgentNote | null) => {
+        if (note)
+          queryClient.setQueryData<AgentNote[]>(key, (all = []) =>
+            all.some((n) => n.id === note.id) ? all.map((n) => (n.id === note.id ? note : n)) : adds ? [...all, note] : all,
+          );
+      },
+      onError: fail,
+      // (Not awaited: the composer is done once the server has answered.)
+      // (Only after the last of several changes on their way: an earlier one's read
+      // could reach the server before a later one is written.)
+      onSettled: () => {
+        if (queryClient.isMutating({ mutationKey: writeKey }) <= 1) void queryClient.invalidateQueries({ queryKey: key });
+      },
+    });
 
-  const add = useMutation({
-    mutationFn: (note: Parameters<NotesApi["add"]>[0]) => api.addNote({ ref: detail.ref, ...note }),
-    onSuccess: (note) => {
-      queryClient.setQueryData<AgentNote[]>(key, (all = []) => [...all, note]);
-      toast(
-        <>
-          <Bot size={14} className="text-merged" /> Note saved for your agent
-        </>,
-        { key: "note" },
-      );
-    },
-    onError: fail,
-  });
-  const update = useMutation({
-    mutationFn: ({ id, done }: { id: string; done: boolean }) => api.updateNote(id, { done }),
-    onMutate: ({ id, done }) => queryClient.setQueryData<AgentNote[]>(key, (all = []) => all.map((n) => (n.id === id ? { ...n, done } : n))),
-    onError: fail,
-    onSettled: refresh,
-  });
-  const edit = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: string }) => api.updateNote(id, { body }),
-    onMutate: () => queryClient.cancelQueries({ queryKey: key }),
-    onSuccess: (note) => queryClient.setQueryData<AgentNote[]>(key, (all = []) => all.map((n) => (n.id === note.id ? note : n))),
-    onError: fail,
-    onSettled: refresh,
-  });
-  const remove = useMutation({
-    mutationFn: (id: string) => api.removeNote(id),
-    onMutate: (id) => queryClient.setQueryData<AgentNote[]>(key, (all = []) => all.filter((n) => n.id !== id)),
-    onError: fail,
-    onSettled: refresh,
-  });
+  const add = useWrite((note: Parameters<NotesApi["add"]>[0]) => api.addNote({ ref: detail.ref, ...note }), undefined, true);
+  const update = useWrite(
+    ({ id, done }: { id: string; done: boolean }) => api.updateNote(id, { done }),
+    (all, { id, done }) => all.map((n) => (n.id === id ? { ...n, done } : n)),
+  );
+  const edit = useWrite(({ id, body }: { id: string; body: string }) => api.updateNote(id, { body }));
+  const reply = useWrite(({ id, body }: { id: string; body: string }) => api.replyToNote(id, body));
+  const remove = useWrite(
+    (id: string) => api.removeNote(id).then(() => null),
+    (all, id) => all.filter((n) => n.id !== id),
+  );
 
   const value = useMemo<NotesApi>(
     () => ({
@@ -102,15 +115,17 @@ export function NotesProvider({ detail, currentBranch, children }: { detail: Det
       target: github ? target : "agent",
       setTarget,
       command: currentBranch === detail.branch ? "pile notes" : `pile notes --branch ${detail.branch}`,
-      add: (note) => add.mutateAsync(note).then(() => {}),
-      reply: (id, body) =>
-        api.replyToNote(id, body).then((note) => {
-          queryClient.setQueryData<AgentNote[]>(key, (all = []) => all.map((n) => (n.id === id ? note : n)));
-        }, (error) => {
-          // The composer keeps the text when this throws.
-          fail(error);
-          throw error;
-        }),
+      // (These throw on failure, after the toast: the composer keeps the text.)
+      add: (note) =>
+        add.mutateAsync(note).then(() =>
+          toast(
+            <>
+              <Bot size={14} className="text-merged" /> Note saved for your agent
+            </>,
+            { key: "note" },
+          ),
+        ),
+      reply: (id, body) => reply.mutateAsync({ id, body }).then(() => {}),
       edit: (id, body) => edit.mutateAsync({ id, body }).then(() => {}),
       setDone: (id, done) => update.mutate({ id, done }),
       remove: (id) => remove.mutate(id),

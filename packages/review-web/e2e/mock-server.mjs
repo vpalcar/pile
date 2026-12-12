@@ -91,6 +91,7 @@ export function startMockServer(port = 0) {
     const path = url.pathname;
 
     if (path === "/__calls") return json(res, 200, state.calls);
+    if (path === "/__notes-reads") return json(res, 200, { started: state.notesReadsStarted ?? 0 });
     if (path === "/__media") return json(res, 200, { requests: state.mediaRequests ?? 0, rejected: state.mediaRejected ?? 0, picRequests: state.picRequests ?? 0, picRejected: state.picRejected ?? 0 });
     // A video behind a short-lived signature, as GitHub serves private repos' uploads: a
     // jwt whose exp has passed gets 403, and responses come in small ranges so playback
@@ -156,7 +157,7 @@ export function startMockServer(port = 0) {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
       // (revoke: every signature handed out so far runs out, now.)
       if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0 });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0, notesReadDelay: 0, notesReadsStarted: 0 });
       return json(res, 200, { ok: true });
     }
 
@@ -287,7 +288,16 @@ export function startMockServer(port = 0) {
         const flaky = { ref: { kind: "pr", number: 150 }, id: "pr-150", title: "Flaky e2e on Safari", branch: "ci/safari-flake", base: "main", author: { login: "zoe", avatarUrl: null }, state: "open", updatedAt: new Date().toISOString(), additions: null, deletions: null, reviewDecision: null, checks: null, stack: null, local: null, url: "https://github.com/acme/web/pull/150", comments: 0 };
         return json(res, 200, "safari".includes(q) || q.includes("safari") ? [flaky] : []);
       }
-      if (api === "/notes" && req.method === "GET") return json(res, 200, state.notes.filter((n) => n.branch === url.searchParams.get("branch")));
+      if (api === "/notes" && req.method === "GET") {
+        // The file is read now; the answer can take a while (/__state?notesReadDelay=MS),
+        // so a write can land in between, as with a slow disk or a busy server.
+        const read = JSON.parse(JSON.stringify(state.notes.filter((n) => n.branch === url.searchParams.get("branch"))));
+        if (state.notesReadDelay) {
+          state.notesReadsStarted = (state.notesReadsStarted ?? 0) + 1;
+          await new Promise((r) => setTimeout(r, state.notesReadDelay));
+        }
+        return json(res, 200, read);
+      }
       if (api === "/notes" && req.method === "POST") {
         const body = await readBody(req);
         state.calls.push({ type: "note", ...body });

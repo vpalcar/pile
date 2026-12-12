@@ -827,7 +827,8 @@ function Thread(props: {
           />
         </div>
       ) : (
-        hasComments &&
+        // (Notes have their own Reply: a second one here would add another note instead.)
+        props.comments.length + props.pending.length > 0 &&
         !props.readOnly && (
           <div className="border-t border-line p-1.5">
             <Button variant="ghost" size="sm" onClick={() => setReplying(true)}>

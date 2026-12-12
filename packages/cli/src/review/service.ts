@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
 import type { Octokit } from "@octokit/rest";
-import { mapLimit, type PileInstance } from "@pile/core";
+import { mapLimit, NotesBusyError, type PileInstance } from "@pile/core";
 import { AUTO_MERGE_OFF, blockingReasons, disableAutoMerge, enableAutoMerge, fetchRequiredChecks, isGraphQLUnavailable, mergeWarnings, PileGitHubError, type GitHubInstance, type MergeSignals } from "@pile/github";
 import type {
   AutoMerge,
@@ -160,6 +160,8 @@ export class ReviewService {
     this.octokit = github?.client.api ?? null;
     this.repo = github ? { owner: github.client.repoOwner, repo: github.client.repoName } : null;
     if (this.octokit) enableEtagCache(this.octokit, options.cacheFile);
+    // (The lock wait blocks the server: briefly, then the note change answers busy.)
+    pile.notes.lockWaitMs = NOTES_LOCK_WAIT_MS;
   }
 
   /** Who you are: from the inbox query when GraphQL is in use, otherwise REST. */
@@ -1717,10 +1719,17 @@ export class ReviewService {
     const detail = await this.detail(request.ref);
     let code: string[] = [];
     let codeStart: number | null = null;
+    let oldPath: string | undefined;
     if (request.path && request.line) {
-      // The old side reads the file as it was before the change.
-      const ref = request.side === "LEFT" ? detail.baseSha : detail.headSha;
-      const lines = await this.file(ref, request.path).then((f) => f.lines).catch(() => [] as string[]);
+      // The old side reads the file where the diff was taken from: the merge base, not
+      // the base's tip, which may have moved on since. A renamed file, under its old name.
+      const left = request.side === "LEFT";
+      const ref = left ? await this.diffBase(detail) : detail.headSha;
+      const file = detail.files.find((f) => f.path === request.path);
+      // (A copy's source is still there under its name: only a rename moves it.)
+      oldPath = left && file?.status === "renamed" ? (file.previousPath ?? undefined) : undefined;
+      const path = oldPath ?? request.path;
+      const lines = ref ? await this.file(ref, path).then((f) => f.lines).catch(() => [] as string[]) : [];
       if (lines.length) {
         codeStart = Math.max(1, request.line - 2);
         code = lines.slice(codeStart - 1, Math.min(lines.length, request.line + 2));
@@ -1733,13 +1742,31 @@ export class ReviewService {
         path: request.path ?? null,
         line: request.line ?? null,
         side: request.path ? (request.side ?? "RIGHT") : null,
+        ...(oldPath && oldPath !== request.path && { oldPath }),
         commit: detail.headSha,
         code,
         codeStart,
         body: request.body,
       });
     } catch (error) {
-      throw new ReviewError(400, "EMPTY_NOTE", (error as Error).message);
+      throw noteError(error, "EMPTY_NOTE");
+    }
+  }
+
+  /**
+   * The commit a PR's diff starts from: the merge base of its head and base, here or
+   * (head not fetched) as GitHub's compare reports it, a read. A local branch's
+   * `baseSha` is that already. null when neither knows: no snippet beats a wrong one.
+   */
+  private async diffBase(detail: Detail): Promise<string | null> {
+    if (detail.number === null) return detail.baseSha;
+    const local = await this.mergeBaseOf(detail.headSha, detail.baseSha);
+    if (local || !this.octokit || !this.repo) return local;
+    try {
+      const { data } = await this.octokit.repos.compareCommitsWithBasehead({ ...this.repo, basehead: `${detail.baseSha}...${detail.headSha}`, per_page: 1 });
+      return data.merge_base_commit?.sha ?? null;
+    } catch {
+      return null;
     }
   }
 
@@ -1749,9 +1776,10 @@ export class ReviewService {
     const body = change.body?.trim();
     if (change.body !== undefined && !body) throw new ReviewError(400, "EMPTY_NOTE", "A note needs some text");
     try {
-      return this.pile.notes.update(id, { ...(body && { body, done: false }), ...(change.done !== undefined && { done: !!change.done }) });
+      // (A new text reopens the note; the same text again changes nothing.)
+      return this.pile.notes.update(id, { ...(body && { body }), ...(change.done !== undefined && { done: !!change.done }) }, { byReviewer: true });
     } catch (error) {
-      throw new ReviewError(404, "NOTE_NOT_FOUND", (error as Error).message);
+      throw noteError(error);
     }
   }
 
@@ -1760,8 +1788,7 @@ export class ReviewService {
     try {
       return this.pile.notes.reply(id, "reviewer", body);
     } catch (error) {
-      const message = (error as Error).message;
-      throw /No note/.test(message) ? new ReviewError(404, "NOTE_NOT_FOUND", message) : new ReviewError(400, "EMPTY_REPLY", message);
+      throw noteError(error, "EMPTY_REPLY");
     }
   }
 
@@ -1769,7 +1796,7 @@ export class ReviewService {
     try {
       this.pile.notes.remove(id);
     } catch (error) {
-      throw new ReviewError(404, "NOTE_NOT_FOUND", (error as Error).message);
+      throw noteError(error);
     }
   }
 
@@ -2128,4 +2155,15 @@ function inboxChecks(summary: ChecksSummary | null, node: InboxNode, required: S
   // they can't be read, GitHub says UNSTABLE for any failing check.)
   const passing = !!required?.size && node.baseRefName === trunk && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(node.mergeStateStatus ?? "");
   return passing ? { ...summary, required: { failing: [], waiting: [] } } : summary;
+}
+
+const NOTES_LOCK_WAIT_MS = 250;
+
+/** What the notes store threw, as an answer: busy (try again), no such note, or no text. */
+function noteError(error: unknown, empty?: "EMPTY_NOTE" | "EMPTY_REPLY"): Error {
+  const message = (error as Error).message;
+  if (error instanceof NotesBusyError) return new ReviewError(503, "NOTES_BUSY", message);
+  if (/No note with id/.test(message)) return new ReviewError(404, "NOTE_NOT_FOUND", message);
+  if (empty && /needs some text/.test(message)) return new ReviewError(400, empty, message);
+  return error as Error;
 }
