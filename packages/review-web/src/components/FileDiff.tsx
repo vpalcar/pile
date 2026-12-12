@@ -12,7 +12,7 @@ import { Markdown } from "./Markdown";
 
 
 /** Files longer than this are highlighted hunk by hunk (a whole one would be slow). */
-const WHOLE_FILE_MAX_LINES = 5000;
+const WHOLE_FILE_MAX_LINES = 3000;
 const WHOLE_FILE_MAX_CHARS = 300_000;
 /** The same in bytes, for the server (multi-byte text is longer in bytes). */
 const WHOLE_FILE_MAX_BYTES = 2 * WHOLE_FILE_MAX_CHARS;
@@ -40,10 +40,15 @@ function hunkSpans(hunks: Hunk[], side: "old" | "new", window: number): Array<[n
   return spans;
 }
 
+const idle = () =>
+  new Promise<void>((resolve) => (typeof requestIdleCallback === "function" ? requestIdleCallback(() => resolve(), { timeout: 200 }) : setTimeout(resolve, 0)));
+
 /** Tokens by line number for those ranges of a file; null if the highlighter can't. */
 async function highlightSpans(lines: string[], spans: Array<[number, number]>, lang: string | null): Promise<Map<number, Token[]> | null> {
   const map = new Map<number, Token[]>();
   for (const [from, to] of spans) {
+    // (Between frames: several files near the viewport don't block one another.)
+    await idle();
     const tokens = await highlightLines(lines.slice(from - 1, to), lang);
     if (!tokens) return null;
     tokens.forEach((t, i) => map.set(from + i, t));
@@ -313,7 +318,8 @@ function DiffBody(props: Props) {
       readWholeFile(sha, path, side === "old" ? headSha : undefined).then((lines) => (lines && fitsWhole(lines) && agreesWithPatch(hunks, lines, side) ? lines : null));
     void Promise.all([read(baseSha, file.previousPath ?? file.path, "old"), read(headSha, file.path, "new")]).then(([oldLines, newLines]) => {
       if (cancelled) return;
-      setWhole({ hunks, baseSha, headSha, old: oldLines, new: newLines });
+      // (Nothing to use: no new state, so nothing is highlighted again for it.)
+      if (oldLines || newLines) setWhole({ hunks, baseSha, headSha, old: oldLines, new: newLines });
       setWaited(true);
     });
     return () => {
