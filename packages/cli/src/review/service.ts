@@ -201,10 +201,13 @@ export class ReviewService {
       // A PR already known in a newer version (read since this query started) keeps it.
       this.inboxNodes = new Map(nodes.map((n) => {
         const known = this.inboxNodes.get(n.number);
-        // (A newer quick read has no checks or sizes: those come from this one.)
-        return [n.number, known && known.updatedAt > n.updatedAt ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: known.commits ?? n.commits } : n];
+        // (A newer quick read has no checks or sizes: those come from this one, when it's
+        // of the same head commit.)
+        if (!known || known.updatedAt <= n.updatedAt) return [n.number, n];
+        const sameHead = known.headRefOid === n.headRefOid;
+        return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: known.commits ?? n.commits } : known];
       }));
-      const listed = nodes.map((n) => listedFromNode(n, defaultBranch) as unknown as ListedPR);
+      const listed = nodes.map((n) => listedFromNode(this.inboxNodes.get(n.number) ?? n, defaultBranch) as unknown as ListedPR);
       // PR pages share this list (their stacks) instead of asking again, unless something
       // changed while it was read (then it's from before the change).
       if (version === this.inboxVersion) this.openPRs = { at: Date.now(), prs: Promise.resolve(listed) };
@@ -299,7 +302,7 @@ export class ReviewService {
     if (failedAt !== undefined && Date.now() - failedAt >= RETRY_FAILED_MS) this.refreshFailed.delete(key);
     const waiting = this.refreshing.has(key) || this.refreshFailed.has(key);
     // (A read still on its way counts as fresh: one read at a time.)
-    if (hit && (hit.pending || age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
+    if (hit && ((hit.pending && age < staleMs) || age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
     const next = load();
     const entry: { at: number; value: Promise<unknown>; pending?: boolean } = { at: Date.now(), value: next, pending: true };
     // Its age counts from when it was read, not when reading started (a slow read is fresh).
@@ -464,7 +467,7 @@ export class ReviewService {
         if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
         return (await this.refreshInbox()) ?? this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
       }
-      if (Date.now() - this.inboxFailedAt > RETRY_FAILED_MS) this.refreshInbox();
+      this.refreshInbox();
       return this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
     }
     const stale = this.inboxBuiltFrom !== this.inboxVersion || Date.now() - full.at > (this.lowOnQuota() ? INBOX_FRESH_LOW_QUOTA_MS : INBOX_FRESH_MS);
@@ -473,7 +476,7 @@ export class ReviewService {
       if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
       return this.current((await this.refreshInbox()) ?? ((await full.value) as Inbox));
     }
-    if (stale && Date.now() - this.inboxFailedAt > RETRY_FAILED_MS) this.refreshInbox();
+    if (stale) this.refreshInbox();
     const inbox = this.current((await full.value) as Inbox);
     return this.inboxRefresh && !this.lowOnQuota() ? { ...inbox, refreshing: true } : inbox;
   }
@@ -502,6 +505,8 @@ export class ReviewService {
   private inboxFailedAt = -Infinity;
   private refreshInbox(): Promise<Inbox | undefined> {
     if (this.inboxRefresh) return this.inboxRefresh;
+    // Failed moments ago (quota, outage): not again yet, whoever asks.
+    if (Date.now() - this.inboxFailedAt < RETRY_FAILED_MS) return Promise.resolve(undefined);
     const version = this.inboxVersion;
     this.inboxRefreshFrom = version;
     const next = this.loadInbox(true);

@@ -79,6 +79,8 @@ export class Writes {
       return pr;
     }
     if (!known || sameState(known, read)) return pr;
+    // A merge is final: no read, untimed, same-second or late, brings the PR back.
+    if (known.mergedAt) return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at: known.updatedAt ?? pr.updated_at };
     // A read that shows it merged, whatever its time, is taken and remembered: a merge is
     // final. (Closed and open are ordered by time like any state: a PR can be reopened.)
     if (read.mergedAt && !known.mergedAt) {

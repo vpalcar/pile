@@ -100,6 +100,15 @@ describe("Writes", () => {
     expect(w.open([pr({ updated_at: "2026-12-12T10:00:00Z" })])).toEqual([]);
   });
 
+  it("keeps a merge final against any later read, timed or not", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-12T10:05:00Z") });
+    const w = new Writes();
+    w.merged(1);
+    vi.advanceTimersByTime(25_000);
+    expect(w.apply({ number: 1, state: "open", draft: false }).merged_at).not.toBeNull();
+    expect(w.apply(pr({ updated_at: "2026-12-12T10:05:30Z", draft: false })).merged_at).not.toBeNull();
+  });
+
   it("lets a reopen stand against a late read from before it (closed isn't final)", () => {
     const w = new Writes();
     w.apply(pr({ state: "open", draft: false, updated_at: "2026-12-12T10:05:00Z" })); // reopened

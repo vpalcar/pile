@@ -72,9 +72,10 @@ const fetchDetail = (ref: ItemRef) => {
   // While this page's own change is on its way, a poll keeps what's shown: the server's
   // answer would be from before the change. (Polling itself carries on.)
   // (Unless it was invalidated: then what GitHub has is wanted, after an error, say.)
+  // The one re-read after the page opened goes past the server's cache (see useDetail);
+  // held back by an edit, it waits for the next poll.
   const current = queryClient.getQueryData<Detail>(key);
   if (current && !invalidated(key) && queryClient.isMutating({ mutationKey: ["update", refKey(ref)] }) > 0) return Promise.resolve(current);
-  // The one re-read after the page opened goes past the server's cache (see useDetail).
   const opened = openedPages.get(refKey(ref));
   const reread = !!opened && !opened.reread && Date.now() - opened.at >= 15_000;
   if (reread) opened.reread = true;
