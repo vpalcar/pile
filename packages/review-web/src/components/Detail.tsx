@@ -15,7 +15,7 @@ import type { PendingComment } from "./FileDiff";
 import { Markdown, MediaExpired } from "./Markdown";
 import { atMostEvery } from "../lib/media";
 import { Picker, type PickerItem } from "./Picker";
-import { NotesProvider, NotesSection } from "./Notes";
+import { NotesProvider, NotesSection, PrNotes } from "./Notes";
 import { RailCell, railWidth } from "./StackRail";
 import { layoutTree, type TreeNode } from "../lib/stack-tree";
 import { Avatar, Button, buttonClass, CheckIcon, cx, DiffStat, Kbd, Label, Pill, RichText, Spinner, StatusBadge, useDismiss, useToast } from "./ui";
@@ -200,6 +200,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
         <div data-page="detail" className="mx-auto grid max-w-[1240px] grid-cols-[minmax(0,1fr)_272px] gap-10 px-9 pb-2 pt-9 max-[1080px]:grid-cols-1">
           <div className="min-w-0">
             <Header detail={detail} status={status} onSaveTitle={(title) => update.mutateAsync({ change: { title }, optimistic: (d) => ({ ...d, title }), done: "Title saved" })} />
+            <PrNotes />
             {detail.state === "local" && (
               <Banner>
                 Local branch{detail.local?.unpushed ? ", not on GitHub yet" : ""}. Run <code>pile submit</code> to open a pull request.
@@ -213,7 +214,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
             {detail.stack.length > 1 && <StackSection stack={detail.stack} native={detail.nativeStack} trunk={trunk} items={inboxItems} current={status} />}
             {detail.number !== null && <DescriptionSection detail={detail} onSave={(body, attachments) => update.mutateAsync({ change: { body, attachments }, optimistic: (d) => d, done: "Description saved" })} />}
             <DiscussionSection detail={detail} inputRef={discussionInput} onCommented={refresh} />
-            <NotesSection local={detail.state === "local"} />
+            <NotesSection />
           </div>
           <Rail detail={detail} status={status} actions={railActions} />
         </div>

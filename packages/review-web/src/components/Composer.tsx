@@ -21,13 +21,15 @@ interface Props {
    * radius so the corners stay concentric with the container's.
    */
   inset?: boolean;
+  /** Starts with this text, to edit something already written. */
+  initialText?: string;
   /** Persist the unsent text under this key. */
   draftKey?: string;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
-export function Composer({ placeholder, submitLabel, footerStart, onSubmit, onCancel, autoFocus, compact, inset, draftKey, inputRef, attachments: canAttach }: Props) {
-  const [text, setText] = useState(() => (draftKey ? readDraft(draftKey) : ""));
+export function Composer({ placeholder, submitLabel, footerStart, onSubmit, onCancel, autoFocus, initialText, compact, inset, draftKey, inputRef, attachments: canAttach }: Props) {
+  const [text, setText] = useState(() => (draftKey ? readDraft(draftKey) : (initialText ?? "")));
   const [busy, setBusy] = useState(false);
   const [focused, setFocused] = useState(false);
   const local = useRef<HTMLTextAreaElement>(null);

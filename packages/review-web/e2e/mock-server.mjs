@@ -281,7 +281,10 @@ export function startMockServer(port = 0) {
           state.notes = state.notes.filter((n) => n !== note);
           return json(res, 200, { ok: true });
         }
-        Object.assign(note, await readBody(req));
+        const change = await readBody(req);
+        state.calls.push({ type: "note-edit", id: m[1], ...change });
+        if (change.body !== undefined && !change.body.trim()) return json(res, 400, { error: "A note needs some text", code: "EMPTY_NOTE" });
+        Object.assign(note, change, change.body !== undefined && { body: change.body.trim() });
         return json(res, 200, note);
       }
       if (api === "/preferences" && req.method === "PATCH") {
