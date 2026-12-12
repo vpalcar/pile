@@ -6,7 +6,9 @@
 //    auto-merge is turned on or off, so reads can't be ordered by it the way draft states
 //    are (write_overlay.qnt). They're ordered by when they were made instead: a read made at
 //    t says what GitHub had at some tick in [t - lag, t], LAG for a read of the PR, SLAG for
-//    the inbox's search. The newest state known (a read, or our own change as GitHub
+//    the inbox's search (SLAG = LAG, as in the code: search's fields were measured live
+//    changing with the PR's own; a larger SLAG checks a search that trails further). The
+//    newest state known (a read, or our own change as GitHub
 //    answered it) stands over a read that differs from it unless even that read's earliest
 //    tick is after the latest one the known state was seen at.
 //  - The full inbox, built from one read and served (through the overlay) until rebuilt.
@@ -43,7 +45,7 @@ module coherence {
   const KEPT_BY_ROLLUP: bool
 
   pure val LAG = 1    // the most a read of the PR trails GitHub (READ_LAG_MS)
-  pure val SLAG = 2   // the inbox's search (SEARCH_LAG_MS)
+  pure val SLAG = 1   // the inbox's search (READ_LAG_MS too)
   pure val HOLD = 3   // earlier code: our auto-merge change held a minute
   pure val KEPT = 3   // named checks kept a minute
   pure val MAXT = 8

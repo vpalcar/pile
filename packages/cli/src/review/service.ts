@@ -58,7 +58,7 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
 };
 
 import { ReviewError } from "./errors.js";
-import { AutoMergeSeen, SEARCH_LAG_MS, Writes } from "./writes.js";
+import { AutoMergeSeen, Writes } from "./writes.js";
 import { AttachmentStore, ghWithAttachments, videosAsPlayers, type Attachment } from "./attachments.js";
 import { videoLabels } from "../utils/draft-submit.js";
 import { DraftStore, type Draft, type DraftAsset } from "../utils/drafts.js";
@@ -123,7 +123,8 @@ export class ReviewService {
   /** Set when GitHub search returns nothing for a repo with open PRs: list them instead. */
   private searchUnreliable = false;
   private teamsPromise: Promise<Set<string>> | null = null;
-  private openPRs: { at: number; prs: Promise<ListedPR[]> } | null = null;
+  /** `at`: when it was had (it's shared for OPEN_PRS_MS from then); `readAt`: when it was asked for. */
+  private openPRs: { at: number; readAt: number; prs: Promise<ListedPR[]> } | null = null;
   /** Others' PRs found around a PR page's stack, outside the inbox's searches. */
   private stackExtras = new Map<number, ListedPR>();
   /** Open PRs based on a branch (`c:branch`) or with it as head (`p:branch`), as last asked. */
@@ -215,7 +216,7 @@ export class ReviewService {
             },
           )
         : rest();
-      this.openPRs = { at: Date.now(), prs };
+      this.openPRs = { at: Date.now(), readAt: Date.now(), prs };
     }
     return this.openPRs.prs.then((prs) => this.writes.open(prs));
   }
@@ -254,7 +255,7 @@ export class ReviewService {
       for (const number of this.inboxRebuiltFor.keys()) if (!this.inboxNodes.has(number)) this.inboxRebuiltFor.delete(number);
       // PR pages share this list (their stacks) instead of asking again, unless something
       // changed while it was read (then it's from before the change).
-      if (version === this.inboxVersion) this.openPRs = { at: startedAt, prs: Promise.resolve(listed) };
+      if (version === this.inboxVersion) this.openPRs = { at: Date.now(), readAt: startedAt, prs: Promise.resolve(listed) };
       return this.writes.open(listed);
     } catch (error) {
       // An empty search only means the inbox comes from the PR list; GraphQL stays on.
@@ -275,7 +276,7 @@ export class ReviewService {
         return this.writes.open(nodes.map((n) => listedFromNode(n, "main") as unknown as ListedPR)).map((pr) => {
           const n = byNumber.get(pr.number)!;
           const { autoMerge: _, ...item } = this.basicPRItem(pr);
-          const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt, SEARCH_LAG_MS);
+          const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt);
           return { ...item, ...(autoMerge ? { autoMerge: true } : {}), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
         });
       } catch (error) {
@@ -570,7 +571,7 @@ export class ReviewService {
     const now = (item: InboxItem) => {
       if (item.ref.kind !== "pr" || item.state === "local") return item;
       const pr = this.writes.apply({ number: item.ref.number, state: item.state === "merged" || item.state === "closed" ? "closed" : "open", draft: item.state === "draft", merged_at: item.state === "merged" ? item.updatedAt : null, updated_at: item.updatedAt ?? undefined });
-      const autoMerge = this.autoMerges.apply(item.ref.number, item.autoMerge ? true : null, readAt, SEARCH_LAG_MS);
+      const autoMerge = this.autoMerges.apply(item.ref.number, item.autoMerge ? true : null, readAt);
       const { autoMerge: _, ...rest } = item;
       return { ...rest, state: prState(pr), ...(autoMerge ? { autoMerge: true } : {}) };
     };
@@ -623,7 +624,7 @@ export class ReviewService {
     // up to OPEN_PRS_MS). (See AutoMergeSeen: an inbox dated too early can't show a change.)
     let readAt = Date.now();
     const sharedList = () => {
-      if (this.openPRs && Date.now() - this.openPRs.at <= OPEN_PRS_MS) readAt = Math.min(readAt, this.openPRs.at);
+      if (this.openPRs && Date.now() - this.openPRs.at <= OPEN_PRS_MS) readAt = Math.min(readAt, this.openPRs.readAt);
       return this.listOpenPRs();
     };
     // (Set again by the GraphQL full pass if it misses checks; no other pass can.)
@@ -1637,7 +1638,7 @@ export class ReviewService {
       // "can't disable" means it's on (turning off what's off isn't refused), so an earlier
       // cancel of ours is out of date (someone turned it on again).
       const code = error instanceof PileGitHubError ? error.code : null;
-      if (code === "CANT_DISABLE") this.autoMerges.forgetOff(number);
+      if (code === "CANT_DISABLE") this.autoMerges.ours(number, true);
       // The mutation found GraphQL blocked (REST-only reads never tried it): stop offering it
       // for a while, without touching how pages are read.
       if (code === "GRAPHQL_UNAVAILABLE") this.autoMergeBlockedUntil = Date.now() + GRAPHQL_RETRY_MS;

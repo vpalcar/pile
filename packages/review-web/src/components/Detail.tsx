@@ -93,9 +93,9 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
       if (!lost) queryClient.setQueryData(key, context?.previous);
       // Part of the change may have gone through (a draft change, with a label refused):
       // read what GitHub has now, here and on the stack's other pages.
-      const before = queryClient.getQueryState(key)?.dataUpdatedAt;
       void queryClient.invalidateQueries({ queryKey: key }).then(() => {
-        if (lost && queryClient.getQueryState(key)?.dataUpdatedAt === before) queryClient.setQueryData(key, context?.previous);
+        // (Only if it failed: not if it was cancelled, by another edit say.)
+        if (lost && queryClient.getQueryState(key)?.status === "error") queryClient.setQueryData(key, context?.previous);
       });
       void invalidateStackPages(detail.ref);
       toast(<span className="text-bad">{error.message}</span>, { key: "update" });

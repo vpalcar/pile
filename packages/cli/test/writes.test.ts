@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AutoMergeSeen, READ_LAG_MS, SEARCH_LAG_MS, Writes } from "../src/review/writes.js";
+import { AutoMergeSeen, READ_LAG_MS, Writes } from "../src/review/writes.js";
 
 const pr = (over: Partial<{ number: number; state: string; draft: boolean; merged_at: string | null; updated_at: string }> = {}) => ({
   number: 1,
@@ -167,12 +167,11 @@ describe("AutoMergeSeen", () => {
   const on = { method: "squash" };
   const at = (ms: number) => vi.useFakeTimers({ toFake: ["Date"], now: ms });
 
-  it("keeps our own change over reads that may trail it: a PR read for READ_LAG_MS, a search for SEARCH_LAG_MS", () => {
+  it("keeps our own change over reads made up to READ_LAG_MS after it, not later", () => {
     at(100_000);
     const seen = new AutoMergeSeen<typeof on>();
     seen.ours(1, on);
     expect(seen.apply(1, null, 99_000)).toBe(on); // made before it
-    expect(seen.apply(1, null, 100_000 + SEARCH_LAG_MS - 1, SEARCH_LAG_MS)).toBe(on); // search may be trailing it
     expect(seen.apply(1, null, 100_000 + READ_LAG_MS - 1)).toBe(on);
     expect(seen.apply(1, null, 100_000 + READ_LAG_MS)).toBeNull(); // a change since
     // ...and that's what's known now: an earlier read that says on is older.
@@ -188,9 +187,6 @@ describe("AutoMergeSeen", () => {
     // A read that agrees moves the window on.
     expect(seen.apply(1, null, 30_000)).toBeNull();
     expect(seen.apply(1, on, 30_000 + READ_LAG_MS - 1)).toBeNull();
-    // A search trails further: one made within SEARCH_LAG_MS of what's known doesn't count.
-    expect(seen.apply(1, on, 30_000 + SEARCH_LAG_MS - 1, SEARCH_LAG_MS)).toBeNull();
-    expect(seen.apply(1, on, 30_000 + SEARCH_LAG_MS, SEARCH_LAG_MS)).toBe(on);
   });
 
   it("keeps who turned it on and how over reads that only say it's on", () => {
@@ -199,6 +195,14 @@ describe("AutoMergeSeen", () => {
     expect(seen.apply(1, true, Date.now() + 1)).toBe(true);
     // (An older read that says it's off still gets the details.)
     expect(seen.apply(1, null, 0)).toBe(on);
+  });
+
+  it("doesn't let a whole inbox of agreeing reads push out our own change", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, on);
+    // Every row of a very big inbox, served again and again.
+    for (let round = 0; round < 3; round++) for (let n = 2; n < 4500; n++) seen.apply(n, null, Date.now());
+    expect(seen.apply(1, null, Date.now())).toBe(on);
   });
 
   it("leaves other PRs alone", () => {
