@@ -257,12 +257,18 @@ export class DraftStore {
     const aside = `${folder}.removing-${randomBytes(4).toString("hex")}`;
     try {
       renameSync(folder, aside);
-      // (A rename keeps the folder's time: stamped now, so it reads as being removed, not as
-      // one a killed submit left long ago.)
-      const now = new Date();
-      utimesSync(aside, now, now);
     } catch {
       return !existsSync(folder);
+    }
+    try {
+      // (A rename keeps the folder's time: stamped now, so it reads as being removed, not as
+      // one a killed submit left long ago.)
+      this.stamp(aside);
+    } catch {
+      // (Can't stamp it: put it back and keep the draft rather than risk it.)
+      if (!existsSync(folder)) renameSync(aside, folder);
+      else this.mergeBack(aside, folder);
+      return false;
     }
     aside_?.(); // (tests: a save landing just now)
     // (A file still going up isn't listed yet, but it is being added.)
@@ -285,6 +291,12 @@ export class DraftStore {
       this.mergeBack(aside, folder);
     }
     return false;
+  }
+
+  /** Sets a folder's time to now (a method of its own, so a test can make it fail). */
+  protected stamp(path: string): void {
+    const now = new Date();
+    utimesSync(path, now, now);
   }
 
   /** Puts what's in `aside` back beside a folder started again meanwhile: newer files there win. */

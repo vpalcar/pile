@@ -469,9 +469,24 @@ export function SubmitCommand({
 
         // A create queued offline earlier for a branch that has its PR now is out of date: dropped,
         // so \`pile sync\` doesn't act on it (its base and reviewers are from then).
-        const opened = new Set(outcomes.flatMap((o) => (o && !("operation" in o) ? [o.branch] : [])));
+        // (Its reviewers are asked on a PR pile opened from it; on another, the user is told.)
+        const openedPRs = new Map(outcomes.flatMap((o) => (o && !("operation" in o) ? [[o.branch, o] as const] : [])));
         for (const op of pile.state.getPendingOps().operations) {
-          if (op.type === "create_pr" && opened.has((op.payload as { branch?: string }).branch ?? "")) pile.state.removeOperation(op.id);
+          const payload = op.payload as { branch?: string; title?: string; body?: string; reviewers?: unknown };
+          const result = op.type === "create_pr" ? openedPRs.get(payload.branch ?? "") : undefined;
+          if (!result) continue;
+          pile.state.removeOperation(op.id);
+          const asked = Array.isArray(payload.reviewers) ? (payload.reviewers as string[]) : [];
+          if (asked.length === 0) continue;
+          const pr = await github.prs.get(result.prNumber).catch(() => null);
+          const ours = !!pr && ((pr.title === payload.title && (pr.body ?? "") === (payload.body ?? "")) || drafts.submitted(result.branch)?.pr === result.prNumber || result.created);
+          const note = ours
+            ? await github.prs.requestReviewers(result.prNumber, asked).then(
+                () => undefined,
+                (error: unknown) => `Couldn't request ${asked.join(", ")} (queued earlier) on #${result.prNumber}: ${error instanceof Error ? error.message : String(error)}`,
+              )
+            : `${asked.join(", ")} (queued earlier with the create) weren't asked on #${result.prNumber}, which was already open`;
+          if (note) result.warning = result.warning ? `${result.warning}; ${note}` : note;
         }
 
         // Record results in stack order (state writes are synchronous git config calls)

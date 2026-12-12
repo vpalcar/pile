@@ -1290,6 +1290,20 @@ await check("draft: two tabs on one draft: a tab coming back shows the other's t
   await page.waitForSelector("[data-draft-editor] [data-draft-title]");
   await page.waitForTimeout(300);
   expect((await count("[data-draft-conflict]")) === 0, "nothing left to offer");
+  // Brought back, typed on, left again unsettled: one entry, with the newer text.
+  await page.evaluate(() => localStorage.setItem("pile-draft-unsaved:spike/parser-errors:k-1", JSON.stringify({ title: "Kept K", body: "", why: "unsaved" })));
+  await page.reload();
+  await page.waitForSelector("[data-draft-conflict]");
+  await page.locator("[data-draft-title]").press("Meta+ArrowRight");
+  await page.keyboard.type(", and more");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser`);
+  await page.waitForSelector("[data-draft-editor]");
+  const entries = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("pile-draft-unsaved:spike/parser-errors:")).map((k) => JSON.parse(localStorage.getItem(k)).title));
+  expect(entries.length === 1 && entries[0] === "Kept K, and more", JSON.stringify(entries));
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await page.waitForSelector("[data-draft-conflict]");
+  await page.click("[data-draft-load-theirs]");
+  await page.waitForSelector("[data-draft-conflict]", { state: "detached" });
 
   await page.bringToFront();
 });

@@ -148,6 +148,8 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
         const kept = stashedAll()[0];
         if (kept) {
           restored.current = kept.id;
+          // (Kept again before it's settled: this entry is replaced, not joined by a second.)
+          mine.current = kept.id;
           latest.current = { title: kept.title, body: kept.body };
           setTitle(kept.title);
           setText(kept.body);

@@ -156,7 +156,8 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
               pile.state.incrementOperationRetry(id);
             },
             async (operation, pr) => {
-              if (pr?.note) notes.push(pr.note);
+              // (A draft's queued create says it itself, below.)
+              if (pr?.note && !(pr.existed && (operation.payload as { fromDraft?: unknown }).fromDraft)) notes.push(pr.note);
               if (!pr || operation.type !== "create_pr") return;
               const branch = String((operation.payload as { branch?: unknown }).branch ?? "");
               try {

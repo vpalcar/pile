@@ -274,8 +274,8 @@ async function resumeDraftUnguarded(
       ? chooseContent({ draft: options.seen, template: "", fallbackTitle: pr.title })
       : null;
   const content = own ? { ...options.content, title: own.title, titleFrom: own.titleFrom } : options.content;
-  // (Nothing left to take from the draft's description: no note for a later submit.)
-  if (content.bodyFrom !== "draft") drafts.unmarkSubmitted(branch);
+  // (Nothing left to take from the draft's description: finishDraft drops the note, unless a
+  // title is still to set.)
   const resume = { uploaded, titleChanged: mark.title !== undefined && pr.title !== mark.title, openedWith: mark.body, openedTitle: mark.title, titleByFlag: mark.titleByFlag };
   return finishDraftUnguarded({ ...options, content, posted: { title: pr.title, body: pr.body ?? "" }, number: pr.number, resume });
 }

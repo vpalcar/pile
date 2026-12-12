@@ -264,6 +264,18 @@ describe("DraftStore", () => {
     expect(existsSync(aside)).toBe(false);
   });
 
+  it("keeps the draft when the folder moved aside can't be stamped", () => {
+    class Unstampable extends DraftStore {
+      protected override stamp(): void {
+        throw new Error("EPERM");
+      }
+    }
+    const drafts = new Unstampable(mkdtempSync(join(tmpdir(), "pile-drafts-")));
+    drafts.save("a", { title: "t", body: "b" });
+    expect(drafts.removeIfUnchanged("a", drafts.get("a"))).toBe(false);
+    expect(drafts.get("a").body).toBe("b");
+  });
+
   it("notes the PR it was opened as, until the draft goes", () => {
     const drafts = store();
     drafts.save("a", { title: "t", body: "b" });
@@ -718,6 +730,17 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
     expect(outcome?.kept).toMatch(/description was empty/);
     expect(drafts.submitted("a")).toBeNull();
     void seen;
+  });
+
+  it("keeps its note for a title still to set when the description was emptied since", async () => {
+    const { drafts } = await setup();
+    drafts.save("a", { title: "Renamed", body: "" });
+    const now = drafts.get("a");
+    await resumeDraft({
+      drafts, branch: "a", seen: now, content: chooseContent({ draft: now, template: "", fallbackTitle: "a" }), pr: { number: 4, title: "T", body: "Look " }, repo: "o/r",
+      prs: { get: async () => ({ body: "" }), update: async () => Promise.reject(new Error("HTTP 502")) },
+    });
+    expect(drafts.submitted("a")).toMatchObject({ pr: 4 });
   });
 
   it("doesn't blame --title for a resumed PR (it isn't applied to it)", async () => {
