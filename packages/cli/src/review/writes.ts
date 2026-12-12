@@ -18,15 +18,11 @@ export interface PRStateFields {
   updated_at?: string;
 }
 
-interface Known {
-  draft?: boolean;
+type Known =
+  /** Seen open, as a draft or not, at GitHub's updatedAt (ms). */
+  | { draft: boolean; version: number; at: number }
   /** Merged by us: final, never undone. */
-  merged?: boolean;
-  /** GitHub's updatedAt for that state (ms). */
-  version: number;
-  /** When it was last learned (ms), to forget PRs no longer looked at. */
-  at: number;
-}
+  | { mergedAt: string; at: number };
 
 /** Forgotten after this long without a newer read: by then every read has caught up. */
 const KEEP_MS = 10 * 60_000;
@@ -41,43 +37,42 @@ export class Writes {
 
   /**
    * A draft/ready mutation's own answer. GitHub's times are to the second, so it also
-   * replaces what's known at the same second: two quick toggles, the second one wins.
+   * replaces what's known from the same second: two quick toggles, the second one wins.
    */
   draft(number: number, draft: boolean, updatedAt: string): void {
-    this.learn(number, draft, Date.parse(updatedAt), true);
+    const version = Date.parse(updatedAt);
+    const known = this.known.get(number);
+    if (!Number.isFinite(version) || (known && ("mergedAt" in known || known.version > version))) return;
+    this.known.set(number, { draft, version, at: Date.now() });
   }
 
   /** A confirmed merge. */
   merged(number: number): void {
-    this.known.set(number, { merged: true, version: Date.now(), at: Date.now() });
-  }
-
-  private learn(number: number, draft: boolean, version: number, ours = false): void {
-    if (!Number.isFinite(version)) return;
-    const known = this.known.get(number);
-    if (known?.merged || (known && (ours ? known.version > version : known.version >= version))) return;
-    this.known.set(number, { draft, version, at: Date.now() });
+    this.known.set(number, { mergedAt: new Date().toISOString(), at: Date.now() });
   }
 
   /** The PR as it is now, as far as this server knows; newer reads are learned from. */
   apply<T extends PRStateFields>(pr: T): T {
     const version = pr.updated_at ? Date.parse(pr.updated_at) : NaN;
-    if (pr.draft !== undefined && pr.state === "open" && !pr.merged_at) this.learn(pr.number, pr.draft, version);
-    const known = this.known.get(pr.number);
-    if (!known) return pr;
-    if (Date.now() - known.at > KEEP_MS) {
+    let known = this.known.get(pr.number);
+    if (known && Date.now() - known.at > KEEP_MS) {
       this.known.delete(pr.number);
+      known = undefined;
+    }
+    if (known && "mergedAt" in known) return pr.merged_at ? pr : { ...pr, state: "closed", merged_at: known.mergedAt };
+    // Newer than what's known: GitHub's word, and remembered. A read from the same second
+    // keeps what's known (it may be our own change from that second).
+    if (Number.isFinite(version) && pr.draft !== undefined && pr.state === "open" && !pr.merged_at && (!known || version > known.version)) {
+      this.known.set(pr.number, { draft: pr.draft, version, at: Date.now() });
       return pr;
     }
-    if (known.merged) return pr.merged_at ? pr : { ...pr, state: "closed", merged_at: new Date(known.version).toISOString() };
-    // Newer than what's known: GitHub's word (learned above). The same second: what we
-    // know, which may be our own change made within that second.
-    if (Number.isFinite(version) ? version > known.version : Date.now() - known.at > UNTIMED_MS) return pr;
-    return known.draft === undefined || pr.draft === known.draft ? pr : { ...pr, draft: known.draft };
+    if (!known || (!Number.isFinite(version) && Date.now() - known.at > UNTIMED_MS) || pr.draft === known.draft) return pr;
+    return { ...pr, draft: known.draft };
   }
 
-  /** Open PRs, as they are now: ones we merged drop out. */
+  /** Open PRs, as they are now: ones we merged drop out. Forgets what's gone quiet. */
   open<T extends PRStateFields>(prs: T[]): T[] {
+    for (const [number, known] of this.known) if (Date.now() - known.at > KEEP_MS) this.known.delete(number);
     return prs.map((p) => this.apply(p)).filter((p) => p.state === "open" && !p.merged_at);
   }
 }

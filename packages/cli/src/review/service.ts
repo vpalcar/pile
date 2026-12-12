@@ -112,8 +112,8 @@ export class ReviewService {
   private memo = new Map<string, { at: number; value: Promise<unknown> }>();
   /** The newest state seen per PR, laid over reads that lag behind it (see writes.ts). */
   private writes = new Writes();
-  /** The PRs each cached page lists in its stack, so a change drops only those pages. */
-  private pagesShowing = new Map<number, Set<number>>();
+  /** Keys whose stale value was served while a refresh runs (one refresh at a time). */
+  private refreshing = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly pile: PileInstance,
@@ -195,7 +195,7 @@ export class ReviewService {
       const listed = nodes.map((n) => listedFromNode(n, defaultBranch) as unknown as ListedPR);
       // PR pages share this list (their stacks) instead of asking again.
       this.openPRs = { at: Date.now(), prs: Promise.resolve(listed) };
-      return listed;
+      return this.writes.open(listed);
     } catch (error) {
       // An empty search only means the inbox comes from the PR list; GraphQL stays on.
       if (!this.searchUnreliable) this.graphqlFailed(error);
@@ -210,9 +210,9 @@ export class ReviewService {
       try {
         const [nodes, viewer] = await Promise.all([searchPRsGraphQL(this.octokit, this.repo, text), this.viewer()]);
         // The search index trails changes most of all: merged PRs drop out, states are corrected.
-        const current = new Set(this.writes.open(nodes.map((n) => listedFromNode(n, "main") as unknown as ListedPR)).map((p) => p.number));
-        return nodes.filter((n) => current.has(n.number)).map((n) => {
-          const pr = this.writes.apply(listedFromNode(n, "main") as unknown as ListedPR);
+        const byNumber = new Map(nodes.map((n) => [n.number, n]));
+        return this.writes.open(nodes.map((n) => listedFromNode(n, "main") as unknown as ListedPR)).map((pr) => {
+          const n = byNumber.get(pr.number)!;
           return { ...this.basicPRItem(pr), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
         });
       } catch (error) {
@@ -280,7 +280,8 @@ export class ReviewService {
   private cached<T>(key: string, freshMs: number, load: () => Promise<T>, staleMs = 60_000): Promise<T> {
     const hit = this.memo.get(key);
     const age = hit ? Date.now() - hit.at : Infinity;
-    if (hit && age < freshMs) return hit.value as Promise<T>;
+    // Fresh, or stale with its refresh already on the way: the value we have.
+    if (hit && (age < freshMs || (this.refreshing.has(key) && age < staleMs))) return hit.value as Promise<T>;
     const next = load();
     const entry = { at: Date.now(), value: next };
     next.catch(() => {
@@ -289,8 +290,13 @@ export class ReviewService {
     if (hit && age < staleMs) {
       // Stale but recent: answer now, swap in the new value when it lands, unless the
       // entry was invalidated meanwhile (a review was just posted, say): then this
-      // result predates the change and must not replace the fresh one.
-      next.then(() => this.memo.get(key) === hit && this.memo.set(key, entry)).catch(() => {});
+      // result predates the change and must not replace the fresh one. Callers can
+      // tell the answer is being refreshed (`refreshing`), and ask again shortly.
+      this.refreshing.set(key, next);
+      next
+        .then(() => this.memo.get(key) === hit && this.memo.set(key, entry))
+        .catch(() => {})
+        .finally(() => this.refreshing.get(key) === next && this.refreshing.delete(key));
       return hit.value as Promise<T>;
     }
     this.memo.set(key, entry);
@@ -299,7 +305,11 @@ export class ReviewService {
 
   /** Forget cached reads, e.g. after a comment or review changes them. */
   invalidate(ref?: ItemRef): void {
-    if (ref) this.memo.delete(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
+    const key = ref && (ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
+    if (key) {
+      this.memo.delete(key);
+      this.refreshing.delete(key);
+    }
     if (ref?.kind === "pr") {
       this.recentReads.delete(`pr/${ref.number}`);
       this.recentReads.delete(`reviews/${ref.number}`);
@@ -397,7 +407,8 @@ export class ReviewService {
     const stale = this.inboxBuiltFrom !== this.inboxVersion || Date.now() - full.at > (this.lowOnQuota() ? INBOX_FRESH_LOW_QUOTA_MS : INBOX_FRESH_MS);
     if (fresh) return (await this.refreshInbox()) ?? (full.value as Promise<Inbox>);
     if (stale) this.refreshInbox();
-    return full.value as Promise<Inbox>;
+    const inbox = (await full.value) as Inbox;
+    return this.inboxRefresh ? { ...inbox, refreshing: true } : inbox;
   }
 
   /** Bumped by every change; a full inbox built from an older version is stale. */
@@ -428,9 +439,8 @@ export class ReviewService {
     // Over GraphQL the full inbox is the slower second pass (sizes and checks); the
     // quick one is the shared list of your PRs and review requests.
     // The full pass already has everything the quick list has, so it replaces it.
-    const prsP = enrich && this.graphql() && !this.searchUnreliable
-      ? this.fullInboxGraphQL().then((prs) => this.writes.open(prs), () => this.listOpenPRs())
-      : this.listOpenPRs();
+    // (Both lists come through the newest states known: see writes.ts.)
+    const prsP = enrich && this.graphql() && !this.searchUnreliable ? this.fullInboxGraphQL().catch(() => this.listOpenPRs()) : this.listOpenPRs();
     const [prs, refs, currentBranch] = await Promise.all([prsP, this.pile.git.getRefs(), this.pile.git.getCurrentBranch()]);
     const viewer = await this.viewer();
     const fromGraphQL = this.graphql() && this.inboxNodes.size + prs.length > 0 && prs.every((p) => this.inboxNodes.has(p.number));
@@ -637,10 +647,13 @@ export class ReviewService {
   // ---------------------------------------------------------------------------
   // Detail
 
-  detail(ref: ItemRef): Promise<Detail> {
-    return ref.kind === "pr"
-      ? this.cached(`pr/${ref.number}`, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
-      : this.cached(`branch/${ref.name}`, 3_000, () => this.branchDetail(ref.name));
+  async detail(ref: ItemRef): Promise<Detail> {
+    const key = ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`;
+    const detail = await (ref.kind === "pr"
+      ? this.cached(key, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
+      : this.cached(key, 3_000, () => this.branchDetail(ref.name)));
+    // An older answer while a fresh one is read: the app asks again in a moment.
+    return this.refreshing.has(key) ? { ...detail, refreshing: true } : detail;
   }
 
   private async prDetail(number: number): Promise<Detail> {
@@ -726,7 +739,6 @@ export class ReviewService {
     pr = this.writes.apply(pr);
     const { files, reviews, inline, checks } = got;
     const [stack, [viewer, refs, currentBranch]] = await Promise.all([this.prStack(pr), got.context]);
-    this.pagesShowing.set(number, new Set(stack.flatMap((e) => (e.ref.kind === "pr" ? [e.ref.number] : []))));
     const [timeline, local] = await Promise.all([
       fetchTimeline(got.parts, reviews, inline),
       localState(this.pile, pr.head.ref, refs, currentBranch),
@@ -735,7 +747,6 @@ export class ReviewService {
 
     return {
       ref: { kind: "pr", number },
-      fetchedAt: new Date().toISOString(),
       title: pr.title,
       number,
       url: pr.html_url,
@@ -1332,11 +1343,15 @@ export class ReviewService {
     return this.detail({ kind: "pr", number });
   }
 
-  /** A change to one PR that other pages show too (stack entries): forget those pages. */
+  /** A change to one PR that other pages show too (stack entries): forget every PR page. Rare. */
   private changed(number: number): void {
     this.invalidate({ kind: "pr", number });
-    for (const [page, shown] of this.pagesShowing) if (shown.has(number)) this.memo.delete(`pr/${page}`);
-    for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") && key.slice(4).split(",").includes(String(number))) this.memo.delete(key);
+    for (const key of [...this.memo.keys()]) {
+      if (key.startsWith("pr/") || key.startsWith("prs/")) {
+        this.memo.delete(key);
+        this.refreshing.delete(key);
+      }
+    }
   }
 
   /** Re-runs one GitHub Actions job, or every failed job on the PR's head commit. */

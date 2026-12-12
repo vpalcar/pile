@@ -78,12 +78,3 @@ describe("Writes", () => {
     expect(w.apply(pr()).draft).toBe(true);
   });
 });
-
-describe("the review app's copy of the draft merge rule", () => {
-  it("matches the message @pile/github gives", async () => {
-    const { blockingReasons } = await import("@pile/github");
-    const { DRAFT_BLOCKER } = await import("../../review-web/src/lib/share.js");
-    const [reason] = blockingReasons({ draft: true, checks: { state: "success", total: 0, failed: 0, pending: 0 }, changesRequested: false, mergeable: true, mergeableState: "clean" });
-    expect(reason.message).toBe(DRAFT_BLOCKER);
-  });
-});

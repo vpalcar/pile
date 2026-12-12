@@ -36,3 +36,8 @@ export function afterReview(inbox: Inbox, number: number, verdict: InboxItem["re
     }),
   };
 }
+
+/** A PR's new state and title on its inbox row (after a change made in the app). */
+export function withItemState(inbox: Inbox, key: (ref: InboxItem["ref"]) => boolean, state: InboxItem["state"], title: string): Inbox {
+  return { ...inbox, groups: inbox.groups.map((g) => ({ ...g, items: g.items.map((i) => (key(i.ref) ? { ...i, state, title } : i)) })) };
+}

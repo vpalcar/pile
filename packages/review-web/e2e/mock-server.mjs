@@ -35,6 +35,14 @@ export function startMockServer(port = 0) {
     };
   // Like the real server, a page once served is answered from its cache until asked `?fresh`.
   const cachedDetail = (number, fresh) => {
+    // /__state?refreshing=N: the next read of #N is the cached copy, marked as being refreshed
+    // (as the server does while it reads a fresh one); the read after that is fresh.
+    if (!fresh && state.refreshing === number && state.served[number]) {
+      state.refreshing = null;
+      const stale = state.served[number];
+      delete state.served[number];
+      return { ...stale, refreshing: true };
+    }
     if (!fresh && state.served[number]) return state.served[number];
     const detail = withEdits(detailFor(number));
     if (detail) state.served[number] = detail;

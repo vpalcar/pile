@@ -69,5 +69,5 @@ export function entryReadiness(entry: StackEntry, items: InboxItem[]): Readiness
     return readiness({ state: entry.state, decision: entry.reviewDecision, checks: entry.checks, unpushed: item?.local?.unpushed });
   }
   if (!item) return readiness({ state: entry.state, decision: entry.reviewDecision, checks: null });
-  return readiness({ state: entry.state, decision: entry.reviewDecision ?? item.reviewDecision, checks: item.checks, unpushed: item.local?.unpushed });
+  return itemReadiness({ ...item, state: entry.state, reviewDecision: entry.reviewDecision ?? item.reviewDecision });
 }

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Detail, InboxItem, ItemRef, Preferences } from "../api";
 import { api, RequestError } from "./client";
 import { keepKnownSignals } from "./inbox";
-import { noteAnswer, refKey, shareDetail as shareWith, staleDelay } from "./share";
+import { refKey, shareDetail as shareWith } from "./share";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -43,11 +43,7 @@ export const useSession = () => useQuery({ queryKey: keys.session, queryFn: api.
 // -----------------------------------------------------------------------------
 // Inbox
 
-const fetchInbox = async (fresh: boolean) => {
-  const inbox = await api.inbox(fresh);
-  noteAnswer("inbox", inbox.fetchedAt);
-  return keepKnownSignals(inbox, queryClient.getQueryData(keys.inbox));
-};
+const fetchInbox = async (fresh: boolean) => keepKnownSignals(await api.inbox(fresh), queryClient.getQueryData(keys.inbox));
 
 export const useInbox = () =>
   useQuery({
@@ -55,7 +51,8 @@ export const useInbox = () =>
     queryFn: () => fetchInbox(invalidated(keys.inbox)),
     // The first answer may be the quick list; ask again until the full one is ready.
     // Each refresh costs GitHub requests (see the server's request budget): once a minute.
-    refetchInterval: (query) => (query.state.data?.partial ? 1200 : (staleDelay("inbox", query.state.data?.fetchedAt, 20_000) ?? 60_000)),
+    // An answer from the server's cache while it reads a fresh one (`refreshing`): again shortly.
+    refetchInterval: (query) => (query.state.data?.partial ? 1200 : query.state.data?.refreshing ? 2000 : 60_000),
   });
 
 // -----------------------------------------------------------------------------
@@ -70,12 +67,10 @@ export const checksRunning = (detail: Detail | undefined) =>
  * past the server's cache, and so does a prefetch of it: a neighbour warmed right after
  * a change must not bring back what the change replaced.
  */
-const fetchDetail = async (ref: ItemRef) => {
+const fetchDetail = (ref: ItemRef) => {
   const key = keys.detail(ref);
   // While checks run, poll past the server's cache so progress shows up live.
-  const detail = await api.detail(ref, invalidated(key) || checksRunning(queryClient.getQueryData(key)));
-  noteAnswer(refKey(ref), detail.fetchedAt);
-  return detail;
+  return api.detail(ref, invalidated(key) || checksRunning(queryClient.getQueryData(key)));
 };
 
 export const useDetail = (ref: ItemRef | null) =>
@@ -83,17 +78,21 @@ export const useDetail = (ref: ItemRef | null) =>
     queryKey: ref ? keys.detail(ref) : ["detail", null],
     enabled: !!ref,
     queryFn: () => fetchDetail(ref!),
-    // A page's first read can predate a change made a moment before (GitHub's reads trail
-    // writes by a second): look once more after the server's 15s cache, then every minute.
+    // An answer from the server's cache while it reads a fresh one: again in a moment, so a
+    // change made elsewhere (pile submit, github.com) shows in seconds, not at the next poll.
+    // And once, 16s after a page's first answer: GitHub's reads trail its writes by a
+    // second or two, so a page opened right after `pile submit` or a change on github.com
+    // can come back from before it; by then the server's 15s cache has gone and it reads
+    // again. About one GraphQL point per page opened.
     refetchInterval: (query) =>
-      (ref && staleDelay(refKey(ref), query.state.data?.fetchedAt, 15_000)) ?? (checksRunning(query.state.data) || query.state.dataUpdateCount === 1 ? 16_000 : 60_000),
+      query.state.data?.refreshing ? 2000 : checksRunning(query.state.data) || query.state.dataUpdateCount === 1 ? 16_000 : 60_000,
   });
 
 /** Warms a detail in the background (hover, neighbors), so opening it is instant. */
 export const prefetchDetail = (ref: ItemRef) => queryClient.prefetchQuery({ queryKey: keys.detail(ref), queryFn: () => fetchDetail(ref), staleTime: 30_000 });
 
 /** See share.ts: a PR's change shown on its stack's other pages. */
-export const shareDetail = (detail: Detail, options?: { optimistic?: boolean }) => shareWith(queryClient, detail, options);
+export const shareDetail = (detail: Detail) => shareWith(queryClient, detail);
 
 // -----------------------------------------------------------------------------
 // Repository options (reviewers, assignees, labels)

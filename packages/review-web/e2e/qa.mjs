@@ -1219,6 +1219,24 @@ await check("a PR turned draft shows as draft on its stack's other pages at once
   await page.waitForFunction(() => location.hash.startsWith("#/pr/143"));
   expect(!(await entry141().innerText()).includes("Draft"), "ready again on the page above");
 });
+await check("a change made elsewhere shows within seconds once the server has re-read it", async () => {
+  // #143's page is cached; #141 becomes a draft from somewhere else (another client).
+  const entry141 = () => page.locator("[data-stack-entry='search/api']");
+  await open("#/pr/143");
+  await detailReady();
+  await entry141().waitFor();
+  expect(!(await entry141().innerText()).includes("Draft"), "#141 not a draft yet");
+  await fetch(`${server.url}/api/pr/141`, { method: "PATCH", headers: { "x-pile-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ draft: true }) });
+  await setState("refreshing=143");
+  // Opened again (a new tab): the server's cached copy comes first, marked as being
+  // refreshed, still without the change; the app asks again and shows it.
+  await open("#/pr/143");
+  await detailReady();
+  await entry141().waitFor();
+  expect(!(await entry141().innerText()).includes("Draft"), "cached copy first");
+  await page.waitForFunction(() => document.querySelector("[data-stack-entry='search/api']")?.textContent?.includes("Draft"), null, { timeout: 4000 });
+  await fetch(`${server.url}/api/pr/141`, { method: "PATCH", headers: { "x-pile-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ draft: false }) });
+});
 await check("someone else's PR can't be turned into a draft", async () => {
   await open("#/pr/101");
   await detailReady();

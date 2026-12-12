@@ -245,8 +245,10 @@ describe("detail cache", () => {
     const memo = (service as unknown as { memo: Map<string, { at: number }> }).memo;
 
     expect(await service.detail(ref)).toEqual({ v: "first" });
-    memo.get("pr/1")!.at -= 20_000; // stale: served while a refresh runs
-    expect(await service.detail(ref)).toEqual({ v: "first" });
+    memo.get("pr/1")!.at -= 20_000; // stale: served while a refresh runs, and says so
+    expect(await service.detail(ref)).toEqual({ v: "first", refreshing: true });
+    // Asked again while that refresh runs: the same answer, no second refresh.
+    expect(await service.detail(ref)).toEqual({ v: "first", refreshing: true });
     service.invalidate(ref); // a review was posted
     expect(await service.detail(ref)).toEqual({ v: "after the review" });
     slow({ v: "before the review" });
