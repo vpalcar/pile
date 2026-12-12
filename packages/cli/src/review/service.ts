@@ -1211,7 +1211,7 @@ export class ReviewService {
     if (!base) {
       base = this.pile.git.getMergeBase(a, b).catch(() => null);
       // (Commits only: a branch name moves. Not found isn't kept: they may be fetched.)
-      if ([a, b].every((r) => /^[0-9a-f]{40}$/.test(r))) {
+      if ([a, b].every((r) => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(r))) {
         this.mergeBases.set(key, base);
         void base.then((found) => !found && this.mergeBases.get(key) === base && this.mergeBases.delete(key));
       }

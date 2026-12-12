@@ -148,17 +148,16 @@ export async function highlightLinesChunked(lines: string[], lang: string | null
   try {
     for (let i = 0; i < lines.length; i += chunk) {
       await between();
-      const result = h.codeToTokens(lines.slice(i, i + chunk).join("\n"), {
+      // (A CRLF line's "\r" off, as a one-pass highlight drops it.)
+      const result = h.codeToTokens(lines.slice(i, i + chunk).map((l) => l.replace(/\r$/, "")).join("\n"), {
         lang,
         themes: { dark: THEMES.dark, light: THEMES.light },
         defaultColor: false,
         ...(state && { grammarState: state }),
       });
-      // (No state to carry on with: the rest in one go, as highlightLines would.)
-      if (!result.grammarState && i + chunk < lines.length) {
-        const rest = await highlightLines(lines.slice(i), lang);
-        return rest && [...out, ...rest];
-      }
+      // (No state to carry on with: starting the rest afresh would lose what's open,
+      // so nothing; the caller highlights hunk by hunk.)
+      if (!result.grammarState && i + chunk < lines.length) return null;
       state = result.grammarState;
       out.push(...result.tokens.map(toTokens));
     }

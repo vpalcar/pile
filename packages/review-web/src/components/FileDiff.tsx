@@ -74,8 +74,8 @@ function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promi
       },
     );
     // (Only commits are what they are for good: a branch name moves.)
-    if (/^[0-9a-f]{40}$/.test(sha) && (!mergeBaseWith || /^[0-9a-f]{40}$/.test(mergeBaseWith))) wholeFiles.set(key, read);
-    if (wholeFiles.size > 200) wholeFiles.delete(wholeFiles.keys().next().value!);
+    if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha) && (!mergeBaseWith || /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(mergeBaseWith))) wholeFiles.set(key, read);
+    if (wholeFiles.size > 60) wholeFiles.delete(wholeFiles.keys().next().value!);
   }
   return read;
 }
