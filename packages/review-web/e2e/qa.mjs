@@ -1227,7 +1227,7 @@ await check("a change made elsewhere shows within seconds once the server has re
   await entry141().waitFor();
   expect(!(await entry141().innerText()).includes("Draft"), "#141 not a draft yet");
   await fetch(`${server.url}/api/pr/141`, { method: "PATCH", headers: { "x-pile-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ draft: true }) });
-  await setState("refreshing=143");
+  await setState("refreshing=143&inboxLag=141");
   // Opened again (a new tab): the server's cached copy comes first, marked as being
   // refreshed, still without the change; the app asks again and shows it.
   await open("#/pr/143");
@@ -1236,6 +1236,7 @@ await check("a change made elsewhere shows within seconds once the server has re
   expect(!(await entry141().innerText()).includes("Draft"), "cached copy first");
   await page.waitForFunction(() => document.querySelector("[data-stack-entry='search/api']")?.textContent?.includes("Draft"), null, { timeout: 4000 });
   await fetch(`${server.url}/api/pr/141`, { method: "PATCH", headers: { "x-pile-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ draft: false }) });
+  await setState("inboxLag=0");
 });
 await check("someone else's PR can't be turned into a draft", async () => {
   await open("#/pr/101");

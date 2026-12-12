@@ -31,7 +31,12 @@ export function startMockServer(port = 0) {
     detail && {
       ...detail,
       ...state.edits[detail.number],
-      stack: detail.stack.map((e) => (e.ref.kind === "pr" && state.edits[e.ref.number]?.state ? { ...e, state: state.edits[e.ref.number].state } : e)),
+      // Like the server, entries carry GitHub's update time for their state.
+      stack: detail.stack.map((e) => {
+        const edit = e.ref.kind === "pr" ? state.edits[e.ref.number] : undefined;
+        const item = inbox.groups.flatMap((g) => g.items).find((i) => i.id === (e.ref.kind === "pr" ? `pr-${e.ref.number}` : `branch-${e.ref.name}`));
+        return { ...e, updatedAt: edit?.updatedAt ?? item?.updatedAt, ...(edit?.state && { state: edit.state }) };
+      }),
     };
   // Like the real server, a page once served is answered from its cache until asked `?fresh`.
   const cachedDetail = (number, fresh) => {
@@ -100,7 +105,19 @@ export function startMockServer(port = 0) {
       }
       if (api === "/inbox") {
         state.inboxRequests++;
-        const body = withReviews(state.inboxRequests === 1 && !url.searchParams.has("fresh") ? partialInbox() : inbox);
+        const raw = withReviews(state.inboxRequests === 1 && !url.searchParams.has("fresh") ? partialInbox() : inbox);
+        // Edits show on inbox rows too, as on the server.
+        const body = {
+          ...raw,
+          groups: raw.groups.map((g) => ({
+            ...g,
+            items: g.items.map((i) => {
+              // (/__state?inboxLag=N: the inbox hasn't caught up with #N's edits yet.)
+              const edit = i.ref.kind === "pr" && state.inboxLag !== i.ref.number ? state.edits[i.ref.number] : undefined;
+              return edit?.state ? { ...i, state: edit.state, updatedAt: edit.updatedAt ?? i.updatedAt } : i;
+            }),
+          })),
+        };
         // /__state?emptyGroups=mine,local: those groups come back empty.
         const empty = String(state.emptyGroups ?? "").split(",");
         return json(res, 200, { ...body, groups: body.groups.map((g) => (empty.includes(g.id) ? { ...g, items: [] } : g)) });
@@ -122,7 +139,10 @@ export function startMockServer(port = 0) {
             edit.assignees = [...detail.assignees.filter((a) => !remove.includes(a.login)), ...add.map(person)];
           }
           if (change.labels) edit.labels = change.labels.map((name) => options.labels.find((l) => l.name === name) ?? { name, color: "ededed", description: null });
-          if (change.draft !== undefined) edit.state = change.draft ? "draft" : "open";
+          if (change.draft !== undefined) {
+            edit.state = change.draft ? "draft" : "open";
+            edit.updatedAt = new Date().toISOString();
+          }
           if (change.title !== undefined) edit.title = change.title;
           if (change.body !== undefined) {
             if (change.attachments?.length) change.body = change.body.replace(/\]\(\.\/([^)]+)\)/g, "](https://github.com/user-attachments/assets/$1)");
