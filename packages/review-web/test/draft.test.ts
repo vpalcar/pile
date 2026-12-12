@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assetReference, localLinksToUrls, movedCursor, placeholder, renderDraft, withoutPlaceholders, withoutReference } from "../src/lib/draft";
+import { assetReference, cursorAfter, localLinksToUrls, movedCursor, placeholder, renderDraft, withoutPlaceholders, withoutReference } from "../src/lib/draft";
 
 const urlFor = (name: string) => `/api/draft/assets/${name}?branch=b&token=t`;
 
@@ -85,5 +85,12 @@ describe("upload placeholders", () => {
       expect(withoutPlaceholders(body), name).toBe("Before\nAfter");
     }
     expect(placeholder("a]b [c].png", 1)).toBe("![Uploading a b  c .png…](uploading-1)");
+  });
+});
+
+describe("cursorAfter", () => {
+  it("leaves the cursor alone when the page's change changed nothing (a placeholder already deleted)", () => {
+    expect(cursorAfter("typed on", "typed on", 3, 3)).toBeNull();
+    expect(cursorAfter("a![x](uploading-1)\nb", "a![x](./x-1.png)\nb", 21, 21)).toEqual([19, 19]);
   });
 });

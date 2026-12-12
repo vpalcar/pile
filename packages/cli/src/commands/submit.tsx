@@ -91,8 +91,8 @@ function isNetworkError(err: unknown): boolean {
 /** What to tell about a draft whose PR is only queued (offline): it stays until `pile sync` has opened the PR and finished it. */
 function queueNote(drafts: DraftStore, branch: string, content: PRContent): string {
   const where = `the draft is kept in ${drafts.folder(branch)}`;
-  if (content.bodyFrom === "draft") return `${where} until \`pile sync\` opens the PR and adds the rest of it (its files, and anything changed since)`;
-  return `${where}: the queued PR doesn't use all of it`;
+  if (content.bodyFrom === "flag") return `${where}: the queued PR doesn't use all of it`;
+  return `${where} until \`pile sync\` opens the PR and adds the rest of it (its files, and anything changed since)`;
 }
 
 export function SubmitCommand({
@@ -234,6 +234,8 @@ export function SubmitCommand({
           );
         }
 
+        // Branches whose PR lookup GitHub didn't answer (offline for a moment).
+        const unknown = new Set<string>();
         // Look up existing PRs for all branches in parallel
         setState("creating_pr");
         const existingPRs = await Promise.all(
@@ -254,7 +256,10 @@ export function SubmitCommand({
             } catch (lookupErr) {
               // Offline (GitHub unreachable, the push went through): the create below fails the
               // same way and is queued; \`pile sync\` opens the PR, or finds the one already there.
-              if (isNetworkError(lookupErr)) return { branch, pr: null };
+              if (isNetworkError(lookupErr)) {
+                unknown.add(branch);
+                return { branch, pr: null };
+              }
               throw lookupErr;
             }
           })
@@ -357,7 +362,7 @@ export function SubmitCommand({
                 draft: draft ?? false,
               });
               // (Noted first, so a submit cut off from here on picks up where this one stopped.)
-              if (saved && bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: createBody });
+              if (saved && bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: createBody, title: prTitle });
               if (reviewers && reviewers.length > 0) {
                 await github.prs.requestReviewers(pr.number, reviewers);
               }
@@ -369,6 +374,11 @@ export function SubmitCommand({
               const spent = saved ? await finishDraft({ drafts, branch, seen: saved, content, posted: { title: prTitle, body: createBody }, number: pr.number, repo, prs: github.prs }) : undefined;
               return { branch, prNumber: pr.number, prUrl: pr.html_url, created: true, ...(spent ? { draft: spent } : {}) };
             } catch (prErr) {
+              // Back online by the create, for a branch whose PR the lookup missed: that PR is the one.
+              if (unknown.has(branch) && /already exists/i.test(prErr instanceof Error ? prErr.message : "")) {
+                const found = await github.prs.findByBranch(branch);
+                if (found) return { branch, prNumber: found.number, prUrl: found.html_url, created: false };
+              }
               if (!isNetworkError(prErr)) throw prErr;
               pile.state.queueOperation({
                 type: existingPR ? "update_pr" : "create_pr",

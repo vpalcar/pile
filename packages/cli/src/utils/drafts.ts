@@ -41,6 +41,12 @@ export interface Submitted {
   pr: number;
   /** The description the PR was opened with (without the files). */
   body: string;
+  /** The title it was opened with: one changed on GitHub since isn't put back. */
+  title?: string;
+  /** gh has put the files up (and rewritten the description): only reading it back is left. */
+  uploaded?: boolean;
+  /** The draft's description gh was given then (with the files). */
+  sent?: string;
 }
 
 /** File names we create: no separators, no leading dot, so they can't point outside the assets folder. */
@@ -126,6 +132,8 @@ export class DraftStore {
     // (Written under a name that isn't listed until the whole file is in: a submit or another
     // tab never sees half a video.)
     const partial = join(dir, `.${stored}.part`);
+    // (There from the start, so a submit sees the upload: the stream opens the file later.)
+    writeFileSync(partial, "");
     const size = await streamToFile(req, partial, kind, fileName);
     renameSync(partial, join(dir, stored));
     return { name: stored, kind, size };
@@ -156,9 +164,19 @@ export class DraftStore {
    * typed, or a file added or removed, while the PR was being made keeps it. Says whether it went.
    */
   removeIfUnchanged(branch: string, seen: Draft): boolean {
-    if (!sameDraft(this.get(branch), seen)) return false;
+    // (A file still going up isn't listed yet, but it is being added.)
+    if (!sameDraft(this.get(branch), seen) || this.uploading(branch)) return false;
     this.remove(branch);
     return true;
+  }
+
+  /** Whether a file is still going up into the draft. */
+  uploading(branch: string): boolean {
+    try {
+      return readdirSync(this.assetsDir(branch)).some((name) => name.startsWith(".") && name.endsWith(".part"));
+    } catch {
+      return false;
+    }
   }
 
   /** Notes that `pr` was opened from this draft and its files are going up. */
@@ -179,8 +197,9 @@ export class DraftStore {
   /** The PR this draft was opened as, when its files didn't all go up. */
   submitted(branch: string): Submitted | null {
     try {
-      const saved = JSON.parse(readFileSync(join(this.folder(branch), "submitted.json"), "utf8")) as { pr?: unknown; body?: unknown };
-      return typeof saved.pr === "number" && typeof saved.body === "string" ? { pr: saved.pr, body: saved.body } : null;
+      const saved = JSON.parse(readFileSync(join(this.folder(branch), "submitted.json"), "utf8")) as { pr?: unknown; body?: unknown; title?: unknown; uploaded?: unknown; sent?: unknown };
+      if (typeof saved.pr !== "number" || typeof saved.body !== "string") return null;
+      return { pr: saved.pr, body: saved.body, ...(typeof saved.title === "string" ? { title: saved.title } : {}), ...(saved.uploaded === true && typeof saved.sent === "string" ? { uploaded: true, sent: saved.sent } : {}) };
     } catch {
       return null;
     }

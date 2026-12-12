@@ -137,6 +137,13 @@ describe("DraftStore", () => {
     const again = drafts.get("a");
     await drafts.addAsset("a", "late.png", upload(1));
     expect(drafts.removeIfUnchanged("a", again)).toBe(false);
+    // A file still going up (not listed yet) keeps it too.
+    const slow = new PassThrough();
+    const pending = drafts.addAsset("a", "slow.mp4", slow as never);
+    expect(drafts.removeIfUnchanged("a", drafts.get("a"))).toBe(false);
+    slow.end(Buffer.alloc(5));
+    const clip = await pending;
+    expect(drafts.get("a").assets.map((f) => f.name)).toContain(clip.name);
     expect(drafts.removeIfUnchanged("a", drafts.get("a"))).toBe(true);
     expect(existsSync(drafts.folder("a"))).toBe(false);
   });
@@ -469,6 +476,45 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
     expect(drafts.exists("a")).toBe(false);
   });
 
+  it("after gh uploaded the files but the read back failed, finishes from GitHub's rewrite instead of calling it an edit", async () => {
+    const { drafts, seen, content } = await setup();
+    const uploaded = "Look [s](https://github.com/user-attachments/assets/1)";
+    // The first submit: gh uploads, then GitHub keeps answering with the old description.
+    const first = await finishDraft({
+      drafts, branch: "a", seen, content, posted: { title: "T", body: "Look " }, number: 4, repo: "o/r",
+      prs: { get: async () => ({ body: "Look " }), update: async () => {} },
+      upload: async () => "",
+      wait: async () => {},
+    } as never);
+    expect(first.kept).toMatch(/doesn't show the uploaded files/);
+    expect(drafts.submitted("a")).toMatchObject({ pr: 4, uploaded: true, sent: seen.body });
+    // The next submit: the PR has gh's rewrite; nothing is uploaded again, and the draft goes.
+    let gh = 0;
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen, content, pr: { number: 4, title: "T", body: uploaded }, repo: "o/r",
+      prs: { get: async () => ({ body: uploaded }), update: async () => {} },
+      upload: async () => (gh++, ""),
+    });
+    expect(outcome).toEqual({ used: true });
+    expect(gh).toBe(0);
+    expect(drafts.exists("a")).toBe(false);
+  });
+
+  it("doesn't put the draft's title back over one changed on GitHub since", async () => {
+    const { drafts, seen, content } = await setup();
+    drafts.markSubmitted("a", { pr: 4, body: "Look ", title: "T" });
+    const updates: unknown[] = [];
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen, content: { ...content, title: "Draft title", titleFrom: "draft" },
+      pr: { number: 4, title: "Renamed on GitHub", body: "Look " }, repo: "o/r",
+      prs: { get: async () => ({ body: "Look ![s](https://github.com/user-attachments/assets/1)" }), update: async (c) => void updates.push(c) },
+      upload: async () => "",
+    });
+    expect(updates.filter((u) => (u as { title?: string }).title)).toEqual([]);
+    expect(outcome?.kept).toMatch(/title was changed on GitHub/);
+    expect(drafts.exists("a")).toBe(true);
+  });
+
   it("leaves a PR edited on GitHub since alone, and one that isn't the PR it was opened as", async () => {
     const { drafts, seen, content } = await setup();
     const never = async () => {
@@ -505,6 +551,32 @@ describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)",
     expect(drafts.exists("a")).toBe(false);
   });
 
+  it("finishes the PR an earlier try of the replay opened, and leaves another open PR alone", async () => {
+    const make = async () => {
+      const drafts = store();
+      const shot = await drafts.addAsset("a", "shot.png", upload(2));
+      drafts.save("a", { title: "T", body: `Hi ![s](./${shot.name})` });
+      return drafts;
+    };
+    const payload = { branch: "a", title: "T", body: "Hi ", fromDraft: { titleFrom: "draft", bodyFrom: "draft" } };
+    let ghBody = "";
+    const ours = await make();
+    const mine = await finishQueuedDraft({
+      drafts: ours, payload, pr: { number: 3, title: "T", body: "Hi ", existed: true }, repo: "o/r",
+      prs: { get: async () => ({ body: ghBody }), update: async () => {} },
+      upload: async (o) => ((ghBody = o.body.replace(/\(\.\/[^)]+\)/, "(https://github.com/user-attachments/assets/1)")), ""),
+    });
+    expect(mine?.outcome).toEqual({ used: true });
+    expect(ours.exists("a")).toBe(false);
+    const theirs = await make();
+    const never = async () => {
+      throw new Error("must not touch someone's PR");
+    };
+    const other = await finishQueuedDraft({ drafts: theirs, payload, pr: { number: 3, title: "Someone's", body: "theirs", existed: true }, repo: "o/r", prs: { get: never, update: never }, upload: never });
+    expect(other?.outcome.kept).toMatch(/was already open/);
+    expect(theirs.exists("a")).toBe(true);
+  });
+
   it("leaves alone a queued PR that wasn't made from a draft, and a draft that's gone", async () => {
     const drafts = store();
     const never = async () => {
@@ -528,7 +600,7 @@ describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)",
       upload: async () => Promise.reject(new Error("GitHub didn't take the attachment: connection reset")),
     });
     expect(done?.outcome.kept).toMatch(/connection reset/);
-    expect(drafts.submitted("a")).toEqual({ pr: 8, body: "" });
+    expect(drafts.submitted("a")).toEqual({ pr: 8, body: "", title: "T" });
   });
 });
 

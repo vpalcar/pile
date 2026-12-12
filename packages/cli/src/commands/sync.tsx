@@ -146,8 +146,7 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
           const draftStore = new DraftStore(await pile.git.getRepoRoot());
           const finished: NonNullable<QueueResult["drafts"]> = [];
           for (const { operation, success, pr } of queueProcessResult.results) {
-            // (A PR that was already open keeps its own description, as with \`pile submit\`.)
-            if (!success || !pr || pr.existed || operation.type !== "create_pr") continue;
+            if (!success || !pr || operation.type !== "create_pr") continue;
             const done = await finishQueuedDraft({
               drafts: draftStore,
               payload: operation.payload as Record<string, unknown>,

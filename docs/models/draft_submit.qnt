@@ -65,6 +65,7 @@ module draft {
   var dFiles: Set[int]
   var mark: bool
   var markText: int
+  var markSent: int  // gh uploaded this draft text to the PR (-3: not yet): only the read back is left
   // GitHub.
   var prExists: bool
   var prText: int
@@ -103,7 +104,7 @@ module draft {
   // ---- helpers ----------------------------------------------------------------------
   def setTab(t: int, tab: Tab): int -> Tab = tabs.set(t, tab)
   action keepTexts = all { nextV' = nextV, parent' = parent, refs' = refs }
-  action keepDisk = all { dExists' = dExists, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, dFiles' = dFiles, mark' = mark, markText' = markText }
+  action keepDisk = all { dExists' = dExists, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, dFiles' = dFiles, mark' = mark, markText' = markText, markSent' = markSent }
   action keepGitHub = all { prExists' = prExists, prText' = prText, prFiles' = prFiles, online' = online, ghOK' = ghOK, qText' = qText }
   action keepSubmit = all { phase' = phase, sText' = sText, sFiles' = sFiles, sUsed' = sUsed, sFlag' = sFlag, sPrev' = sPrev }
   action keepGhosts = all { discarded' = discarded, removed' = removed, added' = added, badDelete' = badDelete }
@@ -113,14 +114,14 @@ module draft {
   action deleteDraft = all {
     badDelete' = if (prHasDraft) badDelete else true,
     dExists' = false, dSaved' = false, dText' = 0, dRev' = if (UNIQUE_REVS) dRev else 0, revs' = if (UNIQUE_REVS) revs else 0,
-    dFiles' = Set(), mark' = false, markText' = markText,
+    dFiles' = Set(), mark' = false, markText' = markText, markSent' = -3,
     discarded' = discarded, removed' = removed, added' = added,
   }
 
   action init = all {
     nextV' = 1, parent' = 0.to(MAXV).mapBy(v => 0), refs' = 0.to(MAXV).mapBy(v => Set()), nextFile' = 0,
     tabs' = TABS.mapBy(t => { open: true, text: 0, base: 0, dirty: false, conflict: false, up: -1, landed: false }),
-    dExists' = false, dSaved' = false, dText' = 0, dRev' = 0, revs' = 0, dFiles' = Set(), mark' = false, markText' = 0,
+    dExists' = false, dSaved' = false, dText' = 0, dRev' = 0, revs' = 0, dFiles' = Set(), mark' = false, markText' = 0, markSent' = -3,
     prExists' = false, prText' = 0, prFiles' = Set(), online' = true, nondet g = Set(true, false).oneOf() ghOK' = g, qText' = -2,
     phase' = "idle", sText' = 0, sFiles' = Set(), sUsed' = Set(), sFlag' = false, sPrev' = 0,
     discarded' = Set(), removed' = Set(), added' = Set(), badDelete' = false,
@@ -148,7 +149,7 @@ module draft {
         tabs' = setTab(t, { ...tab, conflict: true }), keepDisk,
       } else all {
         tabs' = setTab(t, { ...tab, base: revs + 1, dirty: false }),
-        dExists' = true, dSaved' = true, dText' = tab.text, dRev' = revs + 1, revs' = revs + 1, dFiles' = dFiles, mark' = mark, markText' = markText,
+        dExists' = true, dSaved' = true, dText' = tab.text, dRev' = revs + 1, revs' = revs + 1, dFiles' = dFiles, mark' = mark, markText' = markText, markSent' = markSent,
       },
       keepTexts, nextFile' = nextFile, keepGitHub, keepSubmit, keepGhosts,
     }
@@ -224,7 +225,7 @@ module draft {
     all {
       tab.open, tab.up != -1, not(tab.landed),
       tabs' = setTab(t, { ...tab, landed: true }),
-      dExists' = true, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, dFiles' = dFiles.union(Set(tab.up)), mark' = mark, markText' = markText,
+      dExists' = true, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, dFiles' = dFiles.union(Set(tab.up)), mark' = mark, markText' = markText, markSent' = markSent,
       added' = added.union(Set(tab.up)), discarded' = discarded, removed' = removed, badDelete' = badDelete,
       keepTexts, nextFile' = nextFile, keepGitHub, keepSubmit,
     }
@@ -248,7 +249,7 @@ module draft {
       tab.open, not(tab.conflict), nextV < MAXV, dFiles != Set(),
       nondet f = dFiles.oneOf()
       all {
-        dFiles' = dFiles.exclude(Set(f)), dExists' = dExists, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, mark' = mark, markText' = markText,
+        dFiles' = dFiles.exclude(Set(f)), dExists' = dExists, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, mark' = mark, markText' = markText, markSent' = markSent,
         nextV' = nextV + 1, parent' = parent.set(nextV, tab.text), refs' = refs.set(nextV, refs.get(tab.text).exclude(Set(f))),
         tabs' = setTab(t, { ...tab, text: nextV, dirty: true }),
         removed' = removed.union(Set(f)), discarded' = discarded, added' = added, badDelete' = badDelete,
@@ -275,7 +276,7 @@ module draft {
     phase == "create",
     if (online) all {
       prExists' = true, prText' = if (sFlag) FLAG else sText, prFiles' = Set(), qText' = qText,
-      mark' = not(sFlag), markText' = if (sFlag) FLAG else sText,
+      mark' = not(sFlag), markText' = if (sFlag) FLAG else sText, markSent' = -3,
       dExists' = dExists, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, dFiles' = dFiles,
       phase' = if (sFlag) "finish" else "upload", discarded' = discarded, removed' = removed, added' = added, badDelete' = badDelete,
     } else if (KEEP_QUEUED or sFlag or sFiles != Set()) all {
@@ -297,13 +298,14 @@ module draft {
     phase == "upload",
     nondet ok = Set(true, false).oneOf()
     if (ok and online and ghOK) all {
-      prText' = sText, prFiles' = prFiles.union(sUsed), sPrev' = prText, phase' = "readback",
+      prText' = sText, prFiles' = prFiles.union(sUsed), sPrev' = prText, phase' = "readback", markSent' = if (mark) sText else markSent,
     } else all {
-      prText' = prText, prFiles' = prFiles, sPrev' = sPrev, phase' = "idle",
+      prText' = prText, prFiles' = prFiles, sPrev' = sPrev, phase' = "idle", markSent' = markSent,
     },
     prExists' = prExists, online' = online, ghOK' = ghOK, qText' = qText,
     sText' = sText, sFiles' = sFiles, sUsed' = sUsed, sFlag' = sFlag,
-    keepTexts, nextFile' = nextFile, tabs' = tabs, keepDisk, keepGhosts,
+    dExists' = dExists, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, dFiles' = dFiles, mark' = mark, markText' = markText,
+    keepTexts, nextFile' = nextFile, tabs' = tabs, keepGhosts,
   }
 
   // The PR read back (to turn video links into players). It can still be the one from before.
@@ -331,7 +333,7 @@ module draft {
     val same = dExists and dText == sText and dFiles == sFiles
     if (not(keep) and (same or not(CONDITIONAL))) deleteDraft
     else all {
-      dExists' = dExists, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, dFiles' = dFiles, markText' = markText,
+      dExists' = dExists, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, dFiles' = dFiles, markText' = markText, markSent' = markSent,
       mark' = false, // (what the PR takes from the draft is on it: nothing left to finish)
       keepGhosts,
     },
@@ -341,12 +343,16 @@ module draft {
   }
 
   // A later pile submit (resumeDraft): the PR pile opened still says what it was opened with.
+  // Once gh has uploaded (markSent), the PR says gh's rewrite: only the read back is left,
+  // and only while the draft still says what was uploaded.
   action submitResume = all {
-    phase == "idle", prExists, mark, dExists, prText == markText,
+    phase == "idle", prExists, mark, dExists,
     val u = used(dText, dFiles)
+    val uploaded = markSent != -3 and dText == markSent
     all {
-      phase' = if (u != Set() and not(ghOK)) "idle" else "upload",
-      sText' = dText, sFiles' = dFiles, sUsed' = u, sFlag' = false, sPrev' = sPrev,
+      prText == markText or uploaded,
+      phase' = if (uploaded) "readback" else if (u != Set() and not(ghOK)) "idle" else "upload",
+      sText' = dText, sFiles' = dFiles, sUsed' = u, sFlag' = false, sPrev' = if (uploaded) markText else sPrev,
     },
     keepTexts, nextFile' = nextFile, tabs' = tabs, keepDisk, keepGitHub, keepGhosts,
   }
@@ -358,7 +364,7 @@ module draft {
     if (qText == FLAG or not(dExists)) all {
       phase' = "idle", keepDisk, sText' = sText, sFiles' = sFiles, sUsed' = sUsed, sFlag' = sFlag, sPrev' = sPrev,
     } else all {
-      phase' = "upload", mark' = true, markText' = qText,
+      phase' = "upload", mark' = true, markText' = qText, markSent' = -3,
       dExists' = dExists, dSaved' = dSaved, dText' = dText, dRev' = dRev, revs' = revs, dFiles' = dFiles,
       sText' = dText, sFiles' = dFiles, sUsed' = used(dText, dFiles), sFlag' = false, sPrev' = sPrev,
     },

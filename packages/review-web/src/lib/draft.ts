@@ -87,3 +87,13 @@ export function movedCursor(before: string, after: string, at: number): number {
   if (at <= prefix) return at;
   return after.length - suffix;
 }
+
+/**
+ * Where the selection goes once the page has changed the body (null: leave it, because
+ * nothing changed; React only moves the cursor when the text does, and a position kept
+ * for later would land after the next keystroke instead).
+ */
+export function cursorAfter(before: string, after: string, start: number, end: number): [number, number] | null {
+  if (before === after) return null;
+  return [movedCursor(before, after, start), movedCursor(before, after, end)];
+}

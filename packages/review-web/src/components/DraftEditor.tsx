@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Film, X } from "lucide-react";
 import type { Draft, DraftAsset } from "../api";
 import { api, RequestError } from "../lib/client";
-import { assetReference, movedCursor, placeholder, renderDraft, withoutPlaceholders, withoutReference } from "../lib/draft";
+import { assetReference, cursorAfter, placeholder, renderDraft, withoutPlaceholders, withoutReference } from "../lib/draft";
 import { AttachButton, ACCEPT } from "./Attachments";
 import { Markdown } from "./Markdown";
 import { Button, cx, useToast } from "./ui";
@@ -129,7 +129,8 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
 
   const change = (next: { title?: string; body?: string }) => {
     latest.current = { ...latest.current, ...next };
-    stateRef.current("unsaved");
+    // (Nothing is saved until the conflict is settled: it keeps saying so.)
+    stateRef.current(conflicted.current ? "conflict" : "unsaved");
     if (timer.current) clearTimeout(timer.current);
     // (Not mid-upload: the body holds a placeholder until the file is in.)
     timer.current = setTimeout(() => void flush(), AUTOSAVE_MS);
@@ -140,9 +141,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
     const before = latest.current.body;
     const body = typeof update === "function" ? update(before) : update;
     const el = input.current;
-    if (typeof update === "function" && el && document.activeElement === el) {
-      cursor.current = [movedCursor(before, body, el.selectionStart), movedCursor(before, body, el.selectionEnd)];
-    }
+    cursor.current = typeof update === "function" && el && document.activeElement === el ? cursorAfter(before, body, el.selectionStart, el.selectionEnd) : null;
     setText(body);
     change({ body });
   };
@@ -194,7 +193,13 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const settle = async (theirs: boolean) => {
     try {
       const draft = await api.draft(branch);
-      if (theirs) return adopt(draft);
+      if (theirs) {
+        // (Files still going up keep their place: their references go in when they're done.)
+        const pending = latest.current.body.match(/!\[Uploading [^\]\n]*\]\(uploading-\d+\)/g) ?? [];
+        adopt(draft);
+        if (pending.length > 0) setBody((body) => `${body}${body && !body.endsWith("\n") ? "\n" : ""}${pending.join("\n")}\n`);
+        return;
+      }
       rev.current = draft.rev;
       setAssets(draft.assets);
       conflicted.current = false;

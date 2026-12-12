@@ -111,8 +111,14 @@ export class OfflineQueueProcessor {
     // Queued while GitHub couldn't be asked whether the branch had a PR: if it has, that's the one.
     const open = await this.prs.findByBranch(payload.branch as string);
     if (open) {
-      this.cache.cachePR(open);
-      return { number: open.number, title: open.title, body: open.body, existed: true };
+      // It still gets what the create asked for that an open PR can take: its base and reviewers.
+      const base = payload.base as string | undefined;
+      const now = base && open.base.ref !== base ? await this.prs.update({ number: open.number, base }) : open;
+      if (payload.reviewers && Array.isArray(payload.reviewers) && payload.reviewers.length > 0) {
+        await this.prs.requestReviewers(open.number, payload.reviewers as string[]);
+      }
+      this.cache.cachePR(now);
+      return { number: now.number, title: now.title, body: now.body, existed: true };
     }
     const pr = await this.prs.create({
       title: payload.title as string,

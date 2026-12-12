@@ -567,13 +567,19 @@ describe("OfflineQueueProcessor: a queued create_pr", () => {
   });
 
   it("takes the PR already open for the branch (queued when GitHub couldn't be asked), instead of a second one", async () => {
+    const calls: unknown[] = [];
+    const open = { number: 7, title: "Existing", body: "theirs", base: { ref: "merged-parent" } };
     const prs = {
-      findByBranch: async () => ({ number: 7, title: "Existing", body: "theirs" }),
+      findByBranch: async () => open,
       create: async () => {
         throw new Error("A pull request already exists");
       },
+      update: async (c: { base: string }) => (calls.push(c), { ...open, base: { ref: c.base } }),
+      requestReviewers: async (n: number, r: string[]) => void calls.push({ n, r }),
     } as never;
-    const result = await new OfflineQueueProcessor({ prs, cache, maxRetries: 3 }).process(op({ branch: "a", title: "T", body: "B", base: "main" }) as never, () => {}, () => {});
+    const result = await new OfflineQueueProcessor({ prs, cache, maxRetries: 3 }).process(op({ branch: "a", title: "T", body: "B", base: "main", reviewers: ["bob"] }) as never, () => {}, () => {});
     expect(result.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true } });
+    // What the create asked for that an open PR can take: retargeted, reviewers asked.
+    expect(calls).toEqual([{ number: 7, base: "main" }, { n: 7, r: ["bob"] }]);
   });
 });
