@@ -170,7 +170,9 @@ export function ghAttachProblem(): Promise<ReviewError | null> {
       // Only a plain "not logged in" counts: gh also fails this when it can't reach GitHub to
       // check the token (offline), or when another, inactive account's token is bad.
       execFile("gh", ["auth", "status", "--hostname", "github.com", "--active"], { timeout: 30_000 }, (authError, out, err) => {
-        if (authError && /not logged in|no accounts|gh auth login/i.test(`${out}\n${err}`) && !/timeout|could not|network|dial tcp|unreachable/i.test(`${out}\n${err}`)) {
+        const said = `${out}\n${err}`;
+        // ("Failed to log in" / "token … is invalid": gh couldn't check, or an old token; not a plain logged-out.)
+        if (authError && /not logged in|no accounts/i.test(said) && !/failed to log in|invalid|timeout|could not|network|dial tcp|unreachable/i.test(said)) {
           return resolve(new ReviewError(501, "GH_LOGGED_OUT", "Uploading images and videos needs the GitHub CLI logged in", "Run `gh auth login`."));
         }
         resolve(null);

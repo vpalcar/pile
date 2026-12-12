@@ -65,6 +65,8 @@ describe("gh, for uploads", () => {
     expect(await withGh(`if [ "$1" = auth ]; then echo "You are not logged into any GitHub hosts. To log in, run: gh auth login" >&2; exit 1; fi; echo "  -a, --attach file"`, ghAttachProblem)).toMatchObject({ code: "GH_LOGGED_OUT" });
     // Failing to check (offline, or another account's bad token) isn't "logged out": the upload says what's wrong.
     expect(await withGh(`if [ "$1" = auth ]; then echo "X Failed to log in to github.com: dial tcp: lookup api.github.com: no such host" >&2; exit 1; fi; echo "  -a, --attach file"`, ghAttachProblem)).toBeNull();
+    // (gh's invalid-token entry when it can't reach GitHub, which tells you to log in again.)
+    expect(await withGh(`if [ "$1" = auth ]; then printf "github.com\\n  X Failed to log in to github.com account me (keyring)\\n  - The token in keyring is invalid.\\n  - To re-authenticate, run: gh auth login -h github.com\\n" >&2; exit 1; fi; echo "  -a, --attach file"`, ghAttachProblem)).toBeNull();
     // A gh that fails to answer isn't called too old: the upload says what's wrong.
     expect(await withGh(`exit 1`, ghAttachProblem)).toBeNull();
   });

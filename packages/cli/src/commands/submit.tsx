@@ -239,6 +239,7 @@ export function SubmitCommand({
 
         // Branches whose PR lookup GitHub didn't answer (offline for a moment).
         const unknown = new Set<string>();
+        const knownPR = new Map<string, number>();
         // Look up existing PRs for all branches in parallel
         setState("creating_pr");
         const existingPRs = await Promise.all(
@@ -261,6 +262,8 @@ export function SubmitCommand({
               // same way and is queued; \`pile sync\` opens the PR, or finds the one already there.
               if (isNetworkError(lookupErr)) {
                 unknown.add(branch);
+                // (Its PR is known from before: the change to it is queued, not a second create.)
+                if (storedRel?.prNumber) knownPR.set(branch, storedRel.prNumber);
                 return { branch, pr: null };
               }
               throw lookupErr;
@@ -315,7 +318,8 @@ export function SubmitCommand({
         // Whether an open PR is pile's own, decided before finishing it (which changes what it
         // says): it said what a queued create does, or the draft noted it.
         const ownPR = new Map<string, boolean>();
-        const finishOpen = async (branch: string, pr: { number: number; title: string; body: string | null; merged?: boolean }, content: ReturnType<typeof contentFor>) => {
+        const noteOwner = (branch: string, pr: { number: number; title: string; body: string | null }) => {
+          if (ownPR.has(branch)) return;
           ownPR.set(
             branch,
             drafts.submitted(branch)?.pr === pr.number ||
@@ -324,6 +328,9 @@ export function SubmitCommand({
                 return op.type === "create_pr" && q.branch === branch && q.title === pr.title && (q.body ?? "") === (pr.body ?? "");
               }),
           );
+        };
+        const finishOpen = async (branch: string, pr: { number: number; title: string; body: string | null; merged?: boolean }, content: ReturnType<typeof contentFor>) => {
+          noteOwner(branch, pr);
           const saved = content.draft;
           if (!saved) return null;
           if (resuming(branch, pr)) return resumeDraft({ drafts, branch, seen: saved, content: content.content, pr, repo, prs: github.prs });
@@ -370,6 +377,8 @@ export function SubmitCommand({
               if (existingPR && !existingPR.merged) {
                 // An open PR keeps its body, unless --body was given for it.
                 const newBody = branch === current ? body : undefined;
+                // (Whose it is, judged from what it says before --body replaces that.)
+                noteOwner(branch, existingPR);
                 if (existingPR.base.ref !== baseBranch || newBody !== undefined) {
                   await github.prs.update({
                     number: existingPR.number,
@@ -434,6 +443,7 @@ export function SubmitCommand({
                   // (--body is for the PR however it was found, as on the existing-PR path; it
                   // replaces the description a draft would finish.)
                   const newBody = branch === current ? body : undefined;
+                  noteOwner(branch, found);
                   let warning: string | undefined;
                   if (newBody !== undefined) {
                     // (Best effort too; offline, queued like any update.)
@@ -452,15 +462,16 @@ export function SubmitCommand({
               if (!isNetworkError(prErr)) throw prErr;
               // (This submit's create replaces one queued before for the branch: that one's base,
               // flags and text are out of date.)
-              if (!existingPR) {
+              const known = existingPR?.number ?? knownPR.get(branch);
+              if (known === undefined) {
                 for (const op of pile.state.getPendingOps().operations) {
                   if (op.type === "create_pr" && (op.payload as { branch?: string }).branch === branch) pile.state.removeOperation(op.id);
                 }
               }
               pile.state.queueOperation({
-                type: existingPR ? "update_pr" : "create_pr",
-                payload: existingPR
-                  ? { prNumber: existingPR.number, base: baseBranch, ...(branch === current && body !== undefined ? { body } : {}) }
+                type: known !== undefined ? "update_pr" : "create_pr",
+                payload: known !== undefined
+                  ? { prNumber: known, base: baseBranch, ...(branch === current && body !== undefined ? { body } : {}) }
                   : {
                       branch,
                       title: prTitle,
@@ -472,8 +483,8 @@ export function SubmitCommand({
                       ...(saved ? { fromDraft: { titleFrom: content.titleFrom, bodyFrom } } : {}),
                     },
               });
-              const note = !existingPR && saved ? queueNote(drafts, branch, content, saved?.assets.length ?? 0) : undefined;
-              return { branch, operation: existingPR ? "update_pr" : "create_pr", ...(note ? { note } : {}) };
+              const note = known === undefined && saved ? queueNote(drafts, branch, content, saved?.assets.length ?? 0) : undefined;
+              return { branch, operation: known !== undefined ? "update_pr" : "create_pr", ...(note ? { note } : {}) };
             }
           })
         );
