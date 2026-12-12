@@ -96,7 +96,7 @@ export class ReviewService {
   /** GitHub reads shared by the inbox, PR pages and stacks for a few seconds (see `recent`). */
   private recentReads = new Map<string, { at: number; value: Promise<unknown> }>();
   /** Each PR as last enriched for the inbox, so unchanged PRs cost no requests. */
-  private enriched = new Map<number, { version: string; item: InboxItem; pending: boolean; recheckMs?: number; at: number }>();
+  private enriched = new Map<number, { version: string; item: InboxItem; pending: boolean; recheckMs?: number; incomplete?: boolean; at: number }>();
   /** PR pages already warmed, by version, so each is prepared once per change. */
   private warmed = new Map<string, string>();
   private warmedOnce = false;
@@ -231,7 +231,7 @@ export class ReviewService {
           this.inboxIncomplete = true;
           this.inboxRebuiltFor.set(n.number, known.headRefOid);
         }
-        return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: n.commits ?? known.commits, mergeStateStatus: n.mergeStateStatus ?? (known.baseRefName === n.baseRefName ? known.mergeStateStatus : undefined) } : known];
+        return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: n.commits ?? known.commits, mergeStateStatus: known.baseRefName === n.baseRefName ? (n.mergeStateStatus ?? known.mergeStateStatus) : undefined } : known];
       }));
       const listed = nodes.map((n) => listedFromNode(this.inboxNodes.get(n.number) ?? n, defaultBranch) as unknown as ListedPR);
       // (Only open PRs' pushes matter: the rest are let go.)
@@ -721,26 +721,31 @@ export class ReviewService {
     const known = this.enriched.get(pr.number);
     let item: InboxItem;
     let at = Date.now();
+    // (Whether its checks read got everything: one that didn't is read again soon.)
+    let incomplete = false;
     if (known?.version === version && (!known.pending || Date.now() - known.at < (known.recheckMs ?? PENDING_CHECKS_MS))) {
+      incomplete = !!known.incomplete;
       // Unchanged; running checks are re-read at most once a minute here (the PR page
       // follows them live).
       item = { ...known.item, local: await localState(this.pile, pr.head.ref, refs, currentBranch) };
       at = known.at;
     } else if (known?.version === version) {
       const read = await this.readChecks(pr.head.sha);
+      incomplete = !read.complete;
       const checks = summarizeChecks(read.checks, read.complete ? required : null, pr.base.ref === trunk);
       item = { ...known.item, checks, local: await localState(this.pile, pr.head.ref, refs, currentBranch) };
     } else {
       item = await this.prItem(pr, viewer, refs, currentBranch, required, trunk);
+      incomplete = !(await this.readChecks(pr.head.sha)).complete; // (prItem's read, shared)
     }
     // Running checks are re-read once a minute. A required check that hasn't reported
     // is too for a while after the PR last changed, then every few minutes: one queued a
     // long time still shows when it runs, and one GitHub keeps "expected" for good (a
     // renamed job) costs little.
-    const running = item.checks?.state === "pending";
+    const running = item.checks?.state === "pending" || incomplete;
     const waiting = !!item.checks?.required?.waiting.length;
     const fresh = Date.now() - Date.parse(pr.updated_at) < AWAIT_REQUIRED_MS;
-    this.enriched.set(pr.number, { version, item, pending: running || waiting, recheckMs: running || fresh ? PENDING_CHECKS_MS : SLOW_RECHECK_MS, at });
+    this.enriched.set(pr.number, { version, item, pending: running || waiting, recheckMs: running || fresh ? PENDING_CHECKS_MS : SLOW_RECHECK_MS, incomplete, at });
     return item;
   }
 
