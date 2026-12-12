@@ -22,6 +22,6 @@ describe("highlightLinesChunked", () => {
     const chunked = await highlightLinesChunked(lines, "python", async () => void yields++, 7);
     expect(chunked).toEqual(await highlightLines(lines, "python"));
     // (Chunk by chunk, carrying the state: not one pass after all.)
-    expect(yields).toBe(Math.ceil(lines.length / 7));
+    expect(yields).toBe(Math.ceil(lines.length / 7) - 1); // (none before the first)
   });
 });

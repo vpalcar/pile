@@ -316,7 +316,9 @@ function DiffBody(props: Props) {
     const read = (sha: string, path: string, side: "old" | "new") =>
       // (The base side where the diff was taken from: its merge base with the head.)
       readWholeFile(sha, path, side === "old" ? headSha : undefined).then((lines) => (lines && fitsWhole(lines) && agreesWithPatch(hunks, lines, side) ? lines : null));
-    void Promise.all([read(baseSha, file.previousPath ?? file.path, "old"), read(headSha, file.path, "new")]).then(([oldLines, newLines]) => {
+    // (The base side's tokens are shown only on removed lines: none, no read.)
+    const removes = hunks.some((h) => h.lines.some((l) => l.kind === "del"));
+    void Promise.all([removes ? read(baseSha, file.previousPath ?? file.path, "old") : null, read(headSha, file.path, "new")]).then(([oldLines, newLines]) => {
       if (cancelled) return;
       // (Nothing to use: no new state, so nothing is highlighted again for it.)
       if (oldLines || newLines) setWhole({ hunks, baseSha, headSha, old: oldLines, new: newLines });
