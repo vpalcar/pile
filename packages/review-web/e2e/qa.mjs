@@ -473,11 +473,11 @@ await check("description renders GitHub's extras: alerts, kbd, code colors, foot
   expect((await page.evaluate(() => location.hash)) === before, "route unchanged");
   expect(await md.locator("#user-content-fn-1-abc").isVisible(), "note in view");
   // Code blocks have a copy button.
-  const block = md.locator(".highlight").first();
+  const block = md.locator(".md-copy-host:has(.highlight)").first();
   await block.hover();
   expect(await block.locator(".md-copy").isVisible(), "copy button on hover");
   // Every code block has one, bare ones too, outside the code it copies.
-  expect((await md.locator("pre").count()) === (await md.locator(".md-copy-host > pre").count()), "every block has a copy button");
+  expect((await md.locator("pre").count()) === (await md.locator(".md-copy-host pre").count()), "every block has a copy button");
   expect((await md.locator("pre .md-copy").count()) === 0, "button not inside the code");
   await md.locator(".markdown-alert").first().scrollIntoViewIfNeeded();
   await page.locator("section", { hasText: "Description" }).first().screenshot({ path: join(OUT, `${String(++shots).padStart(3, "0")} detail - description extras.png`) });

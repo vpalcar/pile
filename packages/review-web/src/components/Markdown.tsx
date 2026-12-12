@@ -1,5 +1,6 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import DOMPurify from "dompurify";
+import { copy as copyText } from "../lib/util";
 import { currentSignatures, isSigned, resign, signatureLive, withoutSignatures } from "../lib/media";
 
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
@@ -240,15 +241,14 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
   // Code blocks get a copy button (GitHub adds one in its own script).
   useLayoutEffect(() => {
     for (const pre of root.current?.querySelectorAll("pre") ?? []) {
-      if (pre.parentElement?.classList.contains("md-copy-host")) continue;
-      // (A bare <pre> is wrapped: the button can't go inside what it copies.)
-      let host = pre.parentElement;
-      if (!host?.matches(".highlight, .snippet-clipboard-content")) {
-        host = document.createElement("div");
-        pre.replaceWith(host);
-        host.append(pre);
-      }
-      host.classList.add("md-copy-host");
+      // (Around whatever scrolls, GitHub's wrapper or the <pre>: the button stays put
+      // when wide code scrolls, and isn't inside what it copies.)
+      const scroller = pre.parentElement?.matches(".highlight, .snippet-clipboard-content") ? pre.parentElement : pre;
+      if (scroller.parentElement?.classList.contains("md-copy-host")) continue;
+      const host = document.createElement("div");
+      host.className = "md-copy-host";
+      scroller.replaceWith(host);
+      host.append(scroller);
       const button = document.createElement("button");
       button.type = "button";
       button.className = "md-copy";
@@ -264,9 +264,9 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
     const target = event.target as HTMLElement;
     const copy = target.closest<HTMLButtonElement>(".md-copy");
     if (copy) {
-      const code = copy.parentElement?.querySelector(":scope > pre")?.textContent ?? "";
-      void navigator.clipboard?.writeText(code.replace(/\n$/, "")).then(() => {
-        copy.textContent = "Copied";
+      const code = copy.parentElement?.querySelector("pre")?.textContent ?? "";
+      void copyText(code.replace(/\n$/, "")).then((ok) => {
+        copy.textContent = ok ? "Copied" : "Couldn't copy";
         setTimeout(() => (copy.textContent = "Copy"), 1200);
       });
       return;
@@ -274,7 +274,13 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
     const link = target.closest<HTMLAnchorElement>("a[href^='#']");
     if (!link || !root.current) return;
     event.preventDefault();
-    const id = decodeURIComponent(link.getAttribute("href")!.slice(1));
+    const raw = link.getAttribute("href")!.slice(1);
+    let id = raw;
+    try {
+      id = decodeURIComponent(raw);
+    } catch {
+      // (Not a valid escape, "#50%" say: the id as written.)
+    }
     // (GitHub prefixes ids with user-content-; a hand-written link may not.)
     const to = root.current.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"], [id="${CSS.escape(`user-content-${id}`)}"]`);
     if (!to) return;
