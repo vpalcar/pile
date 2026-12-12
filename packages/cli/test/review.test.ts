@@ -7,7 +7,7 @@ import { request } from "node:http";
 import { createPile, formatNotes } from "@pile/core";
 import { parseGitDiff } from "../src/review/local-data.js";
 import { ReviewError, ReviewService } from "../src/review/service.js";
-import { OURS_MS, READ_LAG_MS } from "../src/review/writes.js";
+import { READ_LAG_MS, SEARCH_LAG_MS } from "../src/review/writes.js";
 import { startReviewServer } from "../src/review/server.js";
 import { fakeGitHub } from "./fake-github.js";
 import { createCliRepo } from "./helpers.js";
@@ -820,11 +820,11 @@ describe("auto-merge", () => {
     expect((await row()).autoMerge).toBeUndefined();
     // Turned on on github.com: neither the update time nor the head moves.
     fake.prs[0].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
-    later(READ_LAG_MS);
+    later(SEARCH_LAG_MS);
     service.refreshAll();
     expect((await row()).autoMerge).toBe(true);
     fake.prs[0].autoMerge = null;
-    later(READ_LAG_MS);
+    later(SEARCH_LAG_MS);
     service.refreshAll();
     expect((await row()).autoMerge).toBeUndefined();
   });
@@ -837,7 +837,7 @@ describe("auto-merge", () => {
     service.invalidate({ kind: "pr", number: 4 });
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
     // A read made well after says what's there now.
-    later(OURS_MS);
+    later(SEARCH_LAG_MS);
     service.invalidate({ kind: "pr", number: 4 });
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });
@@ -882,9 +882,41 @@ describe("auto-merge", () => {
     // A page read says off; turned on elsewhere a while later.
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
     fake.prs[3].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
-    later(READ_LAG_MS);
+    later(SEARCH_LAG_MS);
     // The inbox's own read, made now, says on.
     expect((await inboxItem(4))!.autoMerge).toBe(true);
+  });
+
+  it("dates the PR list the full inbox leaves for pages by when it was asked, not when it came", async () => {
+    const { service } = await setup();
+    const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;
+    const real = octokit.graphql as (q: string, v: Record<string, unknown>) => Promise<unknown>;
+    let asked = 0;
+    octokit.graphql = Object.assign(async (q: string, v: Record<string, unknown>) => {
+      if (!(q.includes("query PileInbox") && q.includes("additions"))) return real(q, v);
+      asked = Date.now();
+      const answer = await real(q, v);
+      later(12_000); // (a slow answer)
+      return answer;
+    }, real);
+    await service.inbox({ fresh: true });
+    expect(asked).toBeGreaterThan(0);
+    expect((service as unknown as { openPRs: { at: number } }).openPRs.at).toBe(asked);
+  });
+
+  it("takes the inbox's search for trailing a newer page read for longer than a page read would", async () => {
+    const { fake, service, inboxItem } = await setup();
+    await service.inbox({ fresh: true });
+    // Search stops seeing changes; auto-merge is turned on elsewhere, and the page reads it.
+    fake.freezeSearch();
+    fake.prs[3].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
+    later(READ_LAG_MS);
+    service.invalidate({ kind: "pr", number: 4 });
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
+    // Seconds later the inbox's search still says off: it may trail that long, so on stands.
+    later(2 * READ_LAG_MS);
+    expect((await inboxItem(4))!.autoMerge).toBe(true);
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
   });
 
   it("is off once our PR is a draft again, even while reads still have it on", async () => {
@@ -974,7 +1006,7 @@ describe("auto-merge", () => {
     service.invalidate({ kind: "pr", number: 4 });
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
     // A read made well after it (the inbox's) says off: the same cached page says so too.
-    later(OURS_MS);
+    later(SEARCH_LAG_MS);
     expect((await inboxItem(4))!.autoMerge).toBeUndefined();
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });
@@ -1050,7 +1082,7 @@ describe("auto-merge", () => {
     fake.prs[3].autoMerge = null;
     await (service as unknown as { prDetail: (n: number) => Promise<unknown> }).prDetail(4);
     fake.prs[3].autoMerge = { method: "SQUASH", by: "me", at: "2026-11-01T00:00:00Z" };
-    later(OURS_MS);
+    later(SEARCH_LAG_MS);
     // Later on, the cached page shows what it read: on, as GitHub has it.
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
   });
@@ -1064,7 +1096,7 @@ describe("auto-merge", () => {
     service.invalidate({ kind: "pr", number: 4 });
     const page = await service.detail({ kind: "pr", number: 4 });
     expect([!!page.filesUnavailable, page.autoMerge !== null]).toEqual([true, true]);
-    later(OURS_MS);
+    later(SEARCH_LAG_MS);
     expect((await inboxItem(4))!.autoMerge).toBeUndefined();
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });
@@ -1185,6 +1217,20 @@ describe("status after a change", () => {
     release();
     expect((await page).state).toBe("open");
     expect((await change).state).toBe("open");
+  });
+
+  it("answers a page asked for once its draft change is done, not after the rest of the edit", async () => {
+    const { service } = await setup();
+    expect((await service.detail({ kind: "pr", number: 1 })).state).toBe("draft");
+    // The labels in the same edit take their time.
+    const octokit = (service as unknown as { octokit: { issues: { setLabels: (...a: unknown[]) => Promise<unknown> } } }).octokit;
+    let release!: () => void;
+    octokit.issues.setLabels = () => new Promise((resolve) => (release = () => resolve({ data: [] })));
+    const change = service.update(1, { draft: false, labels: ["x"] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await service.detail({ kind: "pr", number: 1 })).state).toBe("open");
+    release();
+    await change;
   });
 
   it("shows a PR marked ready on every page of its stack at once, even while GitHub search lags", async () => {

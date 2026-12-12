@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AutoMergeSeen, OURS_MS, READ_LAG_MS, Writes } from "../src/review/writes.js";
+import { AutoMergeSeen, READ_LAG_MS, SEARCH_LAG_MS, Writes } from "../src/review/writes.js";
 
 const pr = (over: Partial<{ number: number; state: string; draft: boolean; merged_at: string | null; updated_at: string }> = {}) => ({
   number: 1,
@@ -167,13 +167,14 @@ describe("AutoMergeSeen", () => {
   const on = { method: "squash" };
   const at = (ms: number) => vi.useFakeTimers({ toFake: ["Date"], now: ms });
 
-  it("keeps our own change over reads made up to OURS_MS after it, not later", () => {
+  it("keeps our own change over reads that may trail it: a PR read for READ_LAG_MS, a search for SEARCH_LAG_MS", () => {
     at(100_000);
     const seen = new AutoMergeSeen<typeof on>();
     seen.ours(1, on);
     expect(seen.apply(1, null, 99_000)).toBe(on); // made before it
-    expect(seen.apply(1, null, 100_000 + OURS_MS - 1)).toBe(on); // may be trailing it
-    expect(seen.apply(1, null, 100_000 + OURS_MS)).toBeNull(); // a change since
+    expect(seen.apply(1, null, 100_000 + SEARCH_LAG_MS - 1, SEARCH_LAG_MS)).toBe(on); // search may be trailing it
+    expect(seen.apply(1, null, 100_000 + READ_LAG_MS - 1)).toBe(on);
+    expect(seen.apply(1, null, 100_000 + READ_LAG_MS)).toBeNull(); // a change since
     // ...and that's what's known now: an earlier read that says on is older.
     expect(seen.apply(1, on, 100_000)).toBeNull();
   });
@@ -187,6 +188,9 @@ describe("AutoMergeSeen", () => {
     // A read that agrees moves the window on.
     expect(seen.apply(1, null, 30_000)).toBeNull();
     expect(seen.apply(1, on, 30_000 + READ_LAG_MS - 1)).toBeNull();
+    // A search trails further: one made within SEARCH_LAG_MS of what's known doesn't count.
+    expect(seen.apply(1, on, 30_000 + SEARCH_LAG_MS - 1, SEARCH_LAG_MS)).toBeNull();
+    expect(seen.apply(1, on, 30_000 + SEARCH_LAG_MS, SEARCH_LAG_MS)).toBe(on);
   });
 
   it("keeps who turned it on and how over reads that only say it's on", () => {

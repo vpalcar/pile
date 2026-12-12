@@ -4,10 +4,11 @@
 //
 //  - Auto-merge (AutoMergeSeen in writes.ts). GitHub doesn't move a PR's updatedAt when
 //    auto-merge is turned on or off, so reads can't be ordered by it the way draft states
-//    are (write_overlay.qnt). They're ordered by when they were made instead: a read made
-//    within LAG of another may still say what was there before it. The newest state known
-//    (a read, or our own change as GitHub answered it) stands over any read that differs
-//    from it and was made before LAG had passed since it (OURS since our own change).
+//    are (write_overlay.qnt). They're ordered by when they were made instead: a read made at
+//    t says what GitHub had at some tick in [t - lag, t], LAG for a read of the PR, SLAG for
+//    the inbox's search. The newest state known (a read, or our own change as GitHub
+//    answered it) stands over a read that differs from it unless even that read's earliest
+//    tick is after the latest one the known state was seen at.
 //  - The full inbox, built from one read and served (through the overlay) until rebuilt.
 //  - An inbox row's checks judged by name, kept a minute per head commit (namedChecks):
 //    used when GitHub's merge state for the PR doesn't settle it (blocked, a draft, or not
@@ -24,7 +25,7 @@
 // Spec, for each page (the inbox, the PR's page):
 //   noFlip     a page never replaces what it shows with an older state of GitHub's
 //   exact      what's shown is what GitHub had at the tick it's from
-//   converges  once GitHub has been quiet for 2 LAG (and OURS), a fresh read shows its state; a
+//   converges  once GitHub has been quiet for 2 SLAG, a fresh read shows its state; a
 //              freshly built inbox row shows the checks as they are
 //
 //   quint run    docs/models/status_coherence.qnt --main=fixed --invariant=safe --max-steps=16 --max-samples=50000
@@ -33,7 +34,7 @@
 //   quint run docs/models/status_coherence.qnt --main=heldAutoMerge --invariant=safe --max-steps=16
 //   quint run docs/models/status_coherence.qnt --main=keptChecks --invariant=safe --max-steps=16
 module coherence {
-  // true: the newest auto-merge state seen stands over differing reads made within LAG of
+  // true: the newest auto-merge state seen stands over differing reads that may trail
   // it, and newer reads are learned from. false (the earlier code): only our own change,
   // over any read served within HOLD of it, whenever the read was made; nothing learned.
   const AM_LEARNS: bool
@@ -41,14 +42,14 @@ module coherence {
   // read with. false (the earlier code): for KEPT, whatever the counts say now.
   const KEPT_BY_ROLLUP: bool
 
-  pure val LAG = 1    // the most a read trails GitHub (READ_LAG_MS, 5s)
-  pure val OURS = 2   // our own change stands this long over reads that differ (OURS_MS, a minute)
+  pure val LAG = 1    // the most a read of the PR trails GitHub (READ_LAG_MS)
+  pure val SLAG = 2   // the inbox's search (SEARCH_LAG_MS)
   pure val HOLD = 3   // earlier code: our auto-merge change held a minute
   pure val KEPT = 3   // named checks kept a minute
   pure val MAXT = 8
 
-  // `until`: a differing read made before then may only be trailing it.
-  type Known = { set: bool, am: bool, until: int, asOf: int }
+  // `seen`: the latest tick it was seen so (a read's time, or our change's).
+  type Known = { set: bool, am: bool, seen: int, asOf: int }
   type Shown = { am: bool, asOf: int, known: Known }
 
   // GitHub, per tick.
@@ -84,14 +85,14 @@ module coherence {
 
   // Auto-merge as served from a read made at `readAt` that says `read` as of `asOf`, and
   // what's known after it.
-  def serveAm(read: bool, asOf: int, readAt: int): Shown =
+  def serveAm(read: bool, asOf: int, readAt: int, lag: int): Shown =
     if (AM_LEARNS) {
-      if (not(known.set) or (read != known.am and readAt >= known.until))
-        { am: read, asOf: asOf, known: { set: true, am: read, until: readAt + LAG, asOf: asOf } }
+      if (not(known.set) or (read != known.am and readAt - lag >= known.seen))
+        { am: read, asOf: asOf, known: { set: true, am: read, seen: readAt, asOf: asOf } }
       // Agreeing: it's the state known, as of whichever is newer; a newer read is learned.
       else if (read == known.am) {
         val newer = if (asOf > known.asOf) asOf else known.asOf
-        { am: read, asOf: newer, known: { set: true, am: read, until: if (readAt + LAG > known.until) readAt + LAG else known.until, asOf: newer } }
+        { am: read, asOf: newer, known: { set: true, am: read, seen: if (readAt > known.seen) readAt else known.seen, asOf: newer } }
       }
       else { am: known.am, asOf: known.asOf, known: known }
     } else {
@@ -118,7 +119,10 @@ module coherence {
     known.set implies (am[known.asOf] == known.am and known.asOf <= now),
   }
   val converges = all {
-    since(now, if (OURS > 2 * LAG) OURS else 2 * LAG).forall(s => am[s] == am[now]) implies since(now, LAG).forall(s => serveAm(am[s], s, now).am == am[now]),
+    since(now, 2 * SLAG).forall(s => am[s] == am[now]) implies all {
+      since(now, LAG).forall(s => serveAm(am[s], s, now, LAG).am == am[now]),
+      since(now, SLAG).forall(s => serveAm(am[s], s, now, SLAG).am == am[now]),
+    },
     Set(true, false).forall(c => rowChecks(c) == ck[now]),
   }
   val safe = noFlip and exact and converges
@@ -127,7 +131,7 @@ module coherence {
 
   action init = all {
     am' = [false], ck' = [false], dr' = [false],
-    known' = { set: false, am: false, until: 0, asOf: 0 },
+    known' = { set: false, am: false, seen: 0, asOf: 0 },
     keptSet' = false, keptCk' = false, keptAt' = 0, keptSig' = false,
     rowSet' = false, rowCk' = false, rowAt' = 0,
     memoSet' = false, memoReadAt' = 0, memoAm' = false, memoAmAsOf' = 0, memoCk' = false,
@@ -158,14 +162,14 @@ module coherence {
     val a2 = if (d) false else a
     all {
       am' = am.append(a2), ck' = ck.append(ck[now] or passes), dr' = dr.append(d),
-      known' = if (change == "ourAm") { set: true, am: a2, until: now + 1 + OURS, asOf: now + 1 } else known,
+      known' = if (change == "ourAm") { set: true, am: a2, seen: now + 1, asOf: now + 1 } else known,
       keepCaches, keepPages,
     },
   }
 
   // The full inbox is rebuilt: one read (its auto-merge possibly trailing), rows judged.
   action buildInbox = all {
-    nondet s = since(now, LAG).oneOf()
+    nondet s = since(now, SLAG).oneOf()
     nondet computed = Set(true, false).oneOf()
     val viaState = computed and ck[now] and not(dr[now])
     val reuse = not(viaState) and keptUsable
@@ -185,7 +189,7 @@ module coherence {
   // The inbox page polls: the full inbox, through the overlay as it stands now.
   action serveInbox = all {
     memoSet,
-    val shown = serveAm(memoAm, memoAmAsOf, memoReadAt)
+    val shown = serveAm(memoAm, memoAmAsOf, memoReadAt, SLAG)
     all {
       inAm' = shown.am, inAmAsOf' = shown.asOf, inCk' = memoCk, inRestCk' = rowCk,
       flipped' = (flipped or (shown.am != inAm and shown.asOf < inAmAsOf) or (inCk and not(memoCk)) or (inRestCk and not(rowCk))),
@@ -198,7 +202,7 @@ module coherence {
   // The PR's page is read (it was invalidated, or its cache ran out): a read made now.
   action servePage = all {
     nondet s = since(now, LAG).oneOf()
-    val shown = serveAm(am[s], s, now)
+    val shown = serveAm(am[s], s, now, LAG)
     all {
       pgAm' = shown.am, pgAmAsOf' = shown.asOf,
       flipped' = (flipped or (shown.am != pgAm and shown.asOf < pgAmAsOf)),

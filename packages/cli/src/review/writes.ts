@@ -123,27 +123,25 @@ export class Writes {
 /**
  * Auto-merge as it is now, over reads that lag. GitHub doesn't move a PR's updatedAt when
  * auto-merge is turned on or off, so reads of it can't be ordered by GitHub's time as
- * states are above: they're ordered by when they were made. A read can still say what was
- * there up to READ_LAG_MS before it was made, so the newest state known (the newest read,
- * or our own change as GitHub answered it) stands over a read that says otherwise until
- * one made READ_LAG_MS after it (OURS_MS after our own change) does. Pages never go back
- * to an older state, and a change made elsewhere shows within 2 READ_LAG_MS (or OURS_MS
- * after ours) of when it was made. Modelled in docs/models/status_coherence.qnt.
+ * states are above: they're ordered by when they were made. A read made at t says what
+ * GitHub had at some moment between t - lag and t: READ_LAG_MS for a read of the PR,
+ * SEARCH_LAG_MS for the inbox's and search's (the search index trails most). So a read
+ * that differs from what's known only replaces it when even its earliest moment is after
+ * the latest moment what's known was seen (our own change: when GitHub answered it);
+ * otherwise it may only be trailing, and what's known is shown. Pages never go back to an
+ * older state, and a change made elsewhere shows once a read made long enough after it,
+ * and after what was known, says so. Modelled in docs/models/status_coherence.qnt.
  */
 export const READ_LAG_MS = 5_000;
-/** Our own change: a minute, the most the inbox's search was taken to trail (auto_merge.qnt). */
-export const OURS_MS = 60_000;
+export const SEARCH_LAG_MS = 60_000;
 
 export class AutoMergeSeen<A extends object> {
-  /**
-   * Each PR's auto-merge (true: on, its details unknown), and until when a read made
-   * before then that says otherwise may only be trailing it.
-   */
-  private known = new Map<number, { autoMerge: A | true | null; until: number }>();
+  /** Each PR's auto-merge (true: on, its details unknown), and the latest moment it was seen so. */
+  private known = new Map<number, { autoMerge: A | true | null; seen: number }>();
 
-  private remember(number: number, autoMerge: A | true | null, until: number): void {
+  private remember(number: number, autoMerge: A | true | null, seen: number): void {
     this.known.delete(number); // (re-inserted: the least recently learned go first)
-    this.known.set(number, { autoMerge, until });
+    this.known.set(number, { autoMerge, seen });
     if (this.known.size > 1000) this.known.delete(this.known.keys().next().value!);
   }
 
@@ -154,24 +152,25 @@ export class AutoMergeSeen<A extends object> {
 
   /** Our own change, as GitHub answered it (null: off). */
   ours(number: number, autoMerge: A | null): void {
-    this.remember(number, autoMerge, Date.now() + OURS_MS);
+    this.remember(number, autoMerge, Date.now());
   }
 
   /**
-   * What a read made at `readAt` (when it was asked: ms) says, as it is now. Only reads go
-   * in, never what this returned: an answer read back would keep itself alive.
+   * What a read made at `readAt` (when it was asked: ms), trailing GitHub by up to `lag`,
+   * says, as it is now. Only reads go in, never what this returned: an answer read back
+   * would keep itself alive.
    */
-  apply(number: number, read: A | true | null, readAt: number): A | true | null {
+  apply(number: number, read: A | true | null, readAt: number, lag = READ_LAG_MS): A | true | null {
     const known = this.known.get(number);
-    // Agrees: a read that differs is only trailing it until READ_LAG_MS after it was made.
-    // (It keeps its own details, who turned it on and how, or the ones known.)
+    // Agrees: seen so up to when it was made. (It keeps its own details, who turned it on
+    // and how, or the ones known.)
     if (known && !!known.autoMerge === !!read) {
-      this.remember(number, read === true ? known.autoMerge : read, Math.max(known.until, readAt + READ_LAG_MS));
+      this.remember(number, read === true ? known.autoMerge : read, Math.max(known.seen, readAt));
       return read;
     }
-    // Made late enough to be a change of its own: learned.
-    if (!known || readAt >= known.until) {
-      this.remember(number, read, readAt + READ_LAG_MS);
+    // From after what's known, even if it trails as far as it may: a change since.
+    if (!known || readAt - lag >= known.seen) {
+      this.remember(number, read, readAt);
       return read;
     }
     return known.autoMerge;

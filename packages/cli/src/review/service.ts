@@ -58,7 +58,7 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
 };
 
 import { ReviewError } from "./errors.js";
-import { AutoMergeSeen, Writes } from "./writes.js";
+import { AutoMergeSeen, SEARCH_LAG_MS, Writes } from "./writes.js";
 import { AttachmentStore, ghWithAttachments, videosAsPlayers, type Attachment } from "./attachments.js";
 import { videoLabels } from "../utils/draft-submit.js";
 import { DraftStore, type Draft, type DraftAsset } from "../utils/drafts.js";
@@ -84,6 +84,8 @@ const RULES_TIMEOUT_MS = 5_000;
 /** How long a read still on its way is shared before another is started. */
 const PENDING_SHARE_MS = 60_000;
 const PENDING_CHECKS_MS = 60_000;
+/** How long a page waits for a draft/ready change to it that's on its way. */
+const DRAFT_WAIT_MS = 5_000;
 /** How often the inbox is rebuilt from GitHub; much less often when the quota runs low. */
 const INBOX_FRESH_MS = 20_000;
 const INBOX_FRESH_LOW_QUOTA_MS = 5 * 60_000;
@@ -221,6 +223,8 @@ export class ReviewService {
   /** The slow pass: the same PRs with sizes and check counts. */
   private async fullInboxGraphQL(): Promise<ListedPR[]> {
     const version = this.inboxVersion;
+    // (When it was asked: what it says may be from then.)
+    const startedAt = Date.now();
     this.inboxIncomplete = false;
     try {
       const { viewer, defaultBranch, nodes, requested, openInRepo } = await fetchInboxGraphQL(this.octokit!, this.repo!, { full: true });
@@ -250,7 +254,7 @@ export class ReviewService {
       for (const number of this.inboxRebuiltFor.keys()) if (!this.inboxNodes.has(number)) this.inboxRebuiltFor.delete(number);
       // PR pages share this list (their stacks) instead of asking again, unless something
       // changed while it was read (then it's from before the change).
-      if (version === this.inboxVersion) this.openPRs = { at: Date.now(), prs: Promise.resolve(listed) };
+      if (version === this.inboxVersion) this.openPRs = { at: startedAt, prs: Promise.resolve(listed) };
       return this.writes.open(listed);
     } catch (error) {
       // An empty search only means the inbox comes from the PR list; GraphQL stays on.
@@ -271,7 +275,7 @@ export class ReviewService {
         return this.writes.open(nodes.map((n) => listedFromNode(n, "main") as unknown as ListedPR)).map((pr) => {
           const n = byNumber.get(pr.number)!;
           const { autoMerge: _, ...item } = this.basicPRItem(pr);
-          const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt);
+          const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt, SEARCH_LAG_MS);
           return { ...item, ...(autoMerge ? { autoMerge: true } : {}), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
         });
       } catch (error) {
@@ -566,7 +570,7 @@ export class ReviewService {
     const now = (item: InboxItem) => {
       if (item.ref.kind !== "pr" || item.state === "local") return item;
       const pr = this.writes.apply({ number: item.ref.number, state: item.state === "merged" || item.state === "closed" ? "closed" : "open", draft: item.state === "draft", merged_at: item.state === "merged" ? item.updatedAt : null, updated_at: item.updatedAt ?? undefined });
-      const autoMerge = this.autoMerges.apply(item.ref.number, item.autoMerge ? true : null, readAt);
+      const autoMerge = this.autoMerges.apply(item.ref.number, item.autoMerge ? true : null, readAt, SEARCH_LAG_MS);
       const { autoMerge: _, ...rest } = item;
       return { ...rest, state: prState(pr), ...(autoMerge ? { autoMerge: true } : {}) };
     };
@@ -909,8 +913,13 @@ export class ReviewService {
     const key = ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`;
     // A draft/ready change to it on its way: answered once it's done, not from before it
     // (a page whose own answer was lost asks again at once).
+    // (Not for long: a change that hangs doesn't hang the page.)
     const changing = ref.kind === "pr" ? this.draftChanges.get(ref.number) : undefined;
-    if (changing) await changing.catch(() => {});
+    if (changing) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([changing.catch(() => {}), new Promise((resolve) => (timer = setTimeout(resolve, DRAFT_WAIT_MS)))]);
+      clearTimeout(timer);
+    }
     let detail = await (ref.kind === "pr"
       ? this.cached(key, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
       : this.cached(key, 3_000, () => this.branchDetail(ref.name)));
@@ -1938,6 +1947,9 @@ export class ReviewService {
           // Recorded as soon as GitHub answers, in the order the changes ran.
           drafted = r;
           this.writes.draft(number, r.draft, r.updatedAt);
+          // Pages from before it go now: one asked for meanwhile waits for this (see detail),
+          // not for the rest of the edit.
+          this.changed(number);
           // A draft can't merge by itself: GitHub turns auto-merge off.
           if (r.draft) this.autoMerges.ours(number, null);
         });
