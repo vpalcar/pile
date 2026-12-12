@@ -1558,8 +1558,40 @@ await check("merge when ready: GitHub's refusal shows as a message, and nothing 
   await detailReady();
   const card = page.locator("[data-status-card]");
   await card.getByRole("button", { name: "Merge when ready" }).click();
+  const reread = page.waitForResponse((r) => r.request().method() === "GET" && /\/api\/pr\/101(\?|$)/.test(r.url()), { timeout: 5000 });
   await toast("Auto-merge isn't allowed in this repository");
   expect((await card.locator("[data-auto-merge-on]").count()) === 0, "still off");
+  // The page was behind GitHub: it's read again at once, not at the next poll.
+  await reread;
+  await setState("reset=1");
+});
+await check("merge when ready: says so when the repository has it turned off", async () => {
+  await setState("autoMergeOff=101");
+  await open("#/pr/101");
+  await detailReady();
+  const card = page.locator("[data-status-card]");
+  const note = card.locator("[data-auto-merge-off]");
+  await note.waitFor();
+  expect((await note.innerText()).includes("Merge when ready is off for this repository"), await note.innerText());
+  expect((await card.getByRole("button", { name: "Merge when ready" }).count()) === 0, "not offered");
+  await shot("merge when ready off for the repository");
+  // Not where it's on (set before the setting went off): that shows, and cancels.
+  await fetch(`${server.url}/__auto-merge?pr=101`);
+  await page.reload();
+  await detailReady();
+  await card.locator("[data-auto-merge-on]").waitFor();
+  expect((await note.count()) === 0, "no note while it's on");
+  await setState("reset=1");
+});
+await check("merge when ready: on a PR with conflicts, says it waits for them", async () => {
+  await setState("dirty=101");
+  await fetch(`${server.url}/__auto-merge?pr=101`);
+  await open("#/pr/101");
+  await detailReady();
+  const on = page.locator("[data-status-card] [data-auto-merge-on]");
+  await on.waitFor();
+  const line = (await on.innerText()).replace(/\s+/g, " ");
+  expect(line.startsWith("Auto-merge on: will squash when the conflicts are resolved and checks and reviews pass (by @alice)"), line);
   await setState("reset=1");
 });
 await check("merge when ready: the inbox marks PRs with it on", async () => {

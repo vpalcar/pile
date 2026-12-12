@@ -54,7 +54,7 @@ const PR = `query PilePR($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       id
       autoMergeRequest { enabledAt mergeMethod enabledBy { login } }
-      number title url state isDraft merged mergedAt createdAt updatedAt body bodyHTML additions deletions viewerCanUpdate
+      number title url state isDraft merged mergedAt createdAt updatedAt body bodyHTML additions deletions viewerCanUpdate viewerCanEnableAutoMerge
       headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus reviewDecision
       author { ${USER} }
       labels(first: 30) { nodes { name color description } }
@@ -288,6 +288,7 @@ type PRData = {
       body: string;
       bodyHTML: string;
       viewerCanUpdate: boolean;
+      viewerCanEnableAutoMerge?: boolean;
       additions: number;
       deletions: number;
       headRefName: string;
@@ -359,6 +360,7 @@ export async function fetchPRGraphQL(octokit: Octokit, repo: Repo, number: numbe
     body: p.body,
     body_html: p.bodyHTML,
     viewer_can_update: p.viewerCanUpdate,
+    viewer_can_enable_auto_merge: p.viewerCanEnableAutoMerge,
     additions: p.additions,
     deletions: p.deletions,
     created_at: p.createdAt,

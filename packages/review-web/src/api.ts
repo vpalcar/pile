@@ -278,8 +278,11 @@ export interface MergeInfo {
   single: { possible: boolean; blockers: string[]; warnings?: string[] };
   /** Merging every open PR from the bottom of the stack up to this one. */
   stack: { count: number; blockers: string[]; warnings?: string[] } | null;
-  /** "Merge when ready": possible while something blocks a merge now (GitHub refuses it on a clean PR). */
-  auto: { possible: boolean; reason?: string };
+  /**
+   * "Merge when ready": possible while something blocks a merge now (GitHub refuses it on a
+   * clean PR). settingOff: the repository doesn't allow it, the one reason worth showing.
+   */
+  auto: { possible: boolean; reason?: string; settingOff?: boolean };
 }
 
 export interface MergeRequest {

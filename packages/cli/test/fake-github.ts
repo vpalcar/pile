@@ -23,7 +23,9 @@ export interface FakePR {
   reviewRequired?: boolean;
   draft?: boolean;
   /** GitHub's merge state when it isn't the one derived from reviews and required checks. */
-  mergeState?: "BLOCKED" | "BEHIND" | "CLEAN" | "UNSTABLE" | "HAS_HOOKS";
+  mergeState?: "BLOCKED" | "BEHIND" | "CLEAN" | "UNSTABLE" | "HAS_HOOKS" | "DIRTY";
+  /** GitHub won't take auto-merge from the viewer (no permission, say), whatever the state. */
+  autoMergeDenied?: boolean;
   /** Merged (on github.com, say): GraphQL says MERGED for it. */
   merged?: boolean;
   /** Set once someone turns on auto-merge (merge when ready). */
@@ -88,7 +90,7 @@ export function fakeGitHub(options: {
     updated_at: p.updatedAt,
     created_at: p.updatedAt,
     html_url: `https://github.com/o/r/pull/${p.number}`,
-    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: true, mergeable_state: mergeState(p).toLowerCase(), stack: null } : {}),
+    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: mergeState(p) !== "DIRTY", mergeable_state: mergeState(p).toLowerCase(), stack: null } : {}),
   });
 
   /** GitHub's search index trails writes: while set, searches answer from this snapshot. */
@@ -197,11 +199,12 @@ export function fakeGitHub(options: {
         p.autoMerge = null;
       } else {
         if (!allowAutoMerge) return fail("Pull request Auto merge is not allowed for this repository");
+        if (p.draft) return fail("Pull request Pull request is a draft");
+        if (p.autoMergeDenied) return fail("Viewer does not have permission to enable auto-merge");
         if (mergeableNow(p)) return fail(`Pull request is in ${mergeState(p).toLowerCase()} status`);
         p.autoMerge = { method: String(variables.mergeMethod) as "MERGE", by: viewer, at: new Date().toISOString() };
       }
-      // GitHub counts it as an update of the PR.
-      p.updatedAt = new Date(Date.parse(p.updatedAt) + 60_000).toISOString();
+      // (Not an update of the PR: GitHub leaves its updatedAt alone.)
       return { data: { rateLimit: { cost: 1, remaining: points, limit: 5000, resetAt: "2033-05-18T03:33:20Z" }, [query.includes("disable") ? "disablePullRequestAutoMerge" : "enablePullRequestAutoMerge"]: { pullRequest: { autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge.at, mergeMethod: p.autoMerge.method, enabledBy: { login: p.autoMerge.by } } : null } } } };
     }
     const prs = searchIndex && (readsLag || query.includes("query PileInbox") || query.includes("query PileSearch")) ? searchIndex : live;
@@ -266,7 +269,9 @@ export function fakeGitHub(options: {
             merged: false,
             mergedAt: null,
             bodyHTML: "",
-            mergeable: "MERGEABLE",
+            mergeable: mergeState(p) === "DIRTY" ? "CONFLICTING" : "MERGEABLE",
+            // As GitHub answers it: false while it's on, as well as where it would refuse.
+            viewerCanEnableAutoMerge: allowAutoMerge && !p.draft && !p.autoMerge && !p.autoMergeDenied && !mergeableNow(p),
             reviewDecision: p.reviewRequired ? "REVIEW_REQUIRED" : (p.decision ?? null),
             labels: { nodes: [] },
             assignees: { nodes: [] },

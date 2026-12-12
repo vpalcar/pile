@@ -52,6 +52,8 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
   body_html?: string;
   /** From GraphQL: whether the viewer may edit the title and description. */
   viewer_can_update?: boolean;
+  /** From GraphQL: whether GitHub would turn on auto-merge for the viewer now (false while it's on). */
+  viewer_can_enable_auto_merge?: boolean;
   stack?: { number: number; position: number; size: number } | null;
 };
 
@@ -873,9 +875,13 @@ export class ReviewService {
 
   async detail(ref: ItemRef): Promise<Detail> {
     const key = ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`;
-    const detail = await (ref.kind === "pr"
+    let detail = await (ref.kind === "pr"
       ? this.cached(key, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
       : this.cached(key, 3_000, () => this.branchDetail(ref.name)));
+    // Our own auto-merge change, judged now rather than when the page was read: a cached
+    // page doesn't keep it past its minute.
+    const read = ref.kind === "pr" ? this.autoMergeReads.get(ref.number) : undefined;
+    if (ref.kind === "pr" && read !== undefined && (detail.state === "open" || detail.state === "draft")) detail = { ...detail, autoMerge: this.autoMergeNow(ref.number, read) };
     // An older answer while a fresh one is read: the app asks again in a moment. (PR pages
     // only: a branch page is re-read every few seconds anyway. Not while quota is low.)
     return ref.kind === "pr" && this.refreshing.has(key) && !this.lowOnQuota() ? { ...detail, refreshing: true } : detail;
@@ -1027,7 +1033,7 @@ export class ReviewService {
         edit: pr.viewer_can_update ?? (!!viewer && viewer.login === pr.user?.login),
       },
       merge: state === "open" || state === "draft" ? await this.mergeInfo(pr, reviews, summarizeChecks(checks, required, onTrunk), stack, landsOn) : null,
-      autoMerge: state === "open" || state === "draft" ? this.autoMergeNow(number, autoMergeOf(pr)) : null,
+      autoMerge: state === "open" || state === "draft" ? this.autoMergeNow(number, this.readAutoMerge(number, autoMergeOf(pr))) : null,
     };
   }
 
@@ -1478,7 +1484,9 @@ export class ReviewService {
    * Whether "merge when ready" can be offered. GitHub refuses it for a PR that can be
    * merged right now (nothing to wait for), and judges that by its own merge state, not
    * by pile's blockers: a clean, unstable or has-hooks PR is refused whatever else we think.
-   * Blocked, behind or not worked out yet: offered.
+   * Blocked, behind, conflicting (it waits for the conflicts to be resolved) or not worked
+   * out yet: offered. Over GraphQL, GitHub also says whether it would take it from this
+   * viewer, which settles the rest (permissions, say).
    */
   private async autoMergeOption(pr: FullPR): Promise<MergeInfo["auto"]> {
     if (pr.draft) return { possible: false, reason: "PR is still a draft" };
@@ -1487,8 +1495,10 @@ export class ReviewService {
     if (pr.base.ref !== pr.base.repo.default_branch) return { possible: false, reason: `Based on ${pr.base.ref}, not ${pr.base.repo.default_branch}` };
     const state = pr.mergeable_state;
     if (state === "clean" || state === "unstable" || state === "has_hooks") return { possible: false, reason: "It can be merged now" };
-    if (state === "dirty") return { possible: false, reason: "Has merge conflicts" };
-    if (!(await this.autoMergeAllowed(pr))) return { possible: false, reason: "Auto-merge isn't allowed in this repository" };
+    if (!(await this.autoMergeAllowed(pr))) return { possible: false, reason: "Auto-merge isn't allowed in this repository", settingOff: true };
+    // (GitHub says no while it's already on: that's not a refusal, and the read may be one
+    // from before our own cancel.)
+    if (!pr.auto_merge && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub doesn't allow it for this PR" };
     return { possible: true };
   }
 
@@ -1503,6 +1513,12 @@ export class ReviewService {
 
   /** Auto-merge as this server last set it, over reads that may lag: see autoMergeNow. */
   private autoMerges = new Map<number, { autoMerge: AutoMerge | null; at: number }>();
+  /** Auto-merge as each PR page's latest read said it, before autoMergeNow. */
+  private autoMergeReads = new Map<number, AutoMerge | null>();
+  private readAutoMerge(number: number, read: AutoMerge | null): AutoMerge | null {
+    this.autoMergeReads.set(number, read);
+    return read;
+  }
   /** GraphQL's mutations take a PR's node id; every PR read has it. */
   private nodeIds = new Map<number, string>();
 
@@ -1536,6 +1552,8 @@ export class ReviewService {
     try {
       request = enabled ? await enableAutoMerge(this.octokit!, nodeId, detail.merge.method) : await disableAutoMerge(this.octokit!, nodeId);
     } catch (error) {
+      // GitHub knew better than our read (it can be merged now, say): the page reads it anew.
+      this.invalidate({ kind: "pr", number });
       throw cleanGitHubError(error);
     }
     const autoMerge = request && enabled ? request : null;

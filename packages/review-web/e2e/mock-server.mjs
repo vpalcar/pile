@@ -34,9 +34,13 @@ export function startMockServer(port = 0) {
         };
   // Edits made through the app, layered over the fixtures.
   // Edits show on the PR itself and on its entry in every stack that lists it.
+  // /__state?autoMergeOff=N: the repository doesn't allow auto-merge (#N's page says so);
+  // /__state?dirty=N: #N has merge conflicts.
   const withEdits = (detail) =>
     detail && {
       ...detail,
+      ...(state.dirty === detail.number ? { mergeableState: "dirty" } : {}),
+      ...(state.autoMergeOff === detail.number && detail.merge ? { merge: { ...detail.merge, auto: { possible: false, reason: "Auto-merge isn't allowed in this repository", settingOff: true } } } : {}),
       ...state.edits[detail.number],
       stack: detail.stack.map((e) => (e.ref.kind === "pr" && state.edits[e.ref.number]?.state ? { ...e, state: state.edits[e.ref.number].state } : e)),
     };
@@ -152,7 +156,7 @@ export function startMockServer(port = 0) {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
       // (revoke: every signature handed out so far runs out, now.)
       if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "" });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0 });
       return json(res, 200, { ok: true });
     }
 
