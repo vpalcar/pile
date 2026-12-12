@@ -13,7 +13,7 @@ import { createCliRepo } from "./helpers.js";
 
 function webRoot(): string {
   const dir = mkdtempSync(join(tmpdir(), "pile-web-"));
-  writeFileSync(join(dir, "index.html"), "<!doctype html><title>pile review</title>");
+  writeFileSync(join(dir, "index.html"), "<!doctype html><html lang=\"en\"><title>pile review</title>");
   writeFileSync(join(dir, "app.js"), "console.log('app')");
   return dir;
 }
@@ -99,6 +99,20 @@ describe("review server", () => {
     } finally {
       await server.close();
     }
+  });
+
+  it("writes the inbox variant flag into the page, only when it's a plain name", async () => {
+    const page = async (inboxVariant: string | undefined) => {
+      const server = await startReviewServer({ service: stub(), initial: null, token: "secret", webRoot: webRoot(), inboxVariant });
+      try {
+        return (await get(server.port, "/")).body;
+      } finally {
+        await server.close();
+      }
+    };
+    expect(await page("table")).toContain('<html data-inbox-variant="table"');
+    expect(await page('"><script>')).not.toContain("data-inbox-variant");
+    expect(await page("")).not.toContain("data-inbox-variant");
   });
 
   it("rejects other host names (DNS rebinding)", async () => {
