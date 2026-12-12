@@ -141,11 +141,18 @@ export function startMockServer(port = 0) {
       }
       return json(res, 200, { ok: true });
     }
+    // Turns auto-merge on for a PR as if it had been done elsewhere (/__auto-merge?pr=N).
+    if (path === "/__auto-merge") {
+      const n = Number(url.searchParams.get("pr"));
+      (state.edits[n] ??= {}).autoMerge = { method: "squash", enabledBy: "alice", enabledAt: new Date().toISOString() };
+      delete state.served[n];
+      return json(res, 200, { ok: true });
+    }
     if (path === "/__state") {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
       // (revoke: every signature handed out so far runs out, now.)
       if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, fileDown: false, notes: [], reviewed: new Set(), served: {}, video: 0, revokedUpTo: 0, expireNext: false });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, video: 0, revokedUpTo: 0, expireNext: false });
       return json(res, 200, { ok: true });
     }
 
@@ -172,7 +179,8 @@ export function startMockServer(port = 0) {
             items: g.items.map((i) => {
               // (/__state?inboxLag=N: the inbox hasn't caught up with #N's edits yet.)
               const edit = i.ref.kind === "pr" && state.inboxLag !== i.ref.number ? state.edits[i.ref.number] : undefined;
-              return edit?.state ? { ...i, state: edit.state, updatedAt: edit.updatedAt ?? i.updatedAt } : i;
+              const row = edit?.state ? { ...i, state: edit.state, updatedAt: edit.updatedAt ?? i.updatedAt } : i;
+              return i.ref.kind === "pr" && state.edits[i.ref.number]?.autoMerge ? { ...row, autoMerge: true } : row;
             }),
           })),
         };
@@ -298,6 +306,18 @@ export function startMockServer(port = 0) {
         for (const n of merged) (state.edits[n] ??= {}).state = "merged";
         for (const n of merged) state.edits[n].merge = null;
         return json(res, 200, { merged, queued: false });
+      }
+      if (req.method === "POST" && (m = api.match(/^\/pr\/(\d+)\/auto-merge$/))) {
+        const body = await readBody(req);
+        state.calls.push({ type: "auto-merge", pr: Number(m[1]), ...body });
+        const detail = withEdits(detailFor(Number(m[1])));
+        // /__state?autoMergeRefused=true: GitHub refuses (the repository doesn't allow it).
+        if (state.autoMergeRefused && body.enabled) return json(res, 422, { error: "Auto-merge isn't allowed in this repository (Settings → Allow auto-merge)", code: "AUTO_MERGE_NOT_ALLOWED" });
+        if (body.enabled && !detail.merge?.auto.possible) return json(res, 409, { error: detail.merge?.auto.reason ?? "Auto-merge isn't possible", code: "AUTO_MERGE_UNAVAILABLE" });
+        const autoMerge = body.enabled ? { method: detail.merge.method, enabledBy: "you", enabledAt: new Date().toISOString() } : null;
+        (state.edits[detail.number] ??= {}).autoMerge = autoMerge;
+        delete state.served[detail.number];
+        return json(res, 200, { autoMerge });
       }
       if (req.method === "POST" && (m = api.match(/^\/pr\/(\d+)\/checks\/rerun$/))) {
         const body = await readBody(req);

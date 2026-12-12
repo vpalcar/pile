@@ -435,6 +435,11 @@ const Row = memo(function Row({
               </span>
             </>
           )}
+          {item.autoMerge && (
+            <Pill tone="blue" className="h-4 px-1.5 text-[10.5px]" data-auto-merge data-tip="Merges by itself once checks and reviews pass">
+              Auto-merge
+            </Pill>
+          )}
           {showStack && item.stack && (
             <>
               <span className="text-fg-4">·</span>

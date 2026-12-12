@@ -22,8 +22,12 @@ export interface FakePR {
   /** Branch protection still wants an approving review (no conflicts, though). */
   reviewRequired?: boolean;
   draft?: boolean;
+  /** GitHub's merge state when it isn't the one derived from reviews and required checks. */
+  mergeState?: "BLOCKED" | "BEHIND" | "CLEAN" | "UNSTABLE" | "HAS_HOOKS";
   /** Merged (on github.com, say): GraphQL says MERGED for it. */
   merged?: boolean;
+  /** Set once someone turns on auto-merge (merge when ready). */
+  autoMerge?: { method: "MERGE" | "SQUASH" | "REBASE"; by: string; at: string } | null;
   checks: Array<{ name: string; status: "completed" | "in_progress"; conclusion: string | null }>;
 }
 
@@ -37,10 +41,14 @@ export function fakeGitHub(options: {
   nativeStacks?: number[][];
   /** The trunk's required checks (branch protection); null: hidden from this token. Default: unprotected. */
   required?: string[] | null;
+  /** The repository's "Allow auto-merge" setting (default: allowed). */
+  allowAutoMerge?: boolean;
 }) {
   const graphqlEnabled = options.graphql ?? true;
   const viewer = options.viewer ?? "me";
   const trunk = options.trunk ?? "main";
+  /** The repository's "Allow auto-merge" setting. */
+  const allowAutoMerge = options.allowAutoMerge ?? true;
   const live: FakePR[] = Array.from({ length: options.prs }, (_, i) => {
     const number = i + 1;
     // Every fifth PR starts a stack of three.
@@ -64,6 +72,8 @@ export function fakeGitHub(options: {
   const user = (login: string) => ({ login, avatar_url: `https://avatars/${login}` });
   const pr = (p: FakePR, full = false) => ({
     number: p.number,
+    node_id: `PR_${p.number}`,
+    auto_merge: p.autoMerge ? { enabled_by: user(p.autoMerge.by), merge_method: p.autoMerge.method.toLowerCase(), commit_title: null, commit_message: null } : null,
     title: `PR ${p.number}`,
     state: "open",
     draft: !!p.draft,
@@ -78,7 +88,7 @@ export function fakeGitHub(options: {
     updated_at: p.updatedAt,
     created_at: p.updatedAt,
     html_url: `https://github.com/o/r/pull/${p.number}`,
-    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: true, mergeable_state: "clean", stack: null } : {}),
+    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: true, mergeable_state: mergeState(p).toLowerCase(), stack: null } : {}),
   });
 
   /** GitHub's search index trails writes: while set, searches answer from this snapshot. */
@@ -105,6 +115,7 @@ export function fakeGitHub(options: {
           ? { protected: true }
           : { protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: "non_admins", contexts: options.required } } }],
     [/^\/repos\/o\/r\/rules\/branches\/([^/]+)$/, () => []],
+    [/^\/repos\/o\/r$/, () => ({ allow_auto_merge: allowAutoMerge, default_branch: trunk })],
     [/^\/user\/teams$/, () => (options.teams ?? []).map((slug) => ({ slug, name: slug, organization: { login: "o" } }))],
     [/^\/repos\/o\/r\/pulls$/, (_m, url) => {
       const page = Number(url.searchParams.get("page") ?? 1);
@@ -148,11 +159,12 @@ export function fakeGitHub(options: {
     deletions: 2,
     totalCommentsCount: 0,
     reviewDecision: p.decision ?? null,
-    mergeStateStatus: p.reviewRequired ? "BLOCKED" : p.checks.some((c) => c.conclusion === "failure") ? "UNSTABLE" : "CLEAN",
+    mergeStateStatus: mergeState(p),
     headRefName: p.head,
     headRefOid: p.sha,
     baseRefName: p.base,
     baseRefOid: "base".padEnd(40, "0"),
+    autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge.at } : null,
     author: gqlUser(p.author),
     reviewRequests: { nodes: p.requested.map((l) => ({ requestedReviewer: { __typename: "User", ...gqlUser(l) } })) },
     latestReviews: { nodes: [] },
@@ -160,8 +172,38 @@ export function fakeGitHub(options: {
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { checkRunCountsByState: counts(p), statusContextCountsByState: [] } } } }] },
   });
 
+  /**
+   * GitHub's mergeStateStatus: blocked while an approval is wanted or a required check (of a PR into
+   * the trunk, the only one it applies to) is missing, running or failing; unstable when only an optional check fails; otherwise clean
+   * (what a test sets wins).
+   */
+  const mergeState = (p: FakePR): NonNullable<FakePR["mergeState"]> =>
+    p.mergeState ??
+    (p.reviewRequired || (p.base === trunk && (options.required ?? []).some((name) => !p.checks.some((c) => c.name.startsWith(name) && c.status === "completed" && c.conclusion === "success")))
+      ? "BLOCKED"
+      : p.checks.some((c) => c.conclusion === "failure")
+        ? "UNSTABLE"
+        : "CLEAN");
+  /** GitHub refuses auto-merge for these: nothing is left to wait for. */
+  const mergeableNow = (p: FakePR) => ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(mergeState(p));
+
   const graphql = (query: string, variables: Record<string, unknown>) => {
     points--;
+    if (query.includes("enablePullRequestAutoMerge") || query.includes("disablePullRequestAutoMerge")) {
+      const p = live.find((x) => `PR_${x.number}` === variables.id);
+      const fail = (message: string) => ({ data: null, errors: [{ type: "UNPROCESSABLE", message }] });
+      if (!p) return fail("Could not resolve to a node with the global id");
+      if (query.includes("disablePullRequestAutoMerge")) {
+        p.autoMerge = null;
+      } else {
+        if (!allowAutoMerge) return fail("Pull request Auto merge is not allowed for this repository");
+        if (mergeableNow(p)) return fail(`Pull request is in ${mergeState(p).toLowerCase()} status`);
+        p.autoMerge = { method: String(variables.mergeMethod) as "MERGE", by: viewer, at: new Date().toISOString() };
+      }
+      // GitHub counts it as an update of the PR.
+      p.updatedAt = new Date(Date.parse(p.updatedAt) + 60_000).toISOString();
+      return { data: { rateLimit: { cost: 1, remaining: points, limit: 5000, resetAt: "2033-05-18T03:33:20Z" }, [query.includes("disable") ? "disablePullRequestAutoMerge" : "enablePullRequestAutoMerge"]: { pullRequest: { autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge.at, mergeMethod: p.autoMerge.method, enabledBy: { login: p.autoMerge.by } } : null } } } };
+    }
     const prs = searchIndex && (readsLag || query.includes("query PileInbox") || query.includes("query PileSearch")) ? searchIndex : live;
     const rateLimit = { cost: 1, remaining: points, limit: 5000, resetAt: "2033-05-18T03:33:20Z" };
     if (query.includes("query PileInbox")) {
@@ -215,14 +257,16 @@ export function fakeGitHub(options: {
         rateLimit,
         repository: {
           defaultBranchRef: { name: trunk },
+          autoMergeAllowed: allowAutoMerge,
           pullRequest: {
             ...node(p),
+            id: `PR_${p.number}`,
+            autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge.at, mergeMethod: p.autoMerge.method, enabledBy: { login: p.autoMerge.by } } : null,
             state: "OPEN",
             merged: false,
             mergedAt: null,
             bodyHTML: "",
             mergeable: "MERGEABLE",
-            mergeStateStatus: p.reviewRequired ? "BLOCKED" : "CLEAN",
             reviewDecision: p.reviewRequired ? "REVIEW_REQUIRED" : (p.decision ?? null),
             labels: { nodes: [] },
             assignees: { nodes: [] },

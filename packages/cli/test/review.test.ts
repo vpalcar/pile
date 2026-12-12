@@ -496,6 +496,204 @@ describe("PR pages over GraphQL", () => {
   });
 });
 
+describe("auto-merge", () => {
+  // #4 is yours, on the trunk, and waits for an approving review.
+  const setup = async (options: { allowAutoMerge?: boolean } = {}) => {
+    const fake = fakeGitHub({ prs: 12, ...options });
+    fake.prs[3].reviewRequired = true;
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const inboxItem = async (number: number) =>
+      (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === number);
+    return { fake, service, inboxItem };
+  };
+
+  it("turns on and off, showing in the page and the inbox", async () => {
+    const { fake, service, inboxItem } = await setup();
+    const before = await service.detail({ kind: "pr", number: 4 });
+    expect(before.merge!.auto).toEqual({ possible: true });
+    expect(before.autoMerge).toBeNull();
+    expect((await inboxItem(4))!.autoMerge).toBeUndefined();
+
+    const on = await service.setAutoMerge(4, true);
+    expect(on.autoMerge).toMatchObject({ method: "squash", enabledBy: "me" });
+    expect(fake.prs[3].autoMerge?.method).toBe("SQUASH");
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toMatchObject({ method: "squash", enabledBy: "me" });
+    expect((await inboxItem(4))!.autoMerge).toBe(true);
+
+    expect((await service.setAutoMerge(4, false)).autoMerge).toBeNull();
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+    expect((await inboxItem(4))!.autoMerge).toBeUndefined();
+  });
+
+  it("works over REST too", async () => {
+    const fake = fakeGitHub({ prs: 12, graphql: false, required: ["test"] });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    // (#1's required check is still running: GitHub's merge state is blocked.)
+    expect((await service.detail({ kind: "pr", number: 1 })).merge!.auto).toEqual({ possible: true });
+    fake.prs[0].autoMerge = { method: "MERGE", by: "dev1", at: "2026-11-01T00:00:00Z" };
+    service.invalidate({ kind: "pr", number: 1 });
+    expect((await service.detail({ kind: "pr", number: 1 })).autoMerge).toMatchObject({ method: "merge", enabledBy: "dev1" });
+  });
+
+  it("isn't possible when the repository doesn't allow it", async () => {
+    const { service } = await setup({ allowAutoMerge: false });
+    const detail = await service.detail({ kind: "pr", number: 4 });
+    expect(detail.merge!.auto).toEqual({ possible: false, reason: "Auto-merge isn't allowed in this repository" });
+    await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ status: 409, code: "AUTO_MERGE_UNAVAILABLE" });
+  });
+
+  it("isn't possible when the PR can be merged now, or is a draft, or not on the trunk", async () => {
+    const { fake, service } = await setup();
+    // #5 is clean: nothing to wait for.
+    expect((await service.detail({ kind: "pr", number: 5 })).merge!.auto).toEqual({ possible: false, reason: "It can be merged now" });
+    await fake.setDraft(4, true);
+    service.invalidate({ kind: "pr", number: 4 });
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toMatchObject({ possible: false, reason: "PR is still a draft" });
+    // #3 is built on #2.
+    expect((await service.detail({ kind: "pr", number: 3 })).merge!.auto.possible).toBe(false);
+  });
+
+  it("follows GitHub's merge state, not pile's own blockers", async () => {
+    const { fake, service } = await setup();
+    const auto = async (number: number) => (await service.detail({ kind: "pr", number })).merge!.auto;
+    // #1's check is still running, so pile blocks the merge; but nothing is required, GitHub says clean.
+    expect((await service.detail({ kind: "pr", number: 1 })).merge!.single.blockers.length).toBeGreaterThan(0);
+    expect(await auto(1)).toEqual({ possible: false, reason: "It can be merged now" });
+    // Unstable (a failing check that isn't required) and has-hooks can be merged now too.
+    for (const mergeState of ["UNSTABLE", "HAS_HOOKS"] as const) {
+      fake.prs[3].mergeState = mergeState;
+      service.invalidate({ kind: "pr", number: 4 });
+      expect(await auto(4)).toEqual({ possible: false, reason: "It can be merged now" });
+    }
+    // Behind the base: GitHub waits for it to be brought up to date, so it's offered.
+    fake.prs[3].mergeState = "BEHIND";
+    service.invalidate({ kind: "pr", number: 4 });
+    expect(await auto(4)).toEqual({ possible: true });
+  });
+
+  it("offers it while a required check is still running", async () => {
+    const fake = fakeGitHub({ prs: 12, required: ["test"] });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    expect((await service.detail({ kind: "pr", number: 1 })).merge!.auto).toEqual({ possible: true });
+    // #5's checks all passed.
+    expect((await service.detail({ kind: "pr", number: 5 })).merge!.auto.possible).toBe(false);
+  });
+
+  it("is only offered into the trunk (another base may be a merged PR's dead branch)", async () => {
+    const { fake, service } = await setup();
+    fake.prs[3].base = "old/merged-branch";
+    service.invalidate({ kind: "pr", number: 4 });
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: false, reason: "Based on old/merged-branch, not main" });
+  });
+
+  it("answers with GitHub's own word, and keeps it over reads that lag", async () => {
+    const { fake, service, inboxItem } = await setup();
+    await service.detail({ kind: "pr", number: 4 });
+    // Reads (and search) trail by a moment from here on.
+    fake.freezeSearch({ reads: true });
+    const octokit = (service as unknown as { octokit: { pulls: { get: (...a: unknown[]) => unknown } } }).octokit;
+    let restReads = 0;
+    const get = octokit.pulls.get.bind(octokit.pulls);
+    octokit.pulls.get = (...a: unknown[]) => (restReads++, get(...a));
+
+    const on = await service.setAutoMerge(4, true);
+    expect(on.autoMerge).toMatchObject({ method: "squash", enabledBy: "me" });
+    expect(restReads).toBe(0);
+    // The page and the inbox still read the old state from GitHub, but say what it was told.
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toMatchObject({ method: "squash" });
+    expect((await inboxItem(4))!.autoMerge).toBe(true);
+
+    fake.catchUp();
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toMatchObject({ method: "squash" });
+    // Turning it off is kept just the same.
+    fake.freezeSearch({ reads: true });
+    expect((await service.setAutoMerge(4, false)).autoMerge).toBeNull();
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+    expect((await inboxItem(4))!.autoMerge).toBeUndefined();
+  });
+
+  it("keeps its word on the inbox while search lags, even after a page read agrees", async () => {
+    const { fake, service, inboxItem } = await setup();
+    await service.inbox({ fresh: true });
+    fake.freezeSearch();
+    await service.setAutoMerge(4, true);
+    // The page reads the new state; the inbox's search hasn't caught up.
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
+    expect((await inboxItem(4))!.autoMerge).toBe(true);
+    expect((await inboxItem(4))!.autoMerge).toBe(true);
+  });
+
+  it("shows a change made elsewhere on a row reused over REST", async () => {
+    const fake = fakeGitHub({ prs: 12, graphql: false });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const row = async () => (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!;
+    expect((await row()).autoMerge).toBeUndefined();
+    // Turned on on github.com: neither the update time nor the head moves.
+    fake.prs[0].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
+    service.refreshAll();
+    expect((await row()).autoMerge).toBe(true);
+    fake.prs[0].autoMerge = null;
+    service.refreshAll();
+    expect((await row()).autoMerge).toBeUndefined();
+  });
+
+  it("lets go of its own word once a minute has passed", async () => {
+    const { fake, service } = await setup();
+    await service.setAutoMerge(4, true);
+    // Someone turns it off on github.com: a read from long after wins.
+    fake.prs[3].autoMerge = null;
+    const overlay = (service as unknown as { autoMerges: Map<number, { at: number }> }).autoMerges;
+    overlay.get(4)!.at -= 61_000;
+    service.invalidate({ kind: "pr", number: 4 });
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+  });
+
+  it("asks the repository's setting once over REST", async () => {
+    const fake = fakeGitHub({ prs: 12, graphql: false, allowAutoMerge: false });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    expect((await service.detail({ kind: "pr", number: 1 })).merge!.auto.possible).toBe(false);
+  });
+
+  it("says what GitHub refused", async () => {
+    const { fake, service } = await setup();
+    await service.detail({ kind: "pr", number: 4 });
+    // GitHub's answer changes between our read and the request: the repository stops allowing it.
+    const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;
+    const real = octokit.graphql as (q: string, v: Record<string, unknown>) => Promise<unknown>;
+    const refuse = (message: string) => {
+      octokit.graphql = Object.assign((q: string, v: Record<string, unknown>) => (q.includes("AutoMerge") ? Promise.reject(Object.assign(new Error(message), { errors: [{ message }] })) : real(q, v)), real);
+    };
+    refuse("Pull request Auto merge is not allowed for this repository");
+    await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "AUTO_MERGE_NOT_ALLOWED", message: "Auto-merge isn't allowed in this repository (Settings → Allow auto-merge)" });
+    refuse("Pull request is in clean status");
+    await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "ALREADY_CLEAN", message: "It can be merged now" });
+    refuse("Pull request is in unstable status");
+    await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "ALREADY_CLEAN", message: "It can be merged now" });
+    refuse("Something odd");
+    await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "AUTO_MERGE_FAILED", message: "Something odd" });
+    expect(fake.prs[3].autoMerge).toBeUndefined();
+  });
+
+  it("answers the endpoint with the new state, and rejects a body without it", async () => {
+    const seen: Array<[number, boolean]> = [];
+    const service = {
+      invalidate: () => {},
+      setAutoMerge: async (n: number, enabled: boolean) => (seen.push([n, enabled]), { autoMerge: enabled ? { method: "squash", enabledBy: "me", enabledAt: null } : null }),
+    } as unknown as ReviewService;
+    const server = await startReviewServer({ service, initial: null, token: "secret", webRoot: webRoot() });
+    try {
+      const headers = { "x-pile-token": "secret", "content-type": "application/json" };
+      const on = await get(server.port, "/api/pr/4/auto-merge", headers, "POST", JSON.stringify({ enabled: true }));
+      expect([on.status, JSON.parse(on.body).autoMerge.method]).toEqual([200, "squash"]);
+      expect(seen).toEqual([[4, true]]);
+      expect((await get(server.port, "/api/pr/4/auto-merge", headers, "POST", JSON.stringify({}))).status).toBe(400);
+      expect((await get(server.port, "/api/pr/4/auto-merge", headers, "POST", "null")).status).toBe(400);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 
 describe("status after a change", () => {
   // A stack of three drafts, all yours: #1 ← #2 ← #3.

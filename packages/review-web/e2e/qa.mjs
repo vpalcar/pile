@@ -1435,6 +1435,90 @@ await check("merge: one PR, after confirming", async () => {
   expect(JSON.stringify(await lastCall("merge")) === JSON.stringify({ type: "merge", pr: 120, stack: false }), JSON.stringify(await lastCall("merge")));
   await setState("reset=1");
 });
+await check("merge when ready: offered on a blocked PR, then on, then cancelled", async () => {
+  await open("#/pr/101");
+  await detailReady();
+  const card = page.locator("[data-status-card]");
+  await card.getByRole("button", { name: "Merge when ready" }).waitFor();
+  expect((await card.locator("[data-auto-merge-on]").count()) === 0, "not on yet");
+  await shot("merge when ready offered");
+  await card.getByRole("button", { name: "Merge when ready" }).click();
+  await toast("Auto-merge on for #101");
+  const on = card.locator("[data-auto-merge-on]");
+  await on.waitFor();
+  const line = (await on.innerText()).replace(/\s+/g, " ");
+  expect(line.startsWith("Auto-merge on: will squash when checks and reviews pass (by @you)"), line);
+  expect((await card.getByRole("button", { name: "Merge when ready" }).count()) === 0, "the offer gives way to the on-state");
+  expect(JSON.stringify(await lastCall("auto-merge")) === JSON.stringify({ type: "auto-merge", pr: 101, enabled: true }), JSON.stringify(await lastCall("auto-merge")));
+  await shot("merge when ready on");
+  // Still there after the page reads GitHub again.
+  await page.reload();
+  await detailReady();
+  await page.locator("[data-status-card] [data-auto-merge-on]").waitFor();
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await toast("Auto-merge off for #101");
+  await card.getByRole("button", { name: "Merge when ready" }).waitFor();
+  expect((await card.locator("[data-auto-merge-on]").count()) === 0, "back to the offer");
+  expect((await lastCall("auto-merge")).enabled === false, "cancel turns it off");
+  await setState("reset=1");
+});
+await check("merge when ready: not offered on a PR that can merge now", async () => {
+  await open("#/pr/120");
+  await detailReady();
+  const card = page.locator("[data-status-card]");
+  await card.getByRole("button", { name: "Merge #120" }).waitFor();
+  expect((await card.getByRole("button", { name: "Merge when ready" }).count()) === 0, "nothing to wait for");
+});
+await check("merge when ready: GitHub's refusal shows as a message, and nothing turns on", async () => {
+  await setState("autoMergeRefused=true");
+  await open("#/pr/101");
+  await detailReady();
+  const card = page.locator("[data-status-card]");
+  await card.getByRole("button", { name: "Merge when ready" }).click();
+  await toast("Auto-merge isn't allowed in this repository");
+  expect((await card.locator("[data-auto-merge-on]").count()) === 0, "still off");
+  await setState("reset=1");
+});
+await check("merge when ready: the inbox marks PRs with it on", async () => {
+  await open();
+  await page.locator('[data-row="pr-101"]').waitFor();
+  expect((await page.locator("[data-auto-merge]").count()) === 0, "no badge yet");
+  await page.click('[data-row="pr-101"]');
+  await detailReady();
+  await page.locator("[data-status-card]").getByRole("button", { name: "Merge when ready" }).click();
+  await page.locator("[data-status-card] [data-auto-merge-on]").waitFor();
+  await page.goBack();
+  await page.waitForSelector("[data-page=inbox]");
+  const badge = page.locator('[data-row="pr-101"] [data-auto-merge]');
+  await badge.waitFor();
+  expect((await badge.innerText()) === "Auto-merge", await badge.innerText());
+  const rows = await page.locator("[data-row]:has([data-auto-merge])").evaluateAll((els) => els.map((e) => e.getAttribute("data-row")));
+  expect(rows.length > 0 && rows.every((r) => r === "pr-101"), `badge on ${rows.join(", ")}`);
+  await shot("inbox auto-merge badge");
+  await setState("reset=1");
+});
+await check("merge when ready: shown, and can be cancelled, where the card has no merge option", async () => {
+  // #122 is built on other open PRs (only the stack could be merged); #112 is your draft (it shows "Ready for review").
+  // (Neither is offered "Merge when ready": not into main, a draft. But if it's on, it shows and cancels.)
+  for (const [number, offered] of [[122, "Merge stack (3)"], [112, "Ready for review"]]) {
+    await setState("reset=1");
+    await fetch(`${server.url}/__auto-merge?pr=${number}`);
+    await open(`#/pr/${number}`);
+    await detailReady();
+    const card = page.locator("[data-status-card]");
+    const on = card.locator("[data-auto-merge-on]");
+    await on.waitFor();
+    expect((await on.innerText()).replace(/\s+/g, " ").startsWith("Auto-merge on: will squash when checks and reviews pass (by @alice)"), await on.innerText());
+    expect((await card.getByRole("button", { name: offered }).count()) === 1, `${offered} still offered`);
+    expect((await card.getByRole("button", { name: "Merge when ready" }).count()) === 0, "no second offer while on");
+    if (number === 112) await shot("auto-merge on a draft");
+    await on.getByRole("button", { name: "Cancel" }).click();
+    await toast(`Auto-merge off for #${number}`);
+    await on.waitFor({ state: "detached" });
+    expect((await lastCall("auto-merge")).enabled === false, "cancel sent");
+  }
+  await setState("reset=1");
+});
 await check("merge: the stack up to a PR, offered when the PR isn't on main", async () => {
   await open("#/pr/122");
   await detailReady();

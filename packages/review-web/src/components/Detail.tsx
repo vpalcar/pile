@@ -128,7 +128,22 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
     // Merging changes the stack, the inbox and every PR above: refetch all of it.
     onSettled: () => queryClient.invalidateQueries(),
   });
+  // "Merge when ready": GitHub merges the PR itself once checks and reviews pass.
+  const autoMerge = useMutation({
+    mutationFn: (enabled: boolean) => api.autoMerge(detail.number!, enabled),
+    onSuccess: ({ autoMerge: on }) => {
+      queryClient.setQueryData<DetailData>(key, (d) => d && { ...d, autoMerge: on });
+      queryClient.setQueryData<Inbox>(keys.inbox, (inbox) =>
+        inbox && { ...inbox, groups: inbox.groups.map((g) => ({ ...g, items: g.items.map((i) => (i.ref.kind === "pr" && i.ref.number === detail.number ? { ...i, autoMerge: on ? true : undefined } : i)) })) },
+      );
+      toast(on ? `Auto-merge on for #${detail.number}` : `Auto-merge off for #${detail.number}`, { key: "auto-merge" });
+    },
+    onError: (error) => toast(<span className="text-bad">{error.message}</span>, { key: "auto-merge" }),
+    // Read what GitHub has next time (not now: its reads can trail the change by a moment).
+    onSettled: () => Promise.all([queryClient.invalidateQueries({ queryKey: key, refetchType: "none" }), queryClient.invalidateQueries({ queryKey: keys.inbox, refetchType: "none" }), invalidateStackPages(detail.ref)]),
+  });
   const railActions: RailActions = {
+    autoMerge: (enabled) => autoMerge.mutateAsync(enabled).then(() => {}, () => {}),
     merge: (stack) => merge.mutateAsync(stack).then(() => {}, () => {}),
     update: (change, optimistic, done) => update.mutateAsync({ change, optimistic, done }).then(() => {}, () => {}),
     rerun: (check) => rerun.mutateAsync(check).then(() => {}, () => {}),
@@ -873,6 +888,8 @@ interface RailActions {
   rerun: (check?: CheckRun) => Promise<void>;
   /** Merges this PR, or the stack up to it. */
   merge: (stack: boolean) => Promise<void>;
+  /** Turns "merge when ready" on or off. */
+  autoMerge: (enabled: boolean) => Promise<void>;
 }
 
 function Rail({ detail, status, actions }: { detail: DetailData; status: Readiness; actions: RailActions }) {
@@ -1309,6 +1326,26 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
             )}
           </div>
         )
+      )}
+      {/* Not tied to the merge option above: it's offered whenever GitHub would take it. */}
+      {!confirming && !detail.autoMerge && merge?.auto.possible && (
+        <Button block className="mt-2" disabled={busy} data-tip="Merges by itself once checks and reviews pass" onClick={() => run(() => actions.autoMerge(true))}>
+          {busy && <Spinner size={12} />}
+          Merge when ready
+        </Button>
+      )}
+      {/* Shown wherever the card has no merge option (a draft, a PR with no stack to merge): it can still be on, and cancelled. */}
+      {detail.autoMerge && (
+        <div className="mt-3 flex items-start gap-2 text-[11.5px] leading-4 text-fg-2" data-auto-merge-on>
+          <span className="min-w-0 flex-1">
+            Auto-merge on: will {detail.autoMerge.method} when checks and reviews pass
+            {detail.autoMerge.enabledBy && ` (by @${detail.autoMerge.enabledBy})`}
+          </span>
+          <Button size="sm" disabled={busy} onClick={() => run(() => actions.autoMerge(false))}>
+            {busy && <Spinner size={12} />}
+            Cancel
+          </Button>
+        </div>
       )}
     </div>
   );
