@@ -23,16 +23,18 @@ function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promi
   let read = wholeFiles.get(key);
   if (!read) {
     // Read locally only, and only when small enough (see the server's file()).
-    // (Too large stays so; any other failure is let go, to try again: a commit fetched
-    // since, say.)
+    // (Too large stays so; not there (yet: a commit fetched since, say) is asked again
+    // after a minute; any other failure at once.)
     read = api.file(sha, path, { maxBytes: WHOLE_FILE_MAX_CHARS, mergeBaseWith }).then(
       ({ lines }) => lines,
       (error: { status?: number }) => {
-        if (error.status !== 413) wholeFiles.delete(key);
+        if (error.status === 404) setTimeout(() => wholeFiles.get(key) === read && wholeFiles.delete(key), 60_000);
+        else if (error.status !== 413) wholeFiles.delete(key);
         return null;
       },
     );
-    wholeFiles.set(key, read);
+    // (Only commits are what they are for good: a branch name moves.)
+    if (/^[0-9a-f]{40}$/.test(sha) && (!mergeBaseWith || /^[0-9a-f]{40}$/.test(mergeBaseWith))) wholeFiles.set(key, read);
     if (wholeFiles.size > 200) wholeFiles.delete(wholeFiles.keys().next().value!);
   }
   return read;
@@ -302,7 +304,8 @@ function DiffBody(props: Props) {
     const oldBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "add"));
     const newBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "del"));
     const current = wholeNow;
-    const last = (side: "old" | "new") => Math.max(0, ...hunks.flatMap((h) => h.lines.map((l) => (side === "old" ? l.oldNumber : l.newNumber) ?? 0)));
+    // (The last hunk's end: no spread of every line number, which a huge diff overflows.)
+    const last = (side: "old" | "new") => hunks.reduce((n, h) => Math.max(n, side === "old" ? h.oldStart + h.oldLines - 1 : h.newStart + h.newLines - 1), 0);
     const oldWhole = current?.old?.slice(0, last("old")) ?? null;
     // (Revealed context: the whole file, as before, however long: the user asked to see it.)
     const revealedLines = fileLines && agreesWithPatch(hunks, fileLines, "new") ? fileLines : null;

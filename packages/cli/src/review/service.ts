@@ -1209,9 +1209,23 @@ export class ReviewService {
    * GitHub reads: it's optional) and only up to `maxBytes`; `mergeBaseWith` reads it
    * where the diff was taken from (the merge base with that head), not the base's tip.
    */
+  /** Merge bases asked for highlighting, by commit pair (one per page, not per file). */
+  private mergeBases = new Map<string, Promise<string | null>>();
+  private mergeBaseOf(a: string, b: string): Promise<string | null> {
+    const key = `${a}..${b}`;
+    let base = this.mergeBases.get(key);
+    if (!base) {
+      base = this.pile.git.getMergeBase(a, b).catch(() => null);
+      // (Commits only: a branch name moves.)
+      if ([a, b].every((r) => /^[0-9a-f]{40}$/.test(r))) this.mergeBases.set(key, base);
+      if (this.mergeBases.size > 200) this.mergeBases.delete(this.mergeBases.keys().next().value!);
+    }
+    return base;
+  }
+
   async file(ref: string, path: string, forHighlight?: { maxBytes: number; mergeBaseWith?: string }): Promise<FileContent> {
     if (forHighlight) {
-      const at = (forHighlight.mergeBaseWith && (await this.pile.git.getMergeBase(ref, forHighlight.mergeBaseWith).catch(() => null))) || ref;
+      const at = (forHighlight.mergeBaseWith && (await this.mergeBaseOf(ref, forHighlight.mergeBaseWith))) || ref;
       const size = Number(await this.pile.git.run(["cat-file", "-s", `${at}:${path}`]).catch(() => NaN));
       if (!Number.isFinite(size)) throw new ReviewError(404, "FILE_NOT_FOUND", `${path} isn't available locally at ${at}`);
       if (size > forHighlight.maxBytes) throw new ReviewError(413, "FILE_TOO_LARGE", `${path} is too large to highlight whole`);
