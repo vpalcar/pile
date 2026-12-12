@@ -40,7 +40,7 @@ export function startMockServer(port = 0) {
     detail && {
       ...detail,
       ...(state.dirty === detail.number ? { mergeableState: "dirty" } : {}),
-      ...(state.autoMergeOff === detail.number && detail.merge ? { merge: { ...detail.merge, auto: { possible: false, reason: "Auto-merge isn't allowed in this repository", settingOff: true } } } : {}),
+      ...(state.autoMergeOff === detail.number && detail.merge ? { merge: { ...detail.merge, auto: { possible: false, reason: "Merge when ready is off for this repository (Settings → General → Allow auto-merge)", explain: true } } } : {}),
       ...state.edits[detail.number],
       stack: detail.stack.map((e) => (e.ref.kind === "pr" && state.edits[e.ref.number]?.state ? { ...e, state: state.edits[e.ref.number].state } : e)),
     };
