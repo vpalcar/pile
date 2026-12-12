@@ -58,7 +58,7 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
 };
 
 import { ReviewError } from "./errors.js";
-import { Writes } from "./writes.js";
+import { AutoMergeSeen, Writes } from "./writes.js";
 import { AttachmentStore, ghWithAttachments, videosAsPlayers, type Attachment } from "./attachments.js";
 import { videoLabels } from "../utils/draft-submit.js";
 import { DraftStore, type Draft, type DraftAsset } from "../utils/drafts.js";
@@ -131,7 +131,7 @@ export class ReviewService {
   // (Each page sets its own just before its merge card reads it; never cleared under it.)
   private trunkReview = new Map<number, boolean>();
   /** Inbox rows' checks read by name (see namedInboxChecks), by head commit and rules. */
-  private namedChecks = new Map<string, { at: number; summary: ChecksSummary }>();
+  private namedChecks = new Map<string, { at: number; summary: ChecksSummary; counts: string }>();
   /** When each branch's rules last failed to read (not waited on again for a while). */
   private rulesFailedAt = new Map<string, number>();
   /** Each branch's rules as last read (stand in while a re-read fails). */
@@ -264,12 +264,15 @@ export class ReviewService {
     if (!this.octokit || !this.repo || text.trim().length < 2) return [];
     if (this.graphql()) {
       try {
+        const readAt = Date.now();
         const [nodes, viewer] = await Promise.all([searchPRsGraphQL(this.octokit, this.repo, text), this.viewer()]);
         // The search index trails changes most of all: merged PRs drop out, states are corrected.
         const byNumber = new Map(nodes.map((n) => [n.number, n]));
         return this.writes.open(nodes.map((n) => listedFromNode(n, "main") as unknown as ListedPR)).map((pr) => {
           const n = byNumber.get(pr.number)!;
-          return { ...this.basicPRItem(pr), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
+          const { autoMerge: _, ...item } = this.basicPRItem(pr);
+          const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt);
+          return { ...item, ...(autoMerge ? { autoMerge: true } : {}), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
         });
       } catch (error) {
         this.graphqlFailed(error);
@@ -558,10 +561,12 @@ export class ReviewService {
    * and states are the newest known (see writes.ts). Cached inboxes are served through it.
    */
   private current(inbox: Inbox): Inbox {
+    // (Auto-merge as read when this inbox was: see AutoMergeSeen.)
+    const readAt = this.inboxReadAt.get(inbox) ?? 0;
     const now = (item: InboxItem) => {
       if (item.ref.kind !== "pr" || item.state === "local") return item;
       const pr = this.writes.apply({ number: item.ref.number, state: item.state === "merged" || item.state === "closed" ? "closed" : "open", draft: item.state === "draft", merged_at: item.state === "merged" ? item.updatedAt : null, updated_at: item.updatedAt ?? undefined });
-      const autoMerge = this.autoMergeNow(item.ref.number, item.autoMerge ? { method: "squash", enabledBy: null, enabledAt: null } : null);
+      const autoMerge = this.autoMerges.apply(item.ref.number, item.autoMerge ? true : null, readAt);
       const { autoMerge: _, ...rest } = item;
       return { ...rest, state: prState(pr), ...(autoMerge ? { autoMerge: true } : {}) };
     };
@@ -571,6 +576,8 @@ export class ReviewService {
     };
   }
 
+  /** When each inbox's PR list was read (the earliest it may be from). */
+  private inboxReadAt = new WeakMap<Inbox, number>();
   /** Bumped by every change; a full inbox built from an older version is stale. */
   private inboxVersion = 0;
   private inboxBuiltFrom = -1;
@@ -608,6 +615,8 @@ export class ReviewService {
   }
 
   private async loadInbox(enrich: boolean): Promise<Inbox> {
+    // (The shared PR list may be up to OPEN_PRS_MS older than this.)
+    const readAt = Math.min(Date.now(), this.openPRs?.at ?? Infinity);
     // (Set again by the GraphQL full pass if it misses checks; no other pass can.)
     if (enrich) this.inboxIncomplete = false;
     // Over GraphQL the full inbox is the slower second pass (sizes and checks); the
@@ -681,7 +690,9 @@ export class ReviewService {
       // Not shown in the inbox; searched when you look for something specific.
       { id: "others", title: "Other open pull requests", items: sortByStack(others), searchOnly: true },
     ];
-    return { groups, fetchedAt: new Date().toISOString(), partial: !enrich && !!this.octokit, quota: this.quota() };
+    const inbox = { groups, fetchedAt: new Date().toISOString(), partial: !enrich && !!this.octokit, quota: this.quota() };
+    this.inboxReadAt.set(inbox, readAt);
+    return inbox;
   }
 
   /** What the PR list alone tells us; checks, reviews and sizes come later. */
@@ -777,16 +788,23 @@ export class ReviewService {
   private async namedInboxChecks(pr: ListedPR, checks: ChecksSummary | null, required: Set<string> | null, trunk: string): Promise<ChecksSummary | null> {
     // (Nothing failing or running isn't enough: a required check may not have started.)
     if (!checks || checks.required || !required) return checks;
-    // (Kept a minute per head commit and rules: not re-read on every inbox build.)
+    // (Kept a minute per head commit and rules: not re-read on every inbox build. Only
+    // while GitHub's counts are still those it was read with: once a check finishes, a
+    // row judged by GitHub's merge state in the meantime may have shown it, and the kept
+    // summary would take it back.)
     const key = `${pr.number}:${pr.head.sha}:${[...required].sort().join(",")}:${pr.base.ref === trunk}`;
+    const counts = `${checks.state}/${checks.total}/${checks.passed}/${checks.failed}/${checks.pending}`;
     const kept = this.namedChecks.get(key);
-    if (kept && Date.now() - kept.at < PENDING_CHECKS_MS) return kept.summary;
+    if (kept && kept.counts === counts && Date.now() - kept.at < PENDING_CHECKS_MS) return kept.summary;
     // (None reported yet is an answer too: the required ones are waited for.)
     // (A read that failed: GitHub's counts as they were, unjudged and not kept.)
+    // (Read now, not shared from moments ago: that may be from before a check finished
+    // that GitHub's counts already have.)
+    this.recentReads.delete(`checks/${pr.head.sha}`);
     const named = await this.getNamedChecks(pr.head.sha).catch(() => null);
     if (!named) return checks;
     const summary = summarizeChecks(named, required, pr.base.ref === trunk);
-    this.namedChecks.set(key, { at: Date.now(), summary });
+    this.namedChecks.set(key, { at: Date.now(), summary, counts });
     if (this.namedChecks.size > 500) this.namedChecks.delete(this.namedChecks.keys().next().value!);
     return summary;
   }
@@ -884,13 +902,17 @@ export class ReviewService {
 
   async detail(ref: ItemRef): Promise<Detail> {
     const key = ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`;
+    // A draft/ready change to it on its way: answered once it's done, not from before it
+    // (a page whose own answer was lost asks again at once).
+    const changing = ref.kind === "pr" ? this.draftChanges.get(ref.number) : undefined;
+    if (changing) await changing.catch(() => {});
     let detail = await (ref.kind === "pr"
       ? this.cached(key, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
       : this.cached(key, 3_000, () => this.branchDetail(ref.name)));
-    // Our own auto-merge change, judged now rather than when the page was read: a cached
-    // page doesn't keep it past its minute.
+    // Auto-merge as the page read it, judged as it is now rather than when it was read
+    // (our own change since, or a newer read: see AutoMergeSeen).
     const read = this.autoMergeReads.get(detail);
-    if (ref.kind === "pr" && read !== undefined) detail = { ...detail, autoMerge: this.autoMergeNow(ref.number, read) };
+    if (ref.kind === "pr" && read !== undefined) detail = { ...detail, autoMerge: this.autoMergeShown(ref.number, read, detail.merge?.method) };
     // An older answer while a fresh one is read: the app asks again in a moment. (PR pages
     // only: a branch page is re-read every few seconds anyway. Not while quota is low.)
     return ref.kind === "pr" && this.refreshing.has(key) && !this.lowOnQuota() ? { ...detail, refreshing: true } : detail;
@@ -902,6 +924,7 @@ export class ReviewService {
     }
     const octokit = this.octokit;
     const repo = this.repo;
+    const readAt = Date.now();
     if (this.graphql()) {
       try {
         return await this.prDetailGraphQL(number);
@@ -929,13 +952,14 @@ export class ReviewService {
 
     const pr = await prPromise;
     const [files, reviews, inline, read] = await Promise.all([filesP, reviewsP, inlineP, this.readChecks(pr.head.sha)]);
-    return this.buildDetail(number, pr, { files, reviews, inline, checks: read.checks, checksComplete: read.complete, parts: partsP, context: contextP });
+    return this.buildDetail(number, pr, { files, reviews, inline, checks: read.checks, checksComplete: read.complete, parts: partsP, context: contextP, readAt });
   }
 
   /** A PR page from one GraphQL query plus the files (REST: GraphQL has no patches). */
   private async prDetailGraphQL(number: number): Promise<Detail> {
     const octokit = this.octokit!;
     const repo = this.repo!;
+    const readAt = Date.now();
     // Files are the one REST read here. If REST's quota is used up, the page still
     // shows everything else, and says why the files are missing.
     let filesUnavailable: string | null = null;
@@ -962,6 +986,7 @@ export class ReviewService {
       checksComplete: !rest || rest.complete,
       parts: Promise.resolve([data.comments, data.commits]) as unknown as ReturnType<typeof fetchTimelineParts>,
       context: contextP,
+      readAt,
     });
     // (Set on the page itself, not a copy: the page is what its auto-merge read is kept with.)
     if (filesUnavailable) detail.filesUnavailable = filesUnavailable;
@@ -980,6 +1005,8 @@ export class ReviewService {
       checksComplete: boolean;
       parts: ReturnType<typeof fetchTimelineParts>;
       context: Promise<[Awaited<ReturnType<ReviewService["viewer"]>>, Awaited<ReturnType<PileInstance["git"]["getRefs"]>>, string]>;
+      /** When the PR was asked for (see AutoMergeSeen). */
+      readAt: number;
     },
   ): Promise<Detail> {
     // The PR's own read can lag a draft/ready change for a moment: everything below
@@ -1002,7 +1029,8 @@ export class ReviewService {
     ]);
     const state = prState(pr);
     const open = state === "open" || state === "draft";
-    const autoMergeRead = open ? autoMergeOf(pr) : null;
+    const merge = open ? await this.mergeInfo(pr, reviews, summarizeChecks(checks, required, onTrunk), stack, landsOn) : null;
+    const autoMergeRead = open ? { read: autoMergeOf(pr), readAt: got.readAt } : null;
 
     const built: Detail = {
       ref: { kind: "pr", number },
@@ -1045,10 +1073,10 @@ export class ReviewService {
         // GitHub says over GraphQL; over REST, assume only the author.
         edit: pr.viewer_can_update ?? (!!viewer && viewer.login === pr.user?.login),
       },
-      merge: open ? await this.mergeInfo(pr, reviews, summarizeChecks(checks, required, onTrunk), stack, landsOn) : null,
-      autoMerge: open ? this.autoMergeNow(number, autoMergeRead) : null,
+      merge,
+      autoMerge: autoMergeRead ? this.autoMergeShown(number, autoMergeRead, merge?.method) : null,
     };
-    if (open) this.autoMergeReads.set(built, autoMergeRead);
+    if (autoMergeRead) this.autoMergeReads.set(built, autoMergeRead);
     return built;
   }
 
@@ -1562,27 +1590,18 @@ export class ReviewService {
     return setting !== false;
   }
 
-  /** Auto-merge as this server last set it, over reads that may lag: see autoMergeNow. */
-  private autoMerges = new Map<number, { autoMerge: AutoMerge | null; at: number }>();
-  /** Auto-merge as each PR page (of an open PR) was read, before autoMergeNow: kept with the page itself. */
-  private autoMergeReads = new WeakMap<Detail, AutoMerge | null>();
+  /** Auto-merge as it is now, over reads that may lag (see writes.ts). Inbox rows only say whether it's on. */
+  private autoMerges = new AutoMergeSeen<AutoMerge>();
+  /** Auto-merge as each PR page (of an open PR) was read, and when: kept with the page itself, judged when served. */
+  private autoMergeReads = new WeakMap<Detail, { read: AutoMerge | null; readAt: number }>();
+
+  /** A page's auto-merge read, as it is now. (On, as an inbox read had it: how isn't known.) */
+  private autoMergeShown(number: number, { read, readAt }: { read: AutoMerge | null; readAt: number }, method: AutoMerge["method"] | undefined): AutoMerge | null {
+    const now = this.autoMerges.apply(number, read, readAt);
+    return now === true ? { method: method ?? "squash", enabledBy: null, enabledAt: null } : now;
+  }
   /** GraphQL's mutations take a PR's node id; every PR read has it. */
   private nodeIds = new Map<number, string>();
-
-  /**
-   * What a read says about auto-merge, corrected by our own change for a minute: GitHub's
-   * reads trail its writes (the inbox's search most of all), and the mutation's own answer
-   * can't. It's kept even where a read agrees, so no page flickers back: it expires.
-   */
-  private autoMergeNow(number: number, read: AutoMerge | null): AutoMerge | null {
-    const ours = this.autoMerges.get(number);
-    if (!ours) return read;
-    if (Date.now() - ours.at > 60_000) {
-      this.autoMerges.delete(number);
-      return read;
-    }
-    return !!ours.autoMerge === !!read ? read : ours.autoMerge;
-  }
 
   /** Turns "merge when ready" on or off for a PR; says how it stands, as GitHub's own answer. */
   async setAutoMerge(number: number, enabled: boolean): Promise<{ autoMerge: AutoMerge | null }> {
@@ -1604,7 +1623,7 @@ export class ReviewService {
       // "can't disable" means it's on (turning off what's off isn't refused), so an earlier
       // cancel of ours is out of date (someone turned it on again).
       const code = error instanceof PileGitHubError ? error.code : null;
-      if (code === "CANT_DISABLE" && this.autoMerges.get(number)?.autoMerge === null) this.autoMerges.delete(number);
+      if (code === "CANT_DISABLE") this.autoMerges.forgetOff(number);
       // The mutation found GraphQL blocked (REST-only reads never tried it): stop offering it
       // for a while, without touching how pages are read.
       if (code === "GRAPHQL_UNAVAILABLE") this.autoMergeBlockedUntil = Date.now() + GRAPHQL_RETRY_MS;
@@ -1612,7 +1631,7 @@ export class ReviewService {
       throw cleanGitHubError(error);
     }
     const autoMerge = request && enabled ? request : null;
-    this.autoMerges.set(number, { autoMerge, at: Date.now() });
+    this.autoMerges.ours(number, autoMerge);
     // The next read of the page and inbox is made anew (and corrected by the above).
     this.invalidate({ kind: "pr", number });
     return { autoMerge };
@@ -1914,6 +1933,8 @@ export class ReviewService {
           // Recorded as soon as GitHub answers, in the order the changes ran.
           drafted = r;
           this.writes.draft(number, r.draft, r.updatedAt);
+          // A draft can't merge by itself: GitHub turns auto-merge off.
+          if (r.draft) this.autoMerges.ours(number, null);
         });
       this.draftChanges.set(number, change);
       change.finally(() => this.draftChanges.get(number) === change && this.draftChanges.delete(number)).catch(() => {});

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { request } from "node:http";
 import { createPile, formatNotes } from "@pile/core";
 import { parseGitDiff } from "../src/review/local-data.js";
 import { ReviewError, ReviewService } from "../src/review/service.js";
+import { OURS_MS, READ_LAG_MS } from "../src/review/writes.js";
 import { startReviewServer } from "../src/review/server.js";
 import { fakeGitHub } from "./fake-github.js";
 import { createCliRepo } from "./helpers.js";
@@ -678,7 +679,13 @@ describe("PR pages over GraphQL", () => {
   });
 });
 
+/** Time passing, for what the server keeps by the clock (only Date moves; timers run as ever). */
+function later(ms: number): void {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ms });
+}
+
 describe("auto-merge", () => {
+  afterEach(() => vi.useRealTimers());
   // #4 is yours, on the trunk, and waits for an approving review.
   const setup = async (options: { allowAutoMerge?: boolean } = {}) => {
     const fake = fakeGitHub({ prs: 12, ...options });
@@ -713,6 +720,7 @@ describe("auto-merge", () => {
     // (#1's required check is still running: GitHub's merge state is blocked.)
     expect((await service.detail({ kind: "pr", number: 1 })).merge!.auto).toEqual({ possible: false, reason: "Merge when ready needs GitHub's GraphQL API, which is blocked here", explain: true });
     fake.prs[0].autoMerge = { method: "MERGE", by: "dev1", at: "2026-11-01T00:00:00Z" };
+    later(READ_LAG_MS);
     service.invalidate({ kind: "pr", number: 1 });
     expect((await service.detail({ kind: "pr", number: 1 })).autoMerge).toMatchObject({ method: "merge", enabledBy: "dev1" });
   });
@@ -812,22 +820,70 @@ describe("auto-merge", () => {
     expect((await row()).autoMerge).toBeUndefined();
     // Turned on on github.com: neither the update time nor the head moves.
     fake.prs[0].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
+    later(READ_LAG_MS);
     service.refreshAll();
     expect((await row()).autoMerge).toBe(true);
     fake.prs[0].autoMerge = null;
+    later(READ_LAG_MS);
     service.refreshAll();
     expect((await row()).autoMerge).toBeUndefined();
   });
 
-  it("lets go of its own word once a minute has passed", async () => {
+  it("keeps its own word over reads made just after it, not over later ones", async () => {
     const { fake, service } = await setup();
     await service.setAutoMerge(4, true);
-    // Someone turns it off on github.com: a read from long after wins.
+    // Someone turns it off on github.com: a read made moments after ours may only be trailing it.
     fake.prs[3].autoMerge = null;
-    const overlay = (service as unknown as { autoMerges: Map<number, { at: number }> }).autoMerges;
-    overlay.get(4)!.at -= 61_000;
+    service.invalidate({ kind: "pr", number: 4 });
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
+    // A read made well after says what's there now.
+    later(OURS_MS);
     service.invalidate({ kind: "pr", number: 4 });
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+  });
+
+  it("never goes back to an older state: a read that differs within moments of a newer one is trailing it", async () => {
+    const { fake, service } = await setup();
+    const shown = async () => (service.invalidate({ kind: "pr", number: 4 }), (await service.detail({ kind: "pr", number: 4 })).autoMerge);
+    expect(await shown()).toBeNull();
+    // Turned on elsewhere, and read a while later.
+    fake.prs[3].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
+    later(READ_LAG_MS);
+    expect(await shown()).toMatchObject({ enabledBy: "dev1" });
+    // A read a moment after that says it's off (a replica a second behind, or turned off
+    // that very moment: no telling): what was seen stands...
+    fake.prs[3].autoMerge = null;
+    expect(await shown()).toMatchObject({ enabledBy: "dev1" });
+    // ...until a read made long enough after it says the same.
+    later(READ_LAG_MS);
+    expect(await shown()).toBeNull();
+  });
+
+  it("keeps its word on an inbox built while search trailed the change, however long that inbox is served", async () => {
+    const { fake, service } = await setup();
+    await service.inbox({ fresh: true });
+    fake.freezeSearch();
+    await service.setAutoMerge(4, true);
+    // Rebuilt at once, from a search that hasn't caught up: corrected.
+    const row = async (fresh: boolean) => (await service.inbox({ fresh })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 4)!;
+    expect((await row(true)).autoMerge).toBe(true);
+    fake.catchUp();
+    // A minute and more later that inbox is still what's served first (its rebuild is on
+    // its way): it says the same.
+    later(2 * 60_000);
+    expect((await row(false)).autoMerge).toBe(true);
+  });
+
+  it("is off once our PR is a draft again, even while reads still have it on", async () => {
+    const { fake, service, inboxItem } = await setup();
+    await service.setAutoMerge(4, true);
+    // Reads trail from here on; GitHub turns auto-merge off for a draft.
+    fake.freezeSearch({ reads: true });
+    const detail = await service.update(4, { draft: true });
+    expect(fake.prs[3].autoMerge).toBeNull();
+    expect(detail.state).toBe("draft");
+    expect(detail.autoMerge).toBeNull();
+    expect((await inboxItem(4))!.autoMerge).toBeUndefined();
   });
 
   it("asks the repository's setting once over REST", async () => {
@@ -897,16 +953,16 @@ describe("auto-merge", () => {
     expect([detail.autoMerge, detail.merge!.auto]).toEqual([null, { possible: true }]);
   });
 
-  it("doesn't keep its word past the minute on a page served from the cache", async () => {
-    const { fake, service } = await setup();
+  it("judges a page served from the cache by what's known when it's served", async () => {
+    const { fake, service, inboxItem } = await setup();
     await service.setAutoMerge(4, true);
-    // Turned off elsewhere a moment later: the page still says on, for the minute.
+    // Turned off elsewhere a moment later: a read made then may only be trailing ours.
     fake.prs[3].autoMerge = null;
     service.invalidate({ kind: "pr", number: 4 });
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
-    const overlay = (service as unknown as { autoMerges: Map<number, { at: number }> }).autoMerges;
-    overlay.get(4)!.at -= 61_000;
-    // The same cached page, served after the minute.
+    // A read made well after it (the inbox's) says off: the same cached page says so too.
+    later(OURS_MS);
+    expect((await inboxItem(4))!.autoMerge).toBeUndefined();
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });
 
@@ -981,14 +1037,13 @@ describe("auto-merge", () => {
     fake.prs[3].autoMerge = null;
     await (service as unknown as { prDetail: (n: number) => Promise<unknown> }).prDetail(4);
     fake.prs[3].autoMerge = { method: "SQUASH", by: "me", at: "2026-11-01T00:00:00Z" };
-    const overlay = (service as unknown as { autoMerges: Map<number, { at: number }> }).autoMerges;
-    overlay.get(4)!.at -= 61_000;
-    // Past the minute, the cached page shows what it read: on, as GitHub has it.
+    later(OURS_MS);
+    // Later on, the cached page shows what it read: on, as GitHub has it.
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
   });
 
-  it("doesn't keep its word past the minute on a cached page whose files couldn't be read", async () => {
-    const { fake, service } = await setup();
+  it("judges a cached page whose files couldn't be read by what's known when it's served", async () => {
+    const { fake, service, inboxItem } = await setup();
     await service.setAutoMerge(4, true);
     fake.prs[3].autoMerge = null;
     // REST's quota is used up: the page comes without its files.
@@ -996,8 +1051,8 @@ describe("auto-merge", () => {
     service.invalidate({ kind: "pr", number: 4 });
     const page = await service.detail({ kind: "pr", number: 4 });
     expect([!!page.filesUnavailable, page.autoMerge !== null]).toEqual([true, true]);
-    const overlay = (service as unknown as { autoMerges: Map<number, { at: number }> }).autoMerges;
-    overlay.get(4)!.at -= 61_000;
+    later(OURS_MS);
+    expect((await inboxItem(4))!.autoMerge).toBeUndefined();
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });
 
@@ -1102,6 +1157,22 @@ describe("status after a change", () => {
       (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === number)?.state;
     return { fake, service, entryState, inboxState };
   };
+
+  it("answers a page asked for while its draft change is on its way once the change is done", async () => {
+    // (A page whose own answer was lost on the way asks again at once: not from before it.)
+    const { fake, service } = await setup();
+    expect((await service.detail({ kind: "pr", number: 1 })).state).toBe("draft");
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const prs = (fake.github as unknown as { prs: { markReadyForReview: (n: number) => Promise<unknown> } }).prs;
+    const ready = prs.markReadyForReview;
+    prs.markReadyForReview = async (n) => (await slow, ready(n));
+    const change = service.update(1, { draft: false });
+    const page = service.detail({ kind: "pr", number: 1 });
+    release();
+    expect((await page).state).toBe("open");
+    expect((await change).state).toBe("open");
+  });
 
   it("shows a PR marked ready on every page of its stack at once, even while GitHub search lags", async () => {
     const { fake, service, entryState, inboxState } = await setup();
@@ -1350,6 +1421,23 @@ describe("required checks (as GitHub merges)", () => {
     await service.inbox();
     const row = (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!;
     expect(row.checks?.required?.waiting).toEqual(["e2e"]);
+  });
+
+  it("doesn't show an inbox row's required checks running again once they've passed (a draft, say)", async () => {
+    // #1 is yours, on the trunk; its required check is running (GitHub: BLOCKED).
+    const fake = fakeGitHub({ prs: 12, required: ["test"] });
+    withChecks(fake, 1, [["build", "success"], ["test", null]]);
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const checks = async () => (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === 1)!.checks;
+    await service.inbox();
+    expect((await checks())?.required?.waiting).toEqual(["test"]);
+    // It passes (GitHub: CLEAN, which the row says directly)...
+    withChecks(fake, 1, [["build", "success"], ["test", "success"]]);
+    expect((await checks())?.required).toEqual({ failing: [], waiting: [] });
+    // ...and the PR becomes a draft moments later: GitHub's merge state no longer says,
+    // so the row is judged by name again: not by the names read while it ran.
+    await fake.setDraft(1, true);
+    expect((await checks())?.required?.waiting).toEqual([]);
   });
 
   it("doesn't take a checks read that failed for 'none reported' on the page", async () => {

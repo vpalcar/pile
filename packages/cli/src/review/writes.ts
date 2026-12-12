@@ -119,3 +119,60 @@ export class Writes {
     return prs.map((p) => this.apply(p)).filter((p) => p.state === "open" && !p.merged_at);
   }
 }
+
+/**
+ * Auto-merge as it is now, over reads that lag. GitHub doesn't move a PR's updatedAt when
+ * auto-merge is turned on or off, so reads of it can't be ordered by GitHub's time as
+ * states are above: they're ordered by when they were made. A read can still say what was
+ * there up to READ_LAG_MS before it was made, so the newest state known (the newest read,
+ * or our own change as GitHub answered it) stands over a read that says otherwise until
+ * one made READ_LAG_MS after it (OURS_MS after our own change) does. Pages never go back
+ * to an older state, and a change made elsewhere shows within 2 READ_LAG_MS (or OURS_MS
+ * after ours) of when it was made. Modelled in docs/models/status_coherence.qnt.
+ */
+export const READ_LAG_MS = 5_000;
+export const OURS_MS = UNTIMED_MS;
+
+export class AutoMergeSeen<A extends object> {
+  /**
+   * Each PR's auto-merge (true: on, its details unknown), and until when a read made
+   * before then that says otherwise may only be trailing it.
+   */
+  private known = new Map<number, { autoMerge: A | true | null; until: number }>();
+
+  private remember(number: number, autoMerge: A | true | null, until: number): void {
+    this.known.delete(number); // (re-inserted: the least recently learned go first)
+    this.known.set(number, { autoMerge, until });
+    if (this.known.size > 1000) this.known.delete(this.known.keys().next().value!);
+  }
+
+  /** GitHub refused to turn it off, so it's on: a known "off" (our earlier cancel, say) is out of date. */
+  forgetOff(number: number): void {
+    if (this.known.get(number)?.autoMerge === null) this.known.delete(number);
+  }
+
+  /** Our own change, as GitHub answered it (null: off). */
+  ours(number: number, autoMerge: A | null): void {
+    this.remember(number, autoMerge, Date.now() + OURS_MS);
+  }
+
+  /**
+   * What a read made at `readAt` (when it was asked: ms) says, as it is now. Only reads go
+   * in, never what this returned: an answer read back would keep itself alive.
+   */
+  apply(number: number, read: A | true | null, readAt: number): A | true | null {
+    const known = this.known.get(number);
+    // Agrees: a read that differs is only trailing it until READ_LAG_MS after it was made.
+    // (It keeps its own details, who turned it on and how, or the ones known.)
+    if (known && !!known.autoMerge === !!read) {
+      this.remember(number, read === true ? known.autoMerge : read, Math.max(known.until, readAt + READ_LAG_MS));
+      return read;
+    }
+    // Made late enough to be a change of its own: learned.
+    if (!known || readAt >= known.until) {
+      this.remember(number, read, readAt + READ_LAG_MS);
+      return read;
+    }
+    return known.autoMerge;
+  }
+}

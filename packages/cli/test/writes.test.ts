@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Writes } from "../src/review/writes.js";
+import { AutoMergeSeen, OURS_MS, READ_LAG_MS, Writes } from "../src/review/writes.js";
 
 const pr = (over: Partial<{ number: number; state: string; draft: boolean; merged_at: string | null; updated_at: string }> = {}) => ({
   number: 1,
@@ -159,5 +159,47 @@ describe("Writes", () => {
     w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: false }));
     vi.advanceTimersByTime(10 * 60_000 + 1);
     expect(w.apply(pr()).draft).toBe(true);
+  });
+});
+
+describe("AutoMergeSeen", () => {
+  afterEach(() => vi.useRealTimers());
+  const on = { method: "squash" };
+  const at = (ms: number) => vi.useFakeTimers({ toFake: ["Date"], now: ms });
+
+  it("keeps our own change over reads made up to OURS_MS after it, not later", () => {
+    at(100_000);
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, on);
+    expect(seen.apply(1, null, 99_000)).toBe(on); // made before it
+    expect(seen.apply(1, null, 100_000 + OURS_MS - 1)).toBe(on); // may be trailing it
+    expect(seen.apply(1, null, 100_000 + OURS_MS)).toBeNull(); // a change since
+    // ...and that's what's known now: an earlier read that says on is older.
+    expect(seen.apply(1, on, 100_000)).toBeNull();
+  });
+
+  it("orders reads by when they were made: one that differs within READ_LAG_MS of a newer one is trailing it", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    expect(seen.apply(1, on, 10_000)).toBe(on);
+    expect(seen.apply(1, null, 10_000 + READ_LAG_MS - 1)).toBe(on);
+    expect(seen.apply(1, null, 5_000)).toBe(on); // (an older read, from a cache)
+    expect(seen.apply(1, null, 10_000 + READ_LAG_MS)).toBeNull();
+    // A read that agrees moves the window on.
+    expect(seen.apply(1, null, 30_000)).toBeNull();
+    expect(seen.apply(1, on, 30_000 + READ_LAG_MS - 1)).toBeNull();
+  });
+
+  it("keeps who turned it on and how over reads that only say it's on", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, on);
+    expect(seen.apply(1, true, Date.now() + 1)).toBe(true);
+    // (An older read that says it's off still gets the details.)
+    expect(seen.apply(1, null, 0)).toBe(on);
+  });
+
+  it("leaves other PRs alone", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, on);
+    expect(seen.apply(2, null, 0)).toBeNull();
   });
 });
