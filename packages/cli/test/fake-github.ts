@@ -191,7 +191,9 @@ export function fakeGitHub(options: {
    */
   const mergeState = (p: FakePR): NonNullable<FakePR["mergeState"]> =>
     p.mergeState ??
-    (p.reviewRequired || (p.base === trunk && (options.required ?? []).some((name) => !p.checks.some((c) => c.name.startsWith(name) && c.status === "completed" && c.conclusion === "success")))
+    (p.draft
+      ? "DRAFT"
+      : p.reviewRequired || (p.base === trunk && (options.required ?? []).some((name) => !p.checks.some((c) => c.name.startsWith(name) && c.status === "completed" && c.conclusion === "success")))
       ? "BLOCKED"
       : p.checks.some((c) => c.conclusion === "failure")
         ? "UNSTABLE"
@@ -349,6 +351,8 @@ export function fakeGitHub(options: {
   const setDraft = async (number: number, draft: boolean) => {
     const p = live[number - 1];
     p.draft = draft;
+    // A draft can't merge by itself: GitHub turns auto-merge off.
+    if (draft) p.autoMerge = null;
     p.updatedAt = new Date(Date.parse(p.updatedAt) + 60_000).toISOString();
     return { draft, updatedAt: p.updatedAt };
   };

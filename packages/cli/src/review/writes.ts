@@ -119,3 +119,68 @@ export class Writes {
     return prs.map((p) => this.apply(p)).filter((p) => p.state === "open" && !p.merged_at);
   }
 }
+
+/**
+ * Auto-merge as it is now, over reads that lag. GitHub doesn't move a PR's updatedAt when
+ * auto-merge is turned on or off, so reads of it can't be ordered by GitHub's time as
+ * states are above: they're ordered by when they were made. A read made at t says what
+ * GitHub had at some moment between t - lag and t: READ_LAG_MS for a read of the PR,
+ * SEARCH_LAG_MS for the inbox's and search's (the search index is the read seen trailing
+ * most; its fields were measured live keeping up, but which PRs it finds doesn't always).
+ * A read that differs from what's known only replaces it when even its earliest moment is
+ * after the latest moment what's known was seen (our own change: when GitHub answered
+ * it); otherwise it may only be trailing, and what's known is shown. Pages never go back
+ * to an older state; a change made elsewhere shows on its page once read READ_LAG_MS after
+ * the latest read that said otherwise, and in the inbox SEARCH_LAG_MS after. Modelled in
+ * docs/models/status_coherence.qnt.
+ */
+export const READ_LAG_MS = 5_000;
+export const SEARCH_LAG_MS = 60_000;
+/** PRs whose auto-merge is remembered (the least recently changed go first). */
+const KNOWN_MAX = 5000;
+
+/** When a read was asked for, and when it had answered (ms). */
+export type ReadTime = { asked: number; answered: number };
+
+export class AutoMergeSeen<A extends object> {
+  /** Each PR's auto-merge (true: on, its details unknown), and the latest moment it was seen so. */
+  private known = new Map<number, { autoMerge: A | true | null; seen: number }>();
+
+  private remember(number: number, autoMerge: A | true | null, seen: number): void {
+    this.known.delete(number); // (re-inserted: the least recently changed go first)
+    this.known.set(number, { autoMerge, seen });
+    if (this.known.size > KNOWN_MAX) this.known.delete(this.known.keys().next().value!);
+  }
+
+  /** Our own change, as GitHub answered it (null: off; true: on, how not known). */
+  ours(number: number, autoMerge: A | true | null): void {
+    // (Only "on", where on is known with its details: those stand.)
+    const known = this.known.get(number);
+    this.remember(number, autoMerge === true && known?.autoMerge ? known.autoMerge : autoMerge, Date.now());
+  }
+
+  /**
+   * What a read says, as it is now: asked for at `at.asked` and answered by `at.answered`
+   * (ms), so from some moment between `asked - lag` and `answered`. Only reads go in, never
+   * what this returned: an answer read back would keep itself alive.
+   */
+  apply(number: number, read: A | true | null, at: ReadTime, lag = READ_LAG_MS): A | true | null {
+    const known = this.known.get(number);
+    // Agrees: seen so up to when it was made (updated in place: agreeing reads, a whole
+    // inbox of them each time it's served, don't push out what changed). It keeps its own
+    // details, who turned it on and how, unless it's from before what's known.
+    if (known && !!known.autoMerge === !!read) {
+      // (Details where only "on" was known are new, however old the read.)
+      const newer = at.asked >= known.seen || known.autoMerge === true;
+      if (read !== true && newer) known.autoMerge = read;
+      known.seen = Math.max(known.seen, at.answered);
+      return newer || read === true ? read : known.autoMerge;
+    }
+    // From after what's known, even if it trails as far as it may: a change since.
+    if (!known || at.asked - lag >= known.seen) {
+      this.remember(number, read, at.answered);
+      return read;
+    }
+    return known.autoMerge;
+  }
+}

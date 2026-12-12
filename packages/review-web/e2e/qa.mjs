@@ -27,7 +27,9 @@ const consoleErrors = [];
 const EXPECTED = /\b(401|404|422|500|503)\b/;
 // The video checks provoke 403s (signatures that ran out), and only they may.
 let mediaForbidden = false;
-page.on("console", (m) => m.type() === "error" && !(m.text().startsWith("Failed to load resource") && (EXPECTED.test(m.text()) || (mediaForbidden && /\b403\b/.test(m.text())))) && consoleErrors.push(m.text()));
+// The lost-answer check drops one connection, and only it may.
+let answerLost = false;
+page.on("console", (m) => m.type() === "error" && !(m.text().startsWith("Failed to load resource") && (EXPECTED.test(m.text()) || (mediaForbidden && /\b403\b/.test(m.text())) || (answerLost && /ERR_CONNECTION_RESET/.test(m.text())))) && consoleErrors.push(m.text()));
 page.on("pageerror", (e) => consoleErrors.push(String(e)));
 
 const results = [];
@@ -1438,6 +1440,39 @@ await check("draft → ready for review, and back", async () => {
   await toast("#112 is a draft again");
   expect((await lastCall("update")).draft === true, "draft true sent");
   await rail().getByRole("button", { name: "Ready for review" }).waitFor();
+});
+await check("a change whose answer is lost on the way stays shown until GitHub's state is read", async () => {
+  await open("#/pr/112");
+  await detailReady();
+  await rail().getByRole("button", { name: "Ready for review" }).waitFor();
+  // The change reaches the server (and GitHub), but its answer never reaches the page.
+  answerLost = true;
+  await page.route(/\/api\/pr\/112$/, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    await route.fetch();
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  // Every label the status card shows from here on.
+  await page.evaluate(() => {
+    const seen = (window.__seen = []);
+    const read = () => {
+      const label = [...document.querySelectorAll("[data-status-card] span[data-tip]")].map((s) => s.textContent.trim())[0];
+      if (label && seen[seen.length - 1] !== label) seen.push(label);
+    };
+    read();
+    window.__watch = setInterval(read, 10);
+  });
+  await rail().getByRole("button", { name: "Ready for review" }).click();
+  await rail().getByRole("button", { name: "Ready for review" }).waitFor({ state: "detached" });
+  await page.waitForTimeout(1500);
+  const seen = await page.evaluate(() => (clearInterval(window.__watch), window.__seen));
+  answerLost = false;
+  expect(seen[0] === "Draft" && !seen.slice(1).includes("Draft"), `shown: ${seen.join(" → ")}`);
+  expect(!(await rail().getByRole("button", { name: "Ready for review" }).count()), "still ready after the re-read");
+  // (Back to a draft for the checks below.)
+  await rail().getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Convert to draft" }).click();
+  await toast("#112 is a draft again");
 });
 await check("a PR turned draft shows as draft on its stack's other pages at once", async () => {
   // #143 sits on #141; both pages seen (and cached, client and server) before the change.

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Writes } from "../src/review/writes.js";
+import { AutoMergeSeen, READ_LAG_MS, SEARCH_LAG_MS, Writes } from "../src/review/writes.js";
 
 const pr = (over: Partial<{ number: number; state: string; draft: boolean; merged_at: string | null; updated_at: string }> = {}) => ({
   number: 1,
@@ -159,5 +159,92 @@ describe("Writes", () => {
     w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: false }));
     vi.advanceTimersByTime(10 * 60_000 + 1);
     expect(w.apply(pr()).draft).toBe(true);
+  });
+});
+
+describe("AutoMergeSeen", () => {
+  /** A read asked for and answered at once. */
+  const t = (ms: number) => ({ asked: ms, answered: ms });
+  afterEach(() => vi.useRealTimers());
+  const on = { method: "squash" };
+  const at = (ms: number) => vi.useFakeTimers({ toFake: ["Date"], now: ms });
+
+  it("keeps our own change over reads made up to READ_LAG_MS after it, not later", () => {
+    at(100_000);
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, on);
+    expect(seen.apply(1, null, t(99_000))).toBe(on); // made before it
+    expect(seen.apply(1, null, t(100_000 + READ_LAG_MS - 1))).toBe(on);
+    expect(seen.apply(1, null, t(100_000 + READ_LAG_MS))).toBeNull(); // a change since
+    // ...and that's what's known now: an earlier read that says on is older.
+    expect(seen.apply(1, on, t(100_000))).toBeNull();
+  });
+
+  it("orders reads by when they were made: one that differs within READ_LAG_MS of a newer one is trailing it", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    expect(seen.apply(1, on, t(10_000))).toBe(on);
+    expect(seen.apply(1, null, t(10_000 + READ_LAG_MS - 1))).toBe(on);
+    expect(seen.apply(1, null, t(5_000))).toBe(on); // (an older read, from a cache)
+    expect(seen.apply(1, null, t(10_000 + READ_LAG_MS))).toBeNull();
+    // A read that agrees moves the window on.
+    expect(seen.apply(1, null, t(30_000))).toBeNull();
+    expect(seen.apply(1, on, t(30_000 + READ_LAG_MS - 1))).toBeNull();
+  });
+
+  it("allows a search read its longer lag: it neither replaces a newer state nor brings back an older one", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, null);
+    const now = Date.now();
+    expect(seen.apply(1, on, t(now + SEARCH_LAG_MS - 1), SEARCH_LAG_MS)).toBeNull(); // may be from before ours
+    expect(seen.apply(1, on, t(now + SEARCH_LAG_MS), SEARCH_LAG_MS)).toBe(on); // can't be
+    // A read of the PR made moments later that says off may only be trailing it.
+    expect(seen.apply(1, null, t(now + SEARCH_LAG_MS + 1))).toBe(on);
+  });
+
+  it("keeps who turned it on and how over reads that only say it's on", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, on);
+    expect(seen.apply(1, true, t(Date.now() + 1))).toBe(true);
+    // (An older read that says it's off still gets the details.)
+    expect(seen.apply(1, null, t(0))).toBe(on);
+  });
+
+  it("doesn't let a whole inbox of agreeing reads push out our own change", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, on);
+    // Every row of a very big inbox, served again and again.
+    for (let round = 0; round < 3; round++) for (let n = 2; n < 4500; n++) seen.apply(n, null, t(Date.now()));
+    expect(seen.apply(1, null, t(Date.now()))).toBe(on);
+  });
+
+  it("shows the newest details known over an older read that agrees", () => {
+    const seen = new AutoMergeSeen<{ method: string }>();
+    const ours = { method: "squash" };
+    seen.ours(1, ours);
+    expect(seen.apply(1, { method: "merge" }, t(Date.now() - 30_000))).toBe(ours);
+  });
+
+  it("takes who turned it on and how from any read, when only an inbox's \"on\" was known", () => {
+    const seen = new AutoMergeSeen<{ method: string }>();
+    expect(seen.apply(1, true, t(10_000))).toBe(true);
+    const page = { method: "rebase" };
+    expect(seen.apply(1, page, t(9_000))).toBe(page);
+    expect(seen.apply(1, true, t(11_000))).toBe(true);
+    expect(seen.apply(1, null, t(8_000))).toBe(page);
+  });
+
+  it("counts a read as seen up to when it answered, not when it was asked", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    // Asked at 10s, answered at 14s: what it says may be from as late as 14s.
+    expect(seen.apply(1, on, { asked: 10_000, answered: 14_000 })).toBe(on);
+    // A read asked at 15s may trail to 10s: from before that, so it doesn't count.
+    expect(seen.apply(1, null, t(15_000))).toBe(on);
+    expect(seen.apply(1, null, t(19_000))).toBeNull();
+  });
+
+  it("leaves other PRs alone", () => {
+    const seen = new AutoMergeSeen<typeof on>();
+    seen.ours(1, on);
+    expect(seen.apply(2, null, t(0))).toBeNull();
   });
 });

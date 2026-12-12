@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, ArrowRight, Check, ChevronDown, CircleAlert, Copy, ExternalLink, Eye, GitMerge, Info, Layers, MessageSquare, MoreHorizontal, Pencil, PencilLine, RotateCw, Tag, UploadCloud, UserPlus } from "lucide-react";
 import type { CheckRun, Inbox, Session, Detail as DetailData, InboxItem, ItemRef, PRUpdate, ReviewRequest, StackEntry, TimelineEntry } from "../api";
 import { useMutation } from "@tanstack/react-query";
-import { api } from "../lib/client";
+import { api, RequestError } from "../lib/client";
 import { invalidateStackPages, keys, queryClient, refKey, shareDetail, useOptions } from "../lib/queries";
 import { afterReview } from "../lib/inbox";
 import { detailReadiness, entryReadiness, type Readiness } from "../lib/status";
@@ -85,10 +85,18 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
       return { previous };
     },
     onError: (error, _change, context) => {
-      queryClient.setQueryData(key, context?.previous);
+      // Refused: back to what it was. An answer lost on the way (none at all, or GitHub not
+      // answering the server: 502 to 504) says nothing: the change may have gone through, so
+      // what's shown stands until GitHub's state is read, unless that read gets no answer either.
+      const lost = !(error instanceof RequestError) || (error.status >= 502 && error.status <= 504);
+      if (!lost) queryClient.setQueryData(key, context?.previous);
       // Part of the change may have gone through (a draft change, with a label refused):
       // read what GitHub has now, here and on the stack's other pages.
-      void queryClient.invalidateQueries({ queryKey: key });
+      void queryClient.invalidateQueries({ queryKey: key }).then(() => {
+        // (Failed with no answer, not cancelled by another edit, nor answered with a 502.)
+        const state = queryClient.getQueryState(key);
+        if (lost && state?.status === "error" && !(state.error instanceof RequestError)) queryClient.setQueryData(key, context?.previous);
+      });
       void invalidateStackPages(detail.ref);
       toast(<span className="text-bad">{error.message}</span>, { key: "update" });
     },

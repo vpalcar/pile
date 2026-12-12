@@ -166,8 +166,14 @@ read bring an older state back. A page the server answers from its short cache i
 in the background, and the app asks again as soon as that's done, so a change made elsewhere
 (`pile submit`, github.com) usually shows within seconds of opening a page; when the page is
 read in the second or two GitHub itself trails the change, it shows after about 15 to 20 seconds.
-On a page left open, changes show within a minute, and the refresh button (⇧R) reads
-everything again: the page, its stack and the inbox.
+On a page left open, changes show within about a minute: the page asks every minute, and the
+server may answer from a copy up to 15 seconds old (the inbox: 20 seconds), so a minute and
+a quarter or so. The refresh button (⇧R) reads everything again: the page, its stack and
+the inbox. Auto-merge is the exception to ordering by GitHub's update time, as turning it on or
+off doesn't change that time: reads are ordered by when they were made instead, allowing for how
+far each may trail GitHub (a pull request's own read a few seconds, the inbox's search up to a
+minute), so none can take back a newer state. Someone else turning it on or off shows on the
+pull request's page within about a minute, and in the inbox within about two.
 
 If either budget runs low, a banner says so and pile refreshes less often. If one runs out,
 the app keeps showing what it has (a pull request still opens; only its files wait) until
