@@ -134,7 +134,7 @@ export class ReviewService {
   // (Each page sets its own just before its merge card reads it; never cleared under it.)
   private trunkReview = new Map<number, boolean>();
   /** Inbox rows' checks read by name (see namedInboxChecks), by head commit and rules. */
-  private namedChecks = new Map<string, { at: number; summary: ChecksSummary; counts: string }>();
+  private namedChecks = new Map<string, { at: number; summary: ChecksSummary }>();
   /** When each branch's rules last failed to read (not waited on again for a while). */
   private rulesFailedAt = new Map<string, number>();
   /** Each branch's rules as last read (stand in while a re-read fails). */
@@ -805,27 +805,27 @@ export class ReviewService {
    * (ETag-cached reads).
    */
   private async namedInboxChecks(pr: ListedPR, checks: ChecksSummary | null, required: Set<string> | null, trunk: string): Promise<ChecksSummary | null> {
-    // (Nothing failing or running isn't enough: a required check may not have started.)
-    if (!checks || checks.required || !required) return checks;
-    // (Kept a minute per head commit and rules: not re-read on every inbox build. Only
-    // while GitHub's counts are still those it was read with: once a check finishes, a
-    // row judged by GitHub's merge state in the meantime may have shown it, and the kept
-    // summary would take it back.)
+    if (!checks || !required) return checks;
+    // (Kept a minute per head commit and rules: not re-read on every inbox build.)
     const key = `${pr.number}:${pr.head.sha}:${[...required].sort().join(",")}:${pr.base.ref === trunk}`;
-    const counts = `${checks.state}/${checks.total}/${checks.passed}/${checks.failed}/${checks.pending}`;
+    const keep = (summary: ChecksSummary) => {
+      this.namedChecks.delete(key); // (re-inserted: the oldest go first)
+      this.namedChecks.set(key, { at: Date.now(), summary });
+      if (this.namedChecks.size > 500) this.namedChecks.delete(this.namedChecks.keys().next().value!);
+      return summary;
+    };
+    // GitHub's merge state settled it (every required check passed): that's kept too, so a
+    // build where it no longer says (a draft, say) doesn't take a row back to a summary
+    // read while they ran.
+    if (checks.required) return keep(checks);
+    // (Nothing failing or running isn't enough: a required check may not have started.)
     const kept = this.namedChecks.get(key);
-    if (kept && kept.counts === counts && Date.now() - kept.at < PENDING_CHECKS_MS) return kept.summary;
+    if (kept && Date.now() - kept.at < PENDING_CHECKS_MS) return kept.summary;
     // (None reported yet is an answer too: the required ones are waited for.)
     // (A read that failed: GitHub's counts as they were, unjudged and not kept.)
-    // (Read now, not shared from moments ago: that may be from before a check finished
-    // that GitHub's counts already have.)
-    this.recentReads.delete(`checks/${pr.head.sha}`);
     const named = await this.getNamedChecks(pr.head.sha).catch(() => null);
     if (!named) return checks;
-    const summary = summarizeChecks(named, required, pr.base.ref === trunk);
-    this.namedChecks.set(key, { at: Date.now(), summary, counts });
-    if (this.namedChecks.size > 500) this.namedChecks.delete(this.namedChecks.keys().next().value!);
-    return summary;
+    return keep(summarizeChecks(named, required, pr.base.ref === trunk));
   }
 
   private async prItem(
@@ -1971,8 +1971,10 @@ export class ReviewService {
     if (labels) this.forget("options");
     // Every page whose stack shows this PR has its old state (noted above, against
     // GitHub's time, as reads lag the change): forget them.
-    // (A draft change has already let every page showing it go: see above.)
-    this.invalidate({ kind: "pr", number });
+    // (A draft change has let every page showing it go already, but the rest of the same
+    // edit, a title say, may have come later.)
+    if (draft !== undefined && tasks.length > 1) this.changed(number);
+    else this.invalidate({ kind: "pr", number });
     if (failed) throw cleanGitHubError(failed.reason);
     return this.detail({ kind: "pr", number });
   }

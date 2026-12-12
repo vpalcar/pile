@@ -222,6 +222,15 @@ describe("AutoMergeSeen", () => {
     expect(seen.apply(1, { method: "merge" }, Date.now() - 30_000)).toBe(ours);
   });
 
+  it("takes who turned it on and how from any read, when only an inbox's \"on\" was known", () => {
+    const seen = new AutoMergeSeen<{ method: string }>();
+    expect(seen.apply(1, true, 10_000)).toBe(true);
+    const page = { method: "rebase" };
+    expect(seen.apply(1, page, 9_000)).toBe(page);
+    expect(seen.apply(1, true, 11_000)).toBe(true);
+    expect(seen.apply(1, null, 8_000)).toBe(page);
+  });
+
   it("leaves other PRs alone", () => {
     const seen = new AutoMergeSeen<typeof on>();
     seen.ours(1, on);

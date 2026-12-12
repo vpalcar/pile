@@ -13,7 +13,7 @@
 //  - An inbox row's checks judged by name, kept a minute per head commit (namedChecks):
 //    used when GitHub's merge state for the PR doesn't settle it (blocked, a draft, or not
 //    computed yet); when it says every required check passed, the row says so directly.
-//    Kept ones are used only while GitHub's check counts are still those they came with.
+//    What GitHub's merge state said is kept as well, so a later build can't go back.
 //  - An inbox row reused while unchanged (enriched, the REST inbox): its checks read again
 //    at most every KEPT while they run, never once they've finished.
 //
@@ -26,7 +26,7 @@
 //   noFlip     a page never replaces what it shows with an older state of GitHub's
 //   exact      what's shown is what GitHub had at the tick it's from
 //   converges  once GitHub has been quiet for 2 SLAG, a fresh read shows its state; a
-//              freshly built inbox row shows the checks as they are
+//              freshly built inbox row shows the checks as they are once they've stood KEPT
 //
 //   quint run    docs/models/status_coherence.qnt --main=fixed --invariant=safe --max-steps=16 --max-samples=50000
 //   quint verify docs/models/status_coherence.qnt --main=fixed --invariant=safe --max-steps=8   (Apalache; Java 21+)
@@ -38,9 +38,10 @@ module coherence {
   // it, and newer reads are learned from. false (the earlier code): only our own change,
   // over any read served within HOLD of it, whenever the read was made; nothing learned.
   const AM_LEARNS: bool
-  // true: kept named checks are reused only while GitHub's check counts are those they were
-  // read with. false (the earlier code): for KEPT, whatever the counts say now.
-  const KEPT_BY_ROLLUP: bool
+  // true: a row GitHub's merge state settled is kept like a named read. false (the earlier
+  // code): only named reads are kept, so a build that can't use the merge state goes back
+  // to one read while the checks ran.
+  const KEPT_FROM_STATE: bool
 
   pure val LAG = 1    // the most a read of the PR trails GitHub (READ_LAG_MS)
   pure val SLAG = 2   // the inbox's search (SEARCH_LAG_MS)
@@ -61,7 +62,6 @@ module coherence {
   var keptSet: bool
   var keptCk: bool
   var keptAt: int
-  var keptSig: bool       // the check counts it was read with (here: whether they'd passed)
   var rowSet: bool        // the REST inbox's reused row
   var rowCk: bool
   var rowAt: int
@@ -102,7 +102,7 @@ module coherence {
 
   // A row's checks, built now: GitHub's merge state says they passed (when it's computed,
   // and not a draft), or they're judged by name (kept, or read now).
-  def keptUsable: bool = keptSet and now - keptAt < KEPT and (not(KEPT_BY_ROLLUP) or keptSig == ck[now])
+  def keptUsable: bool = keptSet and now - keptAt < KEPT
   def rowChecks(computed: bool): bool =
     if (computed and ck[now] and not(dr[now])) true else if (keptUsable) keptCk else ck[now]
   // The REST inbox's row: reused while checks run (at most KEPT), and once they're done.
@@ -123,7 +123,8 @@ module coherence {
       since(now, LAG).forall(s => serveAm(am[s], s, now, LAG).am == am[now]),
       since(now, SLAG).forall(s => serveAm(am[s], s, now, SLAG).am == am[now]),
     },
-    Set(true, false).forall(c => rowChecks(c) == ck[now]),
+    // (Checks: once they've stood for KEPT, the minute a kept summary is reused.)
+    (now >= KEPT and ck[now - KEPT] == ck[now]) implies Set(true, false).forall(c => rowChecks(c) == ck[now]),
   }
   val safe = noFlip and exact and converges
 
@@ -132,7 +133,7 @@ module coherence {
   action init = all {
     am' = [false], ck' = [false], dr' = [false],
     known' = { set: false, am: false, seen: 0, asOf: 0 },
-    keptSet' = false, keptCk' = false, keptAt' = 0, keptSig' = false,
+    keptSet' = false, keptCk' = false, keptAt' = 0,
     rowSet' = false, rowCk' = false, rowAt' = 0,
     memoSet' = false, memoReadAt' = 0, memoAm' = false, memoAmAsOf' = 0, memoCk' = false,
     inAm' = false, inAmAsOf' = 0, inCk' = false, inRestCk' = false,
@@ -140,7 +141,7 @@ module coherence {
   }
 
   action keepCaches = all {
-    keptSet' = keptSet, keptCk' = keptCk, keptAt' = keptAt, keptSig' = keptSig,
+    keptSet' = keptSet, keptCk' = keptCk, keptAt' = keptAt,
     rowSet' = rowSet, rowCk' = rowCk, rowAt' = rowAt,
     memoSet' = memoSet, memoReadAt' = memoReadAt, memoAm' = memoAm, memoAmAsOf' = memoAmAsOf, memoCk' = memoCk,
   }
@@ -175,11 +176,11 @@ module coherence {
     val reuse = not(viaState) and keptUsable
     all {
       memoSet' = true, memoReadAt' = now, memoAm' = am[s], memoAmAsOf' = s, memoCk' = rowChecks(computed),
-      // A named read is kept, with the counts it came with.
-      keptSet' = (keptSet or not(viaState)),
-      keptCk' = if (viaState or reuse) keptCk else ck[now],
-      keptAt' = if (viaState or reuse) keptAt else now,
-      keptSig' = if (viaState or reuse) keptSig else ck[now],
+      // A named read is kept.
+      // (GitHub's merge state saying they passed is kept too, in the code as it is now.)
+      keptSet' = (keptSet or not(viaState) or KEPT_FROM_STATE),
+      keptCk' = if (viaState) (if (KEPT_FROM_STATE) true else keptCk) else if (reuse) keptCk else ck[now],
+      keptAt' = if (viaState) (if (KEPT_FROM_STATE) now else keptAt) else if (reuse) keptAt else now,
       rowSet' = true, rowCk' = restChecks, rowAt' = if (restReused) rowAt else now,
       known' = known,
       keepGitHub, keepPages,
@@ -216,13 +217,13 @@ module coherence {
 }
 
 module fixed {
-  import coherence(AM_LEARNS = true, KEPT_BY_ROLLUP = true).*
+  import coherence(AM_LEARNS = true, KEPT_FROM_STATE = true).*
 }
 
 module heldAutoMerge {
-  import coherence(AM_LEARNS = false, KEPT_BY_ROLLUP = true).*
+  import coherence(AM_LEARNS = false, KEPT_FROM_STATE = true).*
 }
 
 module keptChecks {
-  import coherence(AM_LEARNS = true, KEPT_BY_ROLLUP = false).*
+  import coherence(AM_LEARNS = true, KEPT_FROM_STATE = false).*
 }
