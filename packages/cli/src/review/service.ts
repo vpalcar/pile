@@ -300,8 +300,10 @@ export class ReviewService {
   /** GraphQL failed (blocked in a sandbox, its own rate limit, an outage): REST for a while. */
   private graphqlFailed(error: unknown): void {
     this.graphqlOffReason = error instanceof Error ? error.message : String(error);
-    this.graphqlBlocked = isGraphQLUnavailable(error);
-    this.graphqlOffUntil = Date.now() + GRAPHQL_RETRY_MS;
+    // (Blocked stays blocked while GraphQL is off: a later timeout through the same proxy
+    // doesn't make it merely failing.)
+    this.graphqlBlocked = isGraphQLUnavailable(error) || (!this.graphql() && this.graphqlBlocked);
+    this.graphqlOffUntil = Math.max(this.graphqlOffUntil, Date.now() + GRAPHQL_RETRY_MS); // (REST-only stays so)
     this.inboxNodes.clear();
   }
 
@@ -1515,7 +1517,7 @@ export class ReviewService {
     // from before our own cancel.)
     // (Nor while GitHub is still working out the merge state, or the read is one from before
     // the PR was marked ready (a draft to GitHub): it may say no only for now.)
-    if (!pr.auto_merge && state !== "unknown" && state !== "draft" && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub doesn't allow you to turn on merge when ready for this PR", explain: true };
+    if (!pr.auto_merge && state !== "unknown" && state !== "draft" && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub won't turn on merge when ready for this PR right now", explain: true };
     return { possible: true };
   }
 
@@ -1570,6 +1572,8 @@ export class ReviewService {
       // "can't disable" means it's on (turning off what's off isn't refused), so an earlier
       // cancel of ours is out of date (someone turned it on again).
       if (error instanceof PileGitHubError && error.code === "CANT_DISABLE" && this.autoMerges.get(number)?.autoMerge === null) this.autoMerges.delete(number);
+      // GraphQL turned out to be blocked here (REST-only reads never tried it): stop offering it.
+      if (error instanceof PileGitHubError && error.code === "GRAPHQL_UNAVAILABLE") this.graphqlFailed(error.cause ?? error);
       this.invalidate({ kind: "pr", number });
       throw cleanGitHubError(error);
     }

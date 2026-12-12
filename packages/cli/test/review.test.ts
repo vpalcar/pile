@@ -761,7 +761,7 @@ describe("auto-merge", () => {
   it("isn't offered where GitHub says it wouldn't take it from you", async () => {
     const { fake, service } = await setup();
     fake.prs[3].autoMergeDenied = true;
-    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: false, reason: "GitHub doesn't allow you to turn on merge when ready for this PR", explain: true });
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: false, reason: "GitHub won't turn on merge when ready for this PR right now", explain: true });
     await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ status: 409, code: "AUTO_MERGE_UNAVAILABLE" });
   });
 
@@ -914,6 +914,27 @@ describe("auto-merge", () => {
     await service.update(4, { draft: false });
     service.invalidate({ kind: "pr", number: 4 });
     expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: true });
+  });
+
+  it("stops offering it once the mutation finds GraphQL blocked, on a server reading over REST", async () => {
+    const { service } = await setup();
+    // Reading over REST from the start (PILE_REVIEW_REST): GraphQL never tried.
+    (service as unknown as { graphqlOffUntil: number }).graphqlOffUntil = Infinity;
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto.possible).toBe(true);
+    const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;
+    octokit.graphql = Object.assign(() => Promise.reject(Object.assign(new Error("GraphQL is blocked here"), { status: 403 })), octokit.graphql as object);
+    await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "GRAPHQL_UNAVAILABLE" });
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toMatchObject({ possible: false, explain: true });
+    // (Still REST-only: not tried again in ten minutes.)
+    expect((service as unknown as { graphqlOffUntil: number }).graphqlOffUntil).toBe(Infinity);
+  });
+
+  it("keeps GraphQL blocked through a later failure of another kind", async () => {
+    const { service } = await setup();
+    const failed = (service as unknown as { graphqlFailed: (e: unknown) => void }).graphqlFailed.bind(service);
+    failed(Object.assign(new Error("GraphQL is blocked here"), { status: 403 }));
+    failed(new Error("timeout"));
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toMatchObject({ possible: false, explain: true });
   });
 
   it("answers the endpoint with the new state, and rejects a body without it", async () => {
