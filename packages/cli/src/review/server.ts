@@ -100,13 +100,13 @@ export async function startReviewServer(options: {
     }
     if (method === "GET" && (match = path.match(/^\/pr\/(\d+)$/))) {
       const ref = { kind: "pr" as const, number: Number(match[1]) };
-      if (url.searchParams.has("fresh")) service.invalidate(ref);
+      if (url.searchParams.has("fresh")) service.reread(ref);
       return send(res, 200, await service.detail(ref));
     }
     if (method === "GET" && path === "/branch") {
       const name = url.searchParams.get("name");
       if (!name) return send(res, 400, { error: "Missing branch name", code: "BAD_REQUEST" });
-      if (url.searchParams.has("fresh")) service.invalidate({ kind: "branch", name });
+      if (url.searchParams.has("fresh")) service.reread({ kind: "branch", name });
       return send(res, 200, await service.detail({ kind: "branch", name }));
     }
     if (method === "GET" && path === "/file") {

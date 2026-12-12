@@ -60,6 +60,29 @@ describe("Writes", () => {
     expect(w.apply(timeless)).toBe(timeless);
   });
 
+  it("remembers a merge or close seen anywhere, dropping the PR from lagging open lists", () => {
+    const w = new Writes();
+    w.apply(pr({ state: "closed", merged_at: "2026-12-12T10:09:00Z", updated_at: "2026-12-12T10:09:00Z" }));
+    const lagging = pr({ updated_at: "2026-12-12T10:00:00Z" });
+    expect(w.apply(lagging).merged_at).not.toBeNull();
+    expect(w.open([lagging])).toEqual([]);
+  });
+
+  it("dates a corrected read as the state it now shows", () => {
+    const w = new Writes();
+    w.draft(1, false, "2026-12-12T10:05:00Z");
+    expect(w.apply(pr()).updated_at).toBe("2026-12-12T10:05:00.000Z");
+  });
+
+  it("keeps our own change ours when a newer read agrees with it", () => {
+    const w = new Writes();
+    w.draft(1, false, "2026-12-12T10:05:00Z");
+    // A reviewer is auto-requested a second later: a newer read, same state.
+    w.apply(pr({ updated_at: "2026-12-12T10:05:01Z", draft: false }));
+    // GitHub's stack listing (no time) still lags: our change still corrects it.
+    expect(w.apply({ number: 1, state: "open", draft: true }).draft).toBe(false);
+  });
+
   it("settles same-second changes for our own latest change", () => {
     const w = new Writes();
     // Ready, then straight back to draft, both answered at 10:05:00.

@@ -14,6 +14,12 @@ describe("entryReadiness", () => {
     expect(entryReadiness(entry({ state: "open" }), [item({ state: "draft", checks: failing })]).label).toBe("Checks failing");
   });
 
+  it("takes the inbox row's word when it's newer than the page's", () => {
+    const e = entry({ state: "draft", updatedAt: "2026-12-12T10:00:00Z" });
+    expect(entryReadiness(e, [item({ state: "open", updatedAt: "2026-12-12T10:05:00Z" })]).label).toBe("Open");
+    expect(entryReadiness(e, [item({ state: "open", updatedAt: "2026-12-12T09:55:00Z" })]).label).toBe("Draft");
+  });
+
   it("uses the inbox's checks and review for entries the page didn't enrich", () => {
     expect(entryReadiness(entry({}), [item({ reviewDecision: "approved", checks: { state: "success", total: 1, failed: 0, pending: 0 } as InboxItem["checks"] })]).label).toBe("Ready to merge");
   });

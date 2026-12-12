@@ -4,6 +4,15 @@ import { withItemState } from "./inbox";
 
 export const refKey = (ref: ItemRef) => (ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
 
+/** The cached pages (other than its own) whose stack lists this PR. */
+export function stackPages(client: QueryClient, ref: ItemRef): Array<readonly unknown[]> {
+  const self = refKey(ref);
+  return client
+    .getQueriesData<Detail>({ predicate: (q) => q.queryKey[0] === "detail" && q.queryKey[1] !== self })
+    .filter(([, data]) => data?.stack.some((e) => refKey(e.ref) === self))
+    .map(([key]) => key);
+}
+
 /**
  * A PR's new state, as GitHub answered a change made in the app, shown at once on every
  * page whose stack lists it and on its inbox row; each of those pages is re-read past the
@@ -13,10 +22,7 @@ export const refKey = (ref: ItemRef) => (ref.kind === "pr" ? `pr/${ref.number}` 
  */
 export async function shareDetail(client: QueryClient, detail: Detail): Promise<void> {
   const self = refKey(detail.ref);
-  const showing = client
-    .getQueriesData<Detail>({ predicate: (q) => q.queryKey[0] === "detail" && q.queryKey[1] !== self })
-    .filter(([, data]) => data?.stack.some((e) => refKey(e.ref) === self))
-    .map(([key]) => key);
+  const showing = stackPages(client, detail.ref);
   await Promise.all(showing.map((queryKey) => client.cancelQueries({ queryKey, exact: true })));
   const own = detail.stack.find((e) => e.isCurrent);
   for (const queryKey of showing) {

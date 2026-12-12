@@ -1,9 +1,9 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Detail, InboxItem, ItemRef, Preferences } from "../api";
 import { api, RequestError } from "./client";
 import { keepKnownSignals } from "./inbox";
-import { refKey, shareDetail as shareWith } from "./share";
+import { refKey, shareDetail as shareWith, stackPages } from "./share";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -73,20 +73,27 @@ const fetchDetail = (ref: ItemRef) => {
   return api.detail(ref, invalidated(key) || checksRunning(queryClient.getQueryData(key)));
 };
 
-export const useDetail = (ref: ItemRef | null) =>
-  useQuery({
+export function useDetail(ref: ItemRef | null) {
+  // When this page was opened: it's read once more 16s later (see below).
+  const id = ref && refKey(ref);
+  const openedAt = useMemo(() => (id ? Date.now() : 0), [id]);
+  return useQuery({
     queryKey: ref ? keys.detail(ref) : ["detail", null],
     enabled: !!ref,
     queryFn: () => fetchDetail(ref!),
     // An answer from the server's cache while it reads a fresh one: again in a moment, so a
     // change made elsewhere (pile submit, github.com) shows in seconds, not at the next poll.
-    // And once, 16s after a page's first answer: GitHub's reads trail its writes by a
-    // second or two, so a page opened right after `pile submit` or a change on github.com
-    // can come back from before it; by then the server's 15s cache has gone and it reads
-    // again. About one GraphQL point per page opened.
-    refetchInterval: (query) =>
-      query.state.data?.refreshing ? 2000 : checksRunning(query.state.data) || query.state.dataUpdateCount === 1 ? 16_000 : 60_000,
+    // And once, 16s after the page is opened: GitHub's reads trail its writes by a second
+    // or two, so a page opened right after a change can come back from before it; by then
+    // the server's 15s cache has gone and it reads again. About one GraphQL point a page.
+    refetchInterval: (query) => {
+      if (query.state.data?.refreshing) return 2000;
+      if (checksRunning(query.state.data)) return 15_000;
+      const sinceOpened = Date.now() - openedAt;
+      return sinceOpened < 16_000 ? 16_000 - sinceOpened : 60_000;
+    },
   });
+}
 
 /** Warms a detail in the background (hover, neighbors), so opening it is instant. */
 /** (Past the server's cache only when invalidated: a page you haven't opened needn't follow its checks.) */
@@ -95,6 +102,9 @@ export const prefetchDetail = (ref: ItemRef) =>
 
 /** See share.ts: a PR's change shown on its stack's other pages. */
 export const shareDetail = (detail: Detail) => shareWith(queryClient, detail);
+/** Marks the other cached pages that list this PR to be re-read past the server's cache. */
+export const invalidateStackPages = (ref: ItemRef) =>
+  Promise.all(stackPages(queryClient, ref).map((queryKey) => queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" })));
 
 // -----------------------------------------------------------------------------
 // Repository options (reviewers, assignees, labels)

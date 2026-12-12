@@ -491,6 +491,27 @@ describe("status after a change", () => {
     expect(await entryState(2, 1)).toBe("open");
   });
 
+  it("runs one PR's draft changes in the order they were asked for", async () => {
+    const { fake, service } = await setup();
+    const ready = fake.github.prs.markReadyForReview.bind(fake.github.prs);
+    // Ready is slow; Draft, asked right after, must not overtake it.
+    fake.github.prs.markReadyForReview = async (n: number) => {
+      await new Promise((r) => setTimeout(r, 40));
+      return ready(n);
+    };
+    await Promise.all([service.update(1, { draft: false }), service.update(1, { draft: true })]);
+    expect(fake.prs[0].draft).toBe(true);
+    expect((await service.detail({ kind: "pr", number: 1 })).state).toBe("draft");
+  });
+
+  it("re-reads one page without the cost of a change (inbox and PR list stay)", async () => {
+    const { service } = await setup();
+    await service.detail({ kind: "pr", number: 2 });
+    const before = (service as unknown as { inboxVersion: number }).inboxVersion;
+    service.reread({ kind: "pr", number: 2 });
+    expect((service as unknown as { inboxVersion: number }).inboxVersion).toBe(before);
+  });
+
   it("still shows changes made elsewhere after its own", async () => {
     const { fake, service, entryState } = await setup();
     await entryState(2, 1);

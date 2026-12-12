@@ -116,6 +116,8 @@ export class ReviewService {
   private writes = new Writes();
   /** Keys whose stale value was served while a refresh runs (one refresh at a time). */
   private refreshing = new Map<string, Promise<unknown>>();
+  /** The draft/ready change running per PR: the next one waits for it. */
+  private draftChanges = new Map<number, Promise<unknown>>();
   /** When a key's last background refresh failed: no retry for a while (quota, outage). */
   private refreshFailed = new Map<string, number>();
 
@@ -187,6 +189,7 @@ export class ReviewService {
 
   /** The slow pass: the same PRs with sizes and check counts. */
   private async fullInboxGraphQL(): Promise<ListedPR[]> {
+    const version = this.inboxVersion;
     try {
       const { viewer, defaultBranch, nodes, requested, openInRepo } = await fetchInboxGraphQL(this.octokit!, this.repo!, { full: true });
       if (nodes.length === 0 && openInRepo > 0) {
@@ -197,8 +200,9 @@ export class ReviewService {
       if (viewer) this.graphqlViewer = viewer as { login: string; avatar_url: string };
       this.inboxNodes = new Map(nodes.map((n) => [n.number, n]));
       const listed = nodes.map((n) => listedFromNode(n, defaultBranch) as unknown as ListedPR);
-      // PR pages share this list (their stacks) instead of asking again.
-      this.openPRs = { at: Date.now(), prs: Promise.resolve(listed) };
+      // PR pages share this list (their stacks) instead of asking again, unless something
+      // changed while it was read (then it's from before the change).
+      if (version === this.inboxVersion) this.openPRs = { at: Date.now(), prs: Promise.resolve(listed) };
       return this.writes.open(listed);
     } catch (error) {
       // An empty search only means the inbox comes from the PR list; GraphQL stays on.
@@ -303,7 +307,8 @@ export class ReviewService {
       next
         .then(
           () => this.memo.get(key) === hit && this.memo.set(key, entry),
-          () => this.refreshFailed.set(key, Date.now()),
+          // (Unless the key was forgotten meanwhile: its new entry has nothing to do with it.)
+          () => this.refreshing.get(key) === next && this.refreshFailed.set(key, Date.now()),
         )
         .finally(() => this.refreshing.get(key) === next && this.refreshing.delete(key));
       return hit.value as Promise<T>;
@@ -317,6 +322,18 @@ export class ReviewService {
     this.memo.delete(key);
     this.refreshing.delete(key);
     this.refreshFailed.delete(key);
+  }
+
+  /**
+   * A page asked for past the cache (a manual refresh, a page re-read after a change):
+   * read it again, without the cost of a change (the inbox and PR list stay).
+   */
+  reread(ref: ItemRef): void {
+    this.forget(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
+    if (ref.kind === "pr") {
+      this.recentReads.delete(`pr/${ref.number}`);
+      this.recentReads.delete(`reviews/${ref.number}`);
+    }
   }
 
   /** Forget cached reads, e.g. after a comment or review changes them. */
@@ -997,6 +1014,7 @@ export class ReviewService {
       branch: p.head.ref,
       base: p.base.ref,
       state: prState(this.writes.apply(p)),
+      updatedAt: p.updated_at,
       reviewDecision: null,
       isCurrent: p.number === pr.number,
     }));
@@ -1350,7 +1368,16 @@ export class ReviewService {
     // GitHub's answer to the mutation itself: a read right after it can still say the old state.
     let drafted: { draft: boolean; updatedAt: string } | undefined;
     if (draft !== undefined) {
-      tasks.push((draft ? this.github!.prs.convertToDraft(number) : this.github!.prs.markReadyForReview(number)).then((r) => (drafted = r)));
+      // One PR's draft changes run in order, so the last answer is the last change
+      // (GitHub's times are to the second: two quick toggles can't be told apart).
+      const before = this.draftChanges.get(number) ?? Promise.resolve();
+      const change = before
+        .catch(() => {})
+        .then(() => (draft ? this.github!.prs.convertToDraft(number) : this.github!.prs.markReadyForReview(number)))
+        .then((r) => (drafted = r));
+      this.draftChanges.set(number, change);
+      change.finally(() => this.draftChanges.get(number) === change && this.draftChanges.delete(number)).catch(() => {});
+      tasks.push(change);
     }
     // Every change is let finish: a draft/ready change that went through is recorded
     // even when another part of the same edit (say, a label) was refused.

@@ -1,7 +1,8 @@
 // Model of the review server's "newest state seen" overlay
 // (packages/cli/src/review/writes.ts).
 //
-// One PR. GitHub's history is a list of draft flags, one per version (updatedAt).
+// One PR. GitHub's history is a list of states (open, draft, closed, merged), one per
+// version (updatedAt); a merge is final.
 // Reads lag: the search index holds some earlier version until it catches up, and a
 // read by number can return an older version for a moment (replica lag). The server
 // keeps the newest (draft, version) it has seen from any read or from a mutation's own
@@ -19,20 +20,20 @@ module overlay {
   // stamped with the version of a separate read made afterwards (the old bug).
   const ATOMIC: bool
 
-  var hist: List[bool]
+  var hist: List[str]
   var idxVer: int
   var ovSet: bool
-  var ovDraft: bool
+  var ovDraft: str
   var ovVer: int
   var pending: bool
-  var requested: bool
+  var requested: str
 
   val ghVer = hist.length() - 1
   val ghDraft = hist[ghVer]
 
   // writes.apply on a read of version v.
   def shownVer(v: int): int = if (ovSet and v < ovVer) ovVer else v
-  def shown(v: int): bool = if (ovSet and v < ovVer) ovDraft else hist[v]
+  def shown(v: int): str = if (ovSet and v < ovVer) ovDraft else hist[v]
 
   // Learning only moves forward.
   def learnFrom(v: int): bool = not(ovSet) or v > ovVer
@@ -47,15 +48,18 @@ module overlay {
   val safe = exact and neverOlder and correctsLag and sane
 
   action init = all {
-    hist' = [true], idxVer' = 0,
-    ovSet' = false, ovDraft' = false, ovVer' = 0, pending' = false, requested' = false,
+    hist' = ["draft"], idxVer' = 0,
+    ovSet' = false, ovDraft' = "draft", ovVer' = 0, pending' = false, requested' = "draft",
   }
 
   action unchangedOverlay = all { ovSet' = ovSet, ovDraft' = ovDraft, ovVer' = ovVer }
 
+  val merged = ghDraft == "merged"
+
+  // Ready / draft (on an open PR), or a merge: GitHub answers with the new state.
   action ourMutation = all {
-    not(pending), ghVer < 6,
-    nondet d = Set(true, false).oneOf()
+    not(pending), ghVer < 6, not(merged), ghDraft != "closed",
+    nondet d = Set("open", "draft", "merged").oneOf()
     all {
       hist' = hist.append(d),
       idxVer' = idxVer,
@@ -77,8 +81,8 @@ module overlay {
   }
 
   action someoneElse = all {
-    ghVer < 6,
-    nondet d = Set(true, false).oneOf()
+    ghVer < 6, not(merged),
+    nondet d = Set("open", "draft", "closed", "merged").oneOf()
     hist' = hist.append(d),
     idxVer' = idxVer, unchangedOverlay, pending' = pending, requested' = requested,
   }

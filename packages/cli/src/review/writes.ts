@@ -5,8 +5,8 @@
  * query) trails by seconds, a read by number can trail by a second, and stack lookups
  * are kept for a minute. Every read carries GitHub's updatedAt, so they can be ordered:
  * whatever is seen with a newer updatedAt wins (a draft/ready mutation's own answer, a
- * PR page, an inbox row), and a read older than it is shown with the newer state.
- * Modelled in docs/models/write_overlay.qnt.
+ * PR page, an inbox row), and a read older than it is shown with the newer state:
+ * open or draft, closed, or merged. Modelled in docs/models/write_overlay.qnt.
  */
 
 /** The PR fields a newer read can correct (REST names, as every read is mapped to them). */
@@ -18,11 +18,17 @@ export interface PRStateFields {
   updated_at?: string;
 }
 
-type Known =
-  /** Seen open, as a draft or not, at GitHub's updatedAt (ms); `ours` if from our own change. */
-  | { draft: boolean; version: number; at: number; ours: boolean }
-  /** Merged by us: final, never undone. */
-  | { mergedAt: string; at: number };
+interface Known {
+  state: string;
+  draft: boolean;
+  mergedAt: string | null;
+  /** GitHub's updatedAt for that state (ms); Infinity for a merge (final). */
+  version: number;
+  /** When this state was first seen (ms), to forget PRs no longer looked at. */
+  at: number;
+  /** Our own change: reads without a time give way to it for a moment. */
+  ours: boolean;
+}
 
 /** Forgotten after this long without a newer read: by then every read has caught up. */
 const KEEP_MS = 10 * 60_000;
@@ -32,23 +38,27 @@ const KEEP_MS = 10 * 60_000;
  */
 const UNTIMED_MS = 20_000;
 
+type State = Pick<Known, "state" | "draft" | "mergedAt">;
+const sameState = (a: State, b: State) => a.state === b.state && a.draft === b.draft && !!a.mergedAt === !!b.mergedAt;
+
 export class Writes {
   private known = new Map<number, Known>();
 
   /**
    * A draft/ready mutation's own answer. GitHub's times are to the second, so it also
-   * replaces what's known from the same second: two quick toggles, the second one wins.
+   * replaces what's known from the same second (mutations of one PR run in order, so
+   * the last answer is the last change).
    */
   draft(number: number, draft: boolean, updatedAt: string): void {
     const version = Date.parse(updatedAt);
     const known = this.known.get(number);
-    if (!Number.isFinite(version) || (known && ("mergedAt" in known || known.version > version))) return;
-    this.known.set(number, { draft, version, at: Date.now(), ours: true });
+    if (!Number.isFinite(version) || (known && known.version > version)) return;
+    this.known.set(number, { state: "open", draft, mergedAt: null, version, at: Date.now(), ours: true });
   }
 
-  /** A confirmed merge. */
+  /** A merge we made: final. */
   merged(number: number): void {
-    this.known.set(number, { mergedAt: new Date().toISOString(), at: Date.now() });
+    this.known.set(number, { state: "closed", draft: false, mergedAt: new Date().toISOString(), version: Infinity, at: Date.now(), ours: true });
   }
 
   /** The PR as it is now, as far as this server knows; newer reads are learned from. */
@@ -59,20 +69,23 @@ export class Writes {
       this.known.delete(pr.number);
       known = undefined;
     }
-    if (known && "mergedAt" in known) return pr.merged_at ? pr : { ...pr, state: "closed", merged_at: known.mergedAt };
-    // Newer than what's known: GitHub's word, and remembered. A read from the same second
-    // keeps what's known (it may be our own change from that second).
-    if (Number.isFinite(version) && pr.draft !== undefined && pr.state === "open" && !pr.merged_at && (!known || version > known.version)) {
-      this.known.set(pr.number, { draft: pr.draft, version, at: Date.now(), ours: false });
+    const read: State = { state: pr.state, draft: !!pr.draft, mergedAt: pr.merged_at ?? null };
+    // Newer than what's known: GitHub's word, and remembered. One that agrees keeps
+    // what's known about it (our own change, and since when).
+    if (Number.isFinite(version) && (!known || version > known.version)) {
+      this.known.set(pr.number, known && sameState(known, read) ? { ...known, version } : { ...read, version, at: Date.now(), ours: false });
       return pr;
     }
+    if (!known || sameState(known, read)) return pr;
     // A read without a time (fresh, as far as anyone knows) gives way only to our own
-    // change, and only just after it.
-    if (!known || (!Number.isFinite(version) && (!known.ours || Date.now() - known.at > UNTIMED_MS)) || pr.draft === known.draft) return pr;
-    return { ...pr, draft: known.draft };
+    // change, and only just after it. A read from the same second keeps what's known.
+    if (!Number.isFinite(version) && (!known.ours || Date.now() - known.at > UNTIMED_MS)) return pr;
+    // (Dated as what it is: the newer state, so whoever compares times picks it.)
+    const updated_at = Number.isFinite(known.version) ? new Date(known.version).toISOString() : pr.updated_at;
+    return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at };
   }
 
-  /** Open PRs, as they are now: ones we merged drop out. Forgets what's gone quiet. */
+  /** Open PRs, as they are now: merged and closed ones drop out. Forgets what's gone quiet. */
   open<T extends PRStateFields>(prs: T[]): T[] {
     for (const [number, known] of this.known) if (Date.now() - known.at > KEEP_MS) this.known.delete(number);
     return prs.map((p) => this.apply(p)).filter((p) => p.state === "open" && !p.merged_at);
