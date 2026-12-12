@@ -294,7 +294,8 @@ export class PROperations {
    * Merge a PR. GitHub rejects the classic merge endpoint for PRs in a native stack;
    * those fall back to the asynchronous endpoint (which merges the PRs below too).
    * Says how it went: "merged"; "enqueued" when a merge queue takes it instead;
-   * "pending" when GitHub hasn't finished by the time it stops waiting.
+   * "pending" when GitHub answers without a way to follow it (a timeout throws
+   * MERGE_PENDING).
    */
   async merge(
     prNumber: number,

@@ -118,6 +118,8 @@ export class ReviewService {
   private writes = new Writes();
   /** Keys whose stale value was served while a refresh runs (one refresh at a time). */
   private refreshing = new Map<string, Promise<unknown>>();
+  /** When each background refresh started (one past a minute has likely hung). */
+  private refreshStarted = new Map<string, number>();
   /** The draft/ready change running per PR: the next one waits for it. */
   private draftChanges = new Map<number, Promise<unknown>>();
   /** When a key's last background refresh failed: no retry for a while (quota, outage). */
@@ -210,9 +212,10 @@ export class ReviewService {
         const sameHead = known.headRefOid === n.headRefOid;
         // A push since: this pass has no checks for the new head; build again soon.
         // (Once per change: if the next pass still lags the push, the usual age decides.)
-        if (!sameHead && this.inboxIncompleteFrom !== version) {
+        const push = `${n.number}@${known.headRefOid}`;
+        if (!sameHead && !this.inboxRebuiltFor.has(push)) {
           this.inboxIncomplete = true;
-          this.inboxIncompleteFrom = version;
+          this.inboxRebuiltFor.add(push);
         }
         return [n.number, sameHead ? { ...known, additions: known.additions ?? n.additions, deletions: known.deletions ?? n.deletions, commits: known.commits ?? n.commits } : known];
       }));
@@ -309,6 +312,12 @@ export class ReviewService {
     // Fresh, or stale with its refresh on the way (or failed moments ago): the value we have.
     const failedAt = this.refreshFailed.get(key);
     if (failedAt !== undefined && Date.now() - failedAt >= RETRY_FAILED_MS) this.refreshFailed.delete(key);
+    // (A background refresh on its way past a minute has likely hung: another may start.)
+    const started = this.refreshStarted.get(key);
+    if (started !== undefined && Date.now() - started >= PENDING_SHARE_MS) {
+      this.refreshing.delete(key);
+      this.refreshStarted.delete(key);
+    }
     const waiting = this.refreshing.has(key) || this.refreshFailed.has(key);
     // (A read still on its way counts as fresh: one read at a time.)
     // A read on its way is shared (rather than starting another), for up to a minute: one
@@ -329,23 +338,30 @@ export class ReviewService {
         if (this.memo.get(key) === entry) this.forget(key);
       },
     );
-    if (hit && age < staleMs) {
+    // (A hung read isn't stale-but-recent: it's replaced by a blocking read below.)
+    if (hit && !hit.pending && age < staleMs) {
       // Stale but recent: answer now, swap in the new value when it lands, unless the
       // entry was invalidated meanwhile (a review was just posted, say): then this
       // result predates the change and must not replace the fresh one. Callers can
       // tell the answer is being refreshed (`refreshing`), and ask again shortly.
       this.refreshing.set(key, next);
+      this.refreshStarted.set(key, Date.now());
       next
         .then(
           () => this.memo.get(key) === hit && this.memo.set(key, entry),
           // (Unless the key was forgotten meanwhile: its new entry has nothing to do with it.)
           () => this.refreshing.get(key) === next && this.refreshFailed.set(key, Date.now()),
         )
-        .finally(() => this.refreshing.get(key) === next && this.refreshing.delete(key));
+        .finally(() => {
+          if (this.refreshing.get(key) !== next) return;
+          this.refreshing.delete(key);
+          this.refreshStarted.delete(key);
+        });
       return hit.value as Promise<T>;
     }
     // A blocking read: any refresh of the old entry no longer matters.
     this.refreshing.delete(key);
+    this.refreshStarted.delete(key);
     this.memo.set(key, entry);
     return next;
   }
@@ -524,7 +540,8 @@ export class ReviewService {
   private inboxFailedAt = -Infinity;
   /** The last full inbox lacks some checks (a push came during it): rebuilt at the next ask. */
   private inboxIncomplete = false;
-  private inboxIncompleteFrom = -1;
+  /** Pushes (PR@head) an extra rebuild was made for: one each, however long search lags. */
+  private inboxRebuiltFor = new Set<string>();
   private refreshInbox(asked = false): Promise<Inbox | undefined> {
     if (this.inboxRefresh) return this.inboxRefresh;
     // Failed moments ago (quota, outage): not again yet, unless someone asked for it.

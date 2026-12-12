@@ -90,7 +90,12 @@ export class Writes {
       this.known.set(pr.number, known && sameState(known, read) ? { ...known, version, updatedAt: pr.updated_at, confirmed: true } : { ...read, version, updatedAt: pr.updated_at, at: Date.now(), ours: null });
       return pr;
     }
-    if (!known || sameState(known, read)) return pr;
+    if (!known) return pr;
+    if (sameState(known, read)) {
+      // GitHub's own read says what we changed it to: every read path will, from now on.
+      if (known.ours && !known.confirmed && Number.isFinite(version) && version >= known.ours.version) this.known.set(pr.number, { ...known, confirmed: true });
+      return pr;
+    }
     // A merge is final: no read, untimed, same-second or late, brings the PR back.
     if (known.mergedAt) return { ...pr, state: known.state, draft: known.draft, merged_at: known.mergedAt, updated_at: known.updatedAt ?? pr.updated_at };
     // A read that shows it merged, whatever its time, is taken and remembered: a merge is

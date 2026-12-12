@@ -335,6 +335,25 @@ describe("refreshing in the background", () => {
     expect(loads).toBe(2);
   });
 
+  it("replaces a page read that has hung past a minute with a blocking one", async () => {
+    let loads = 0;
+    const { service, memo } = await stub([
+      () => {
+        loads++;
+        return new Promise(() => {});
+      },
+      async () => {
+        loads++;
+        return { v: "second" };
+      },
+    ]);
+    const ref = { kind: "pr" as const, number: 1 };
+    void service.detail(ref);
+    memo.get("pr/1")!.at -= 90_000; // past a minute, well within the 5 minute stale window
+    expect(await service.detail(ref)).toEqual({ v: "second" });
+    expect(loads).toBe(2);
+  });
+
   it("never flags branch pages (they're re-read every few seconds anyway)", async () => {
     const service = new ReviewService(await createPile(createCliRepo().dir), null);
     let n = 0;
