@@ -69,6 +69,10 @@ export const checksRunning = (detail: Detail | undefined) =>
  */
 const fetchDetail = (ref: ItemRef) => {
   const key = keys.detail(ref);
+  // While this page's own change is on its way, a poll keeps what's shown: the server's
+  // answer would be from before the change. (Polling itself carries on.)
+  const current = queryClient.getQueryData<Detail>(key);
+  if (current && queryClient.isMutating({ mutationKey: ["update", refKey(ref)] }) > 0) return Promise.resolve(current);
   // While checks run, poll past the server's cache so progress shows up live.
   return api.detail(ref, invalidated(key) || checksRunning(queryClient.getQueryData(key)));
 };
@@ -87,8 +91,6 @@ export function useDetail(ref: ItemRef | null) {
     // or two, so a page opened right after a change can come back from before it; by then
     // the server's 15s cache has gone and it reads again. About one GraphQL point a page.
     refetchInterval: (query) => {
-      // Not while this page's own change is on its way: a poll would bring back the old state.
-      if (ref && queryClient.isMutating({ mutationKey: ["update", refKey(ref)] }) > 0) return false;
       if (query.state.data?.refreshing) return 2000;
       if (checksRunning(query.state.data)) return 15_000;
       const sinceOpened = Date.now() - openedAt;

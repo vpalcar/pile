@@ -77,6 +77,13 @@ export class Writes {
       return pr;
     }
     if (!known || sameState(known, read)) return pr;
+    // A read that shows it merged or closed, against a known open or draft state, is never
+    // overruled (whatever its time): taken and remembered. A merge is final.
+    if ((read.state !== "open" || read.mergedAt) && known.state === "open") {
+      const at = read.mergedAt ? Infinity : Math.max(Number.isFinite(version) ? version : -Infinity, known.version);
+      this.known.set(pr.number, { ...read, version: at, at: Date.now(), ours: false });
+      return pr;
+    }
     // A read from the same second: ours stands (it may be the later change in that
     // second); otherwise there's no telling, so the read is taken and remembered.
     if (version === known.version && !known.ours) {

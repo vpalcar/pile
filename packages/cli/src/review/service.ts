@@ -283,7 +283,8 @@ export class ReviewService {
 
   /**
    * Serves a recent result immediately (under a minute old) and refreshes it in the
-   * background once it is older than `freshMs`; failures are never cached.
+   * background once it is older than `freshMs`. A failed read isn't cached; after a
+   * failed background refresh the old value stands for RETRY_FAILED_MS before retrying.
    */
   private cached<T>(key: string, freshMs: number, load: () => Promise<T>, staleMs = 60_000): Promise<T> {
     const hit = this.memo.get(key);

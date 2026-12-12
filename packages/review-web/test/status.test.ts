@@ -7,11 +7,16 @@ const item = (over: Partial<InboxItem>): InboxItem =>
   ({ ref: { kind: "pr", number: 2 }, id: "pr-2", title: "PR 2", branch: "b2", base: "main", author: null, state: "open", updatedAt: "", additions: null, deletions: null, reviewDecision: null, checks: null, stack: null, local: null, url: null, comments: 0, ...over }) as InboxItem;
 
 describe("entryReadiness", () => {
-  it("takes the state from the stack entry even when the inbox fills in checks", () => {
+  it("takes the state from the stack entry when it's newer, even when the inbox fills in checks", () => {
     // The inbox (polled separately) still has the PR as open; the page knows it's a draft now.
     const failing = { state: "failure", total: 6, failed: 2, pending: 0 } as InboxItem["checks"];
-    expect(entryReadiness(entry({ state: "draft" }), [item({ state: "open", checks: failing })]).label).toBe("Draft");
-    expect(entryReadiness(entry({ state: "open" }), [item({ state: "draft", checks: failing })]).label).toBe("Checks failing");
+    const later = { updatedAt: "2026-12-12T10:05:00Z" };
+    expect(entryReadiness(entry({ state: "draft", ...later }), [item({ state: "open", checks: failing, updatedAt: "2026-12-12T10:00:00Z" })]).label).toBe("Draft");
+    expect(entryReadiness(entry({ state: "open", ...later }), [item({ state: "draft", checks: failing, updatedAt: "2026-12-12T10:00:00Z" })]).label).toBe("Checks failing");
+  });
+
+  it("takes the inbox row's word when the entry's time isn't known", () => {
+    expect(entryReadiness(entry({ state: "open" }), [item({ state: "draft", updatedAt: "2026-12-12T10:00:00Z" })]).label).toBe("Draft");
   });
 
   it("takes the inbox row's word when it's newer than the page's", () => {

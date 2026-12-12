@@ -98,6 +98,15 @@ describe("Writes", () => {
     expect(w.timeOf({ number: 1, state: "open", draft: true })).toBeUndefined();
   });
 
+  it("never lets our own draft change hide a merge seen elsewhere", () => {
+    const w = new Writes();
+    w.draft(1, false, "2026-12-12T10:05:00Z");
+    // GitHub's stack listing (no time) says merged.
+    const merged = { number: 1, state: "closed", draft: false, merged_at: "2026-12-12T10:05:10Z" };
+    expect(w.apply(merged)).toBe(merged);
+    expect(w.open([pr({ updated_at: "2026-12-12T10:00:00Z" })])).toEqual([]);
+  });
+
   it("settles same-second changes for our own latest change", () => {
     const w = new Writes();
     // Ready, then straight back to draft, both answered at 10:05:00.
