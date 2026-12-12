@@ -11,7 +11,7 @@ export const TOKEN = "test-token";
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 
 export function startMockServer(port = 0) {
-  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set() };
+  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set(), served: {} };
   // Like GitHub: once you've reviewed a PR you're no longer a requested reviewer.
   const withReviews = (data) =>
     state.reviewed.size === 0
@@ -26,7 +26,20 @@ export function startMockServer(port = 0) {
           }),
         };
   // Edits made through the app, layered over the fixtures.
-  const withEdits = (detail) => (detail ? { ...detail, ...state.edits[detail.number] } : detail);
+  // Edits show on the PR itself and on its entry in every stack that lists it.
+  const withEdits = (detail) =>
+    detail && {
+      ...detail,
+      ...state.edits[detail.number],
+      stack: detail.stack.map((e) => (e.ref.kind === "pr" && state.edits[e.ref.number]?.state ? { ...e, state: state.edits[e.ref.number].state } : e)),
+    };
+  // Like the real server, a page once served is answered from its cache until asked `?fresh`.
+  const cachedDetail = (number, fresh) => {
+    if (!fresh && state.served[number]) return state.served[number];
+    const detail = withEdits(detailFor(number));
+    if (detail) state.served[number] = detail;
+    return detail;
+  };
   const json = (res, status, body) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -61,7 +74,7 @@ export function startMockServer(port = 0) {
     }
     if (path === "/__state") {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, fileDown: false, notes: [], reviewed: new Set() });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, fileDown: false, notes: [], reviewed: new Set(), served: {} });
       return json(res, 200, { ok: true });
     }
 
@@ -80,7 +93,7 @@ export function startMockServer(port = 0) {
         return json(res, 200, { ...body, groups: body.groups.map((g) => (empty.includes(g.id) ? { ...g, items: [] } : g)) });
       }
       if ((m = api.match(/^\/pr\/(\d+)$/))) {
-        const detail = withEdits(detailFor(Number(m[1])));
+        const detail = cachedDetail(Number(m[1]), url.searchParams.has("fresh") || req.method === "PATCH");
         if (detail && req.method === "PATCH") {
           const change = await readBody(req);
           state.calls.push({ type: "update", pr: detail.number, ...change });
@@ -103,7 +116,7 @@ export function startMockServer(port = 0) {
             edit.body = change.body;
             edit.bodyHtml = change.body.trim() ? change.body.split(/\n{2,}/).map((p) => `<p>${p.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</p>`).join("") : null;
           }
-          return json(res, 200, withEdits(detailFor(detail.number)));
+          return json(res, 200, cachedDetail(detail.number, true));
         }
         return detail ? json(res, 200, detail) : json(res, 404, { error: `Pull request #${m[1]} doesn't exist`, code: "PR_NOT_FOUND" });
       }

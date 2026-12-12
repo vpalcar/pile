@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Detail, InboxItem, ItemRef, Preferences } from "../api";
 import { api, RequestError } from "./client";
 import { keepKnownSignals } from "./inbox";
+import { refKey, shareDetail as shareWith, soonIfStale } from "./share";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -16,7 +17,7 @@ export const queryClient = new QueryClient({
   },
 });
 
-export const refKey = (ref: ItemRef) => (ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
+export { refKey };
 
 export const keys = {
   session: ["session"] as const,
@@ -50,7 +51,7 @@ export const useInbox = () =>
     queryFn: () => fetchInbox(invalidated(keys.inbox)),
     // The first answer may be the quick list; ask again until the full one is ready.
     // Each refresh costs GitHub requests (see the server's request budget): once a minute.
-    refetchInterval: (query) => (query.state.data?.partial ? 1200 : 60_000),
+    refetchInterval: (query) => (query.state.data?.partial ? 1200 : (soonIfStale(query.state.data?.fetchedAt, 20_000) ?? 60_000)),
   });
 
 // -----------------------------------------------------------------------------
@@ -60,21 +61,33 @@ export const useInbox = () =>
 export const checksRunning = (detail: Detail | undefined) =>
   !!detail && (detail.checks.some((c) => c.state === "pending") || detail.stack.some((e) => e.checks?.state === "pending"));
 
+/**
+ * A PR or branch page. An invalidated one (after a change, or a manual refresh) asks
+ * past the server's cache, and so does a prefetch of it: a neighbour warmed right after
+ * a change must not bring back what the change replaced.
+ */
+const fetchDetail = (ref: ItemRef) => {
+  const key = keys.detail(ref);
+  // While checks run, poll past the server's cache so progress shows up live.
+  return api.detail(ref, invalidated(key) || checksRunning(queryClient.getQueryData(key)));
+};
+
 export const useDetail = (ref: ItemRef | null) =>
   useQuery({
     queryKey: ref ? keys.detail(ref) : ["detail", null],
     enabled: !!ref,
-    queryFn: () => {
-      const key = keys.detail(ref!);
-      // While checks run, poll past the server's cache so progress shows up live.
-      return api.detail(ref!, invalidated(key) || checksRunning(queryClient.getQueryData(key)));
-    },
-    refetchInterval: (query) => (checksRunning(query.state.data) ? 15_000 : 60_000),
+    queryFn: () => fetchDetail(ref!),
+    // A page's first read can predate a change made a moment before (GitHub's reads trail
+    // writes by a second): look once more after the server's 15s cache, then every minute.
+    refetchInterval: (query) =>
+      soonIfStale(query.state.data?.fetchedAt, 15_000) ?? (checksRunning(query.state.data) || query.state.dataUpdateCount === 1 ? 16_000 : 60_000),
   });
 
 /** Warms a detail in the background (hover, neighbors), so opening it is instant. */
-export const prefetchDetail = (ref: ItemRef) =>
-  queryClient.prefetchQuery({ queryKey: keys.detail(ref), queryFn: () => api.detail(ref), staleTime: 30_000 });
+export const prefetchDetail = (ref: ItemRef) => queryClient.prefetchQuery({ queryKey: keys.detail(ref), queryFn: () => fetchDetail(ref), staleTime: 30_000 });
+
+/** See share.ts: a PR's change shown on its stack's other pages. */
+export const shareDetail = (detail: Detail) => shareWith(queryClient, detail);
 
 // -----------------------------------------------------------------------------
 // Repository options (reviewers, assignees, labels)

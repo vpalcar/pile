@@ -209,6 +209,8 @@ export interface DiffFile {
 
 export interface Detail {
   ref: ItemRef;
+  /** When the server read this from GitHub (or git); an old one is re-asked soon (see share.ts). */
+  fetchedAt?: string;
   title: string;
   number: number | null;
   url: string | null;

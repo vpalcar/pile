@@ -32,6 +32,12 @@ interface RawPullRequest {
     stack?: { number: number; position: number; size: number; base?: { ref: string } } | null;
   }
 
+/** A PR's draft flag and update time, as a draft/ready mutation left them. */
+export interface DraftState {
+  draft: boolean;
+  updatedAt: string;
+}
+
 export interface AsyncMergeOptions {
   /** Merge only if the PR head is still at this commit. */
   sha?: string;
@@ -554,20 +560,21 @@ export class PROperations {
   }
 
   /**
-   * Convert PR to draft. GitHub only supports this through GraphQL.
+   * Convert PR to draft. GitHub only supports this through GraphQL. Returns the PR's
+   * state as the mutation left it (GitHub's own answer, not a later read that may lag).
    */
-  async convertToDraft(prNumber: number): Promise<void> {
+  async convertToDraft(prNumber: number): Promise<DraftState> {
     return withGraphQL("Converting a pull request to draft", () => this.setDraft(prNumber, true));
   }
 
   /**
    * Mark PR as ready for review. GitHub only supports this through GraphQL.
    */
-  async markReadyForReview(prNumber: number): Promise<void> {
+  async markReadyForReview(prNumber: number): Promise<DraftState> {
     return withGraphQL("Marking a pull request ready for review", () => this.setDraft(prNumber, false));
   }
 
-  private async setDraft(prNumber: number, draft: boolean): Promise<void> {
+  private async setDraft(prNumber: number, draft: boolean): Promise<DraftState> {
     // Get the PR node ID first
     const { data: pr } = await this.client.api.pulls.get({
       owner: this.client.repoOwner,
@@ -575,10 +582,13 @@ export class PROperations {
       pull_number: prNumber,
     });
 
-    const mutation = draft
-      ? "convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { id } }"
-      : "markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { id } }";
-    await this.client.api.graphql(`mutation($id: ID!) { ${mutation} }`, { id: pr.node_id });
+    const field = draft ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
+    const result = await this.client.api.graphql<Record<string, { pullRequest: { isDraft: boolean; updatedAt: string } }>>(
+      `mutation($id: ID!) { ${field}(input: { pullRequestId: $id }) { pullRequest { isDraft updatedAt } } }`,
+      { id: pr.node_id },
+    );
+    const { isDraft, updatedAt } = result[field].pullRequest;
+    return { draft: isDraft, updatedAt };
   }
 
   /**

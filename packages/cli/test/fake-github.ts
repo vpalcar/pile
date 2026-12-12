@@ -21,6 +21,7 @@ export interface FakePR {
   decision?: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
   /** Branch protection still wants an approving review (no conflicts, though). */
   reviewRequired?: boolean;
+  draft?: boolean;
   checks: Array<{ name: string; status: "completed" | "in_progress"; conclusion: string | null }>;
 }
 
@@ -28,7 +29,7 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
   const graphqlEnabled = options.graphql ?? true;
   const viewer = options.viewer ?? "me";
   const trunk = options.trunk ?? "main";
-  const prs: FakePR[] = Array.from({ length: options.prs }, (_, i) => {
+  const live: FakePR[] = Array.from({ length: options.prs }, (_, i) => {
     const number = i + 1;
     // Every fifth PR starts a stack of three.
     const stacked = i % 5 === 1 || i % 5 === 2;
@@ -47,12 +48,13 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     };
   });
 
+  const prs = live;
   const user = (login: string) => ({ login, avatar_url: `https://avatars/${login}` });
   const pr = (p: FakePR, full = false) => ({
     number: p.number,
     title: `PR ${p.number}`,
     state: "open",
-    draft: false,
+    draft: !!p.draft,
     merged_at: null,
     user: user(p.author),
     head: { ref: p.head, sha: p.sha },
@@ -110,7 +112,7 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     number: p.number,
     title: `PR ${p.number}`,
     url: `https://github.com/o/r/pull/${p.number}`,
-    isDraft: false,
+    isDraft: !!p.draft,
     createdAt: p.updatedAt,
     updatedAt: p.updatedAt,
     additions: 10,
@@ -127,8 +129,13 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     latestOpinionatedReviews: { nodes: [] },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { checkRunCountsByState: counts(p), statusContextCountsByState: [] } } } }] },
   });
+  /** GitHub's search index trails writes: while set, searches answer from this snapshot. */
+  let searchIndex: FakePR[] | null = null;
+  /** Reads by number trail too (a replica a second behind), while set. */
+  let readsLag = false;
   const graphql = (query: string, variables: Record<string, unknown>) => {
     points--;
+    const prs = searchIndex && (readsLag || query.includes("query PileInbox") || query.includes("query PileSearch")) ? searchIndex : live;
     const rateLimit = { cost: 1, remaining: points, limit: 5000, resetAt: "2033-05-18T03:33:20Z" };
     if (query.includes("query PileInbox")) {
       // Two searches (yours, and review requests); the full pass adds sizes and checks.
@@ -241,8 +248,25 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
   /** A fresh client on the same repo, like a new `pile review` process. */
   const client = () => {
     const octokit = new Octokit({ request: { fetch } });
-    return { client: { api: octokit, repoOwner: "o", repoName: "r" }, prs: {} } as unknown as GitHubInstance;
+    const prOps = { convertToDraft: (n: number) => setDraft(n, true), markReadyForReview: (n: number) => setDraft(n, false) };
+    return { client: { api: octokit, repoOwner: "o", repoName: "r" }, prs: prOps } as unknown as GitHubInstance;
+  };
+  /** Marking ready / converting to draft, as the GraphQL mutations do: bumps updatedAt. */
+  const setDraft = async (number: number, draft: boolean) => {
+    const p = live[number - 1];
+    p.draft = draft;
+    p.updatedAt = new Date(Date.parse(p.updatedAt) + 60_000).toISOString();
+    return { draft, updatedAt: p.updatedAt };
   };
   const github = client();
-  return { github, client, prs, tick };
+  /** Search stops seeing changes (a lagging index) until `catchUp`. */
+  const freezeSearch = (options: { reads?: boolean } = {}) => {
+    readsLag = !!options.reads;
+    searchIndex = live.map((p) => ({ ...p, checks: p.checks.map((c) => ({ ...c })) }));
+  };
+  const catchUp = () => {
+    searchIndex = null;
+    readsLag = false;
+  };
+  return { github, client, prs, tick, setDraft, freezeSearch, catchUp };
 }

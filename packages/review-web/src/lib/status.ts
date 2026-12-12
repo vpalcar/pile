@@ -57,7 +57,9 @@ export const detailReadiness = (detail: Detail): Readiness =>
 
 /**
  * Stack entries carry their own checks and review state (fetched with the PR page);
- * the inbox only fills in for entries without them, such as local branches.
+ * the inbox only fills in for entries without them, such as local branches. The state
+ * (draft, open, merged) is always the entry's: the inbox is polled on its own and can
+ * be a minute behind, so its state for a PR just marked ready would still say draft.
  */
 export function entryReadiness(entry: StackEntry, items: InboxItem[]): Readiness {
   const item = items.find((i) =>
@@ -66,5 +68,6 @@ export function entryReadiness(entry: StackEntry, items: InboxItem[]): Readiness
   if (entry.checks !== undefined) {
     return readiness({ state: entry.state, decision: entry.reviewDecision, checks: entry.checks, unpushed: item?.local?.unpushed });
   }
-  return item ? itemReadiness(item) : readiness({ state: entry.state, decision: entry.reviewDecision, checks: null });
+  if (!item) return readiness({ state: entry.state, decision: entry.reviewDecision, checks: null });
+  return readiness({ state: entry.state, decision: entry.reviewDecision ?? item.reviewDecision, checks: item.checks, unpushed: item.local?.unpushed });
 }

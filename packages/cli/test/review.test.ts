@@ -338,3 +338,71 @@ describe("PR pages over GraphQL", () => {
   });
 });
 
+
+describe("status after a change", () => {
+  // A stack of three drafts, all yours: #1 ← #2 ← #3.
+  const setup = async () => {
+    const fake = fakeGitHub({ prs: 12 });
+    for (const p of fake.prs.slice(0, 3)) Object.assign(p, { author: "me", draft: true });
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const entryState = async (page: number, number: number) =>
+      (await service.detail({ kind: "pr", number: page })).stack.find((e) => (e.ref as { number: number }).number === number)?.state;
+    const inboxState = async (number: number) =>
+      (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === number)?.state;
+    return { fake, service, entryState, inboxState };
+  };
+
+  it("shows a PR marked ready on every page of its stack at once, even while GitHub search lags", async () => {
+    const { fake, service, entryState, inboxState } = await setup();
+    // Every page and the inbox were seen (and cached) while all three were drafts.
+    for (const n of [1, 2, 3]) expect(await entryState(n, 1)).toBe("draft");
+    expect(await inboxState(1)).toBe("draft");
+    fake.freezeSearch();
+
+    expect((await service.update(1, { draft: false })).state).toBe("open");
+    // The neighbours' pages, asked without `fresh` (as a prefetch does), and the inbox.
+    expect(await entryState(2, 1)).toBe("open");
+    expect(await entryState(3, 1)).toBe("open");
+    expect(await inboxState(1)).toBe("open");
+    // And it doesn't regress on a later refresh while search still has the old answer.
+    service.invalidate({ kind: "pr", number: 2 });
+    expect(await entryState(2, 1)).toBe("open");
+  });
+
+  it("shows the newest state seen anywhere: someone changed it again right after", async () => {
+    // Our mutation says ready; then someone turns it back into a draft. The PR page reads
+    // that newer state, and the lagging search rows on other pages follow it. (A
+    // model of these orderings: docs/models/write_overlay.qnt.)
+    const { fake, service, entryState } = await setup();
+    await entryState(2, 1);
+    fake.freezeSearch();
+    const ready = fake.github.prs.markReadyForReview.bind(fake.github.prs);
+    fake.github.prs.markReadyForReview = async (n: number) => {
+      const answer = await ready(n);
+      await fake.setDraft(n, true);
+      return answer;
+    };
+    expect((await service.update(1, { draft: false })).state).toBe("draft");
+    expect(await entryState(2, 1)).toBe("draft");
+  });
+
+  it("keeps a PR marked ready on its own page while reads by number still lag", async () => {
+    const { fake, service } = await setup();
+    await service.detail({ kind: "pr", number: 1 });
+    fake.freezeSearch({ reads: true });
+    expect((await service.update(1, { draft: false })).state).toBe("open");
+    service.invalidate({ kind: "pr", number: 1 });
+    expect((await service.detail({ kind: "pr", number: 1 })).state).toBe("open");
+  });
+
+  it("still shows changes made elsewhere after its own", async () => {
+    const { fake, service, entryState } = await setup();
+    await entryState(2, 1);
+    await service.update(1, { draft: false });
+    // Someone turns #1 back into a draft on github.com; search catches up.
+    await fake.setDraft(1, true);
+    fake.catchUp();
+    service.invalidate({ kind: "pr", number: 2 });
+    expect(await entryState(2, 1)).toBe("draft");
+  });
+});

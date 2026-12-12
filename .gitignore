@@ -7,3 +7,4 @@ dist/
 .claude/
 .test-dist/
 **/e2e/out/
+_apalache-out/

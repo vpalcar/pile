@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowRight, Check, ChevronDown, CircleAlert, Copy, Exter
 import type { CheckRun, Inbox, Session, Detail as DetailData, InboxItem, ItemRef, PRUpdate, ReviewRequest, StackEntry, TimelineEntry } from "../api";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "../lib/client";
-import { keys, queryClient, refKey, useOptions } from "../lib/queries";
+import { keys, queryClient, refKey, shareDetail, useOptions } from "../lib/queries";
 import { afterReview } from "../lib/inbox";
 import { detailReadiness, entryReadiness, type Readiness } from "../lib/status";
 import { absoluteTime, copy, modKey, navigate, plural, timeAgo, useNow, useShortcuts } from "../lib/util";
@@ -69,15 +69,20 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
     onMutate: async ({ optimistic }) => {
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<DetailData>(key);
-      queryClient.setQueryData<DetailData>(key, (d) => d && optimistic(d));
+      const next = previous && optimistic(previous);
+      queryClient.setQueryData<DetailData>(key, next);
+      // The stack's other pages show this PR too: they change with it.
+      if (next) await shareDetail(next);
       return { previous };
     },
     onError: (error, _change, context) => {
       queryClient.setQueryData(key, context?.previous);
+      if (context?.previous) void shareDetail(context.previous);
       toast(<span className="text-bad">{error.message}</span>, { key: "update" });
     },
-    onSuccess: (fresh, { done }) => {
+    onSuccess: async (fresh, { done }) => {
       queryClient.setQueryData(key, fresh);
+      await shareDetail(fresh);
       if (done) toast(done, { key: "update" });
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: keys.inbox }),

@@ -1,0 +1,24 @@
+import { describe, expect, it } from "vitest";
+import type { InboxItem, StackEntry } from "../src/api";
+import { entryReadiness } from "../src/lib/status";
+
+const entry = (over: Partial<StackEntry>): StackEntry => ({ ref: { kind: "pr", number: 2 }, title: "PR 2", branch: "b2", base: "main", state: "open", reviewDecision: null, isCurrent: false, ...over });
+const item = (over: Partial<InboxItem>): InboxItem =>
+  ({ ref: { kind: "pr", number: 2 }, id: "pr-2", title: "PR 2", branch: "b2", base: "main", author: null, state: "open", updatedAt: "", additions: null, deletions: null, reviewDecision: null, checks: null, stack: null, local: null, url: null, comments: 0, ...over }) as InboxItem;
+
+describe("entryReadiness", () => {
+  it("takes the state from the stack entry even when the inbox fills in checks", () => {
+    // The inbox (polled separately) still has the PR as open; the page knows it's a draft now.
+    const failing = { state: "failure", total: 6, failed: 2, pending: 0 } as InboxItem["checks"];
+    expect(entryReadiness(entry({ state: "draft" }), [item({ state: "open", checks: failing })]).label).toBe("Draft");
+    expect(entryReadiness(entry({ state: "open" }), [item({ state: "draft", checks: failing })]).label).toBe("Checks failing");
+  });
+
+  it("uses the inbox's checks and review for entries the page didn't enrich", () => {
+    expect(entryReadiness(entry({}), [item({ reviewDecision: "approved", checks: { state: "success", total: 1, failed: 0, pending: 0 } as InboxItem["checks"] })]).label).toBe("Ready to merge");
+  });
+
+  it("prefers the entry's own checks when it has them", () => {
+    expect(entryReadiness(entry({ checks: null, reviewDecision: "review_required" }), [item({ checks: { state: "failure", total: 1, failed: 1, pending: 0 } as InboxItem["checks"] })]).label).toBe("In review");
+  });
+});

@@ -156,6 +156,15 @@ Where GraphQL isn't available, pile reads over REST instead, following only your
 requests and the ones waiting on you and rereading only what changed. Set
 `PILE_REVIEW_REST=1` to always use REST.
 
+### How fresh is what you see
+
+A change you make in the app (ready for review, back to draft, a merge) shows at once on
+every page that lists the pull request: its stack's other pages and the inbox. GitHub's reads
+trail its writes (search by seconds, other reads by a moment), so pile keeps the newest state
+it has seen for each pull request, ordered by GitHub's update time, and never lets an older
+read bring an older state back. A change made elsewhere (`pile submit`, github.com) shows
+within about 20 seconds of opening a page, and on an open page within a minute.
+
 If either budget runs low, a banner says so and pile refreshes less often. If one runs out,
 the app keeps showing what it has (a pull request still opens; only its files wait) until
 the limit resets.

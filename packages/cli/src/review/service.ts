@@ -52,6 +52,7 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
 };
 
 import { ReviewError } from "./errors.js";
+import { Writes } from "./writes.js";
 import { AttachmentStore, ghWithAttachments, videosAsPlayers, type Attachment } from "./attachments.js";
 export { ReviewError };
 
@@ -109,6 +110,8 @@ export class ReviewService {
   /** The nodes behind those: reviews and check counts for others' stack entries. */
   private stackNodes = new Map<number, InboxNode>();
   private memo = new Map<string, { at: number; value: Promise<unknown> }>();
+  /** Our own confirmed changes, laid over reads that lag behind them (see writes.ts). */
+  private writes = new Writes();
 
   constructor(
     private readonly pile: PileInstance,
@@ -173,7 +176,7 @@ export class ReviewService {
         : rest();
       this.openPRs = { at: Date.now(), prs };
     }
-    return this.openPRs.prs;
+    return this.openPRs.prs.then((prs) => this.writes.open(prs));
   }
 
   /** The slow pass: the same PRs with sizes and check counts. */
@@ -421,7 +424,9 @@ export class ReviewService {
     // Over GraphQL the full inbox is the slower second pass (sizes and checks); the
     // quick one is the shared list of your PRs and review requests.
     // The full pass already has everything the quick list has, so it replaces it.
-    const prsP = enrich && this.graphql() && !this.searchUnreliable ? this.fullInboxGraphQL().catch(() => this.listOpenPRs()) : this.listOpenPRs();
+    const prsP = enrich && this.graphql() && !this.searchUnreliable
+      ? this.fullInboxGraphQL().then((prs) => this.writes.open(prs), () => this.listOpenPRs())
+      : this.listOpenPRs();
     const [prs, refs, currentBranch] = await Promise.all([prsP, this.pile.git.getRefs(), this.pile.git.getCurrentBranch()]);
     const viewer = await this.viewer();
     const fromGraphQL = this.graphql() && this.inboxNodes.size + prs.length > 0 && prs.every((p) => this.inboxNodes.has(p.number));
@@ -438,7 +443,10 @@ export class ReviewService {
     const yours = (pr: ListedPR) => !!viewer && (pr.user?.login === viewer.login || requestedFromYou(pr));
     const prItems =
       enrich || fromGraphQL
-        ? await mapPRs(prs, (pr) => (yours(pr) ? this.inboxItem(pr, viewer?.login ?? null, refs, currentBranch) : Promise.resolve(this.basicPRItem(pr))))
+        ? await mapPRs(prs, async (pr) =>
+            // A reused row keeps its old state: the state always comes from the PR as it is now.
+            yours(pr) ? { ...(await this.inboxItem(pr, viewer?.login ?? null, refs, currentBranch)), state: prState(pr) } : this.basicPRItem(pr),
+          )
         : prs.map((pr) => this.basicPRItem(pr));
     const positions = chainPositions(prs.map((pr) => ({ head: pr.head.ref, base: pr.base.ref })));
     for (const item of prItems) {
@@ -715,10 +723,12 @@ export class ReviewService {
       fetchTimeline(got.parts, reviews, inline),
       localState(this.pile, pr.head.ref, refs, currentBranch),
     ]);
-    const state = prState(pr);
+    // The PR's own read lags a draft/ready change for a moment too.
+    const state = prState(this.writes.apply(pr));
 
     return {
       ref: { kind: "pr", number },
+      fetchedAt: new Date().toISOString(),
       title: pr.title,
       number,
       url: pr.html_url,
@@ -794,7 +804,8 @@ export class ReviewService {
     const needsApproval = (p: ListedPR | FullPR, decision: InboxItem["reviewDecision"]) =>
       githubDecision(p) === "REVIEW_REQUIRED" || (this.trunkReview && p.base.ref !== trunk && decision !== "approved");
     return mapLimit(entries, 4, async (entry) => {
-      const listed = entry.ref.kind === "pr" ? byNumber.get(entry.ref.number) : undefined;
+      const found = entry.ref.kind === "pr" ? byNumber.get(entry.ref.number) : undefined;
+      const listed = found && this.writes.apply(found);
       if (!listed || entry.state === "merged" || entry.state === "closed") return entry;
       const node = this.inboxNodes.get(listed.number) ?? this.stackNodes.get(listed.number);
       if (node) {
@@ -882,7 +893,7 @@ export class ReviewService {
         title: e.title ?? titles.get(e.number) ?? `#${e.number}`,
         branch: e.head.ref,
         base: i === 0 ? pr.base.repo.default_branch : entries[i - 1].head.ref,
-        state: prState(e),
+        state: prState(this.writes.apply(e)),
         reviewDecision: null,
         isCurrent: e.number === pr.number,
       }));
@@ -944,7 +955,7 @@ export class ReviewService {
       title: p.title,
       branch: p.head.ref,
       base: p.base.ref,
-      state: prState(p),
+      state: prState(this.writes.apply(p)),
       reviewDecision: null,
       isCurrent: p.number === pr.number,
     }));
@@ -1132,6 +1143,7 @@ export class ReviewService {
         const result = await github.prs.mergeAsyncAndWait(number, info.method, { sha: detail.headSha });
         if (result.status === "enqueued") return { merged: [], queued: true };
         const merged = new Set((await github.prs.getMergedInStack(native.number)).map((m) => m.number));
+        for (const n of merged) this.writes.merged(n);
         for (const entry of chain) if (tracked(entry.branch)) await cleanupMergedBranch(this.pile, github, entry.branch, trunk, false);
         return { merged: numbers.filter((n) => merged.has(n)), queued: false };
       }
@@ -1142,6 +1154,7 @@ export class ReviewService {
         const { data: pr } = await this.octokit!.pulls.get({ ...this.repo!, pull_number: n });
         await github.prs.merge(n, info.method);
         merged.push(n);
+        this.writes.merged(n);
         // PRs that were based on the merged branch move onto its base.
         const children = (await this.octokit!.paginate(this.octokit!.pulls.list, { ...this.repo!, state: "open", base: entry.branch, per_page: 100 })) as ListedPR[];
         await Promise.all(children.map((child) => github.prs.update({ number: child.number, base: pr.base.ref })));
@@ -1291,7 +1304,11 @@ export class ReviewService {
     // Setting labels creates any that don't exist yet.
     if (labels) tasks.push(api.issues.setLabels({ ...repo, issue_number: number, labels }));
     if ((body !== undefined && !viaGh) || title !== undefined) tasks.push(api.pulls.update({ ...repo, pull_number: number, body: viaGh ? undefined : body, title }));
-    if (draft !== undefined) tasks.push(draft ? this.github!.prs.convertToDraft(number) : this.github!.prs.markReadyForReview(number));
+    // GitHub's answer to the mutation itself: a read right after it can still say the old state.
+    let drafted: { draft: boolean; updatedAt: string } | undefined;
+    if (draft !== undefined) {
+      tasks.push((draft ? this.github!.prs.convertToDraft(number) : this.github!.prs.markReadyForReview(number)).then((r) => (drafted = r)));
+    }
     try {
       await Promise.all(tasks);
     } catch (error) {
@@ -1299,8 +1316,21 @@ export class ReviewService {
       throw cleanGitHubError(error);
     }
     if (labels) this.memo.delete("options");
-    this.invalidate({ kind: "pr", number });
+    if (drafted) {
+      // Every page whose stack shows this PR has its old state, and reads (search, even
+      // by number for a second or so) lag the change: note it against GitHub's time.
+      this.writes.draft(number, drafted.draft, drafted.updatedAt);
+      this.changed(number);
+    } else {
+      this.invalidate({ kind: "pr", number });
+    }
     return this.detail({ kind: "pr", number });
+  }
+
+  /** A change to one PR that other pages show too (stack entries): forget them all. */
+  private changed(number: number): void {
+    this.invalidate({ kind: "pr", number });
+    for (const key of [...this.memo.keys()]) if (key.startsWith("pr/") || key.startsWith("prs/")) this.memo.delete(key);
   }
 
   /** Re-runs one GitHub Actions job, or every failed job on the PR's head commit. */
