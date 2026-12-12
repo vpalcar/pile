@@ -89,7 +89,9 @@ export const useDetail = (ref: ItemRef | null) =>
   });
 
 /** Warms a detail in the background (hover, neighbors), so opening it is instant. */
-export const prefetchDetail = (ref: ItemRef) => queryClient.prefetchQuery({ queryKey: keys.detail(ref), queryFn: () => fetchDetail(ref), staleTime: 30_000 });
+/** (Past the server's cache only when invalidated: a page you haven't opened needn't follow its checks.) */
+export const prefetchDetail = (ref: ItemRef) =>
+  queryClient.prefetchQuery({ queryKey: keys.detail(ref), queryFn: () => api.detail(ref, invalidated(keys.detail(ref))), staleTime: 30_000 });
 
 /** See share.ts: a PR's change shown on its stack's other pages. */
 export const shareDetail = (detail: Detail) => shareWith(queryClient, detail);

@@ -65,6 +65,8 @@ const GRAPHQL_RETRY_MS = 10 * 60_000;
 /** How long a branch's stack neighbours are trusted before GitHub is asked again. */
 const STACK_LINKS_MS = 60_000;
 const OPEN_PRS_MS = 15_000;
+/** After a background refresh fails (quota, outage), the cached answer stands this long. */
+const RETRY_FAILED_MS = 30_000;
 const PENDING_CHECKS_MS = 60_000;
 /** How often the inbox is rebuilt from GitHub; much less often when the quota runs low. */
 const INBOX_FRESH_MS = 20_000;
@@ -114,6 +116,8 @@ export class ReviewService {
   private writes = new Writes();
   /** Keys whose stale value was served while a refresh runs (one refresh at a time). */
   private refreshing = new Map<string, Promise<unknown>>();
+  /** When a key's last background refresh failed: no retry for a while (quota, outage). */
+  private refreshFailed = new Map<string, number>();
 
   constructor(
     private readonly pile: PileInstance,
@@ -280,13 +284,16 @@ export class ReviewService {
   private cached<T>(key: string, freshMs: number, load: () => Promise<T>, staleMs = 60_000): Promise<T> {
     const hit = this.memo.get(key);
     const age = hit ? Date.now() - hit.at : Infinity;
-    // Fresh, or stale with its refresh already on the way: the value we have.
-    if (hit && (age < freshMs || (this.refreshing.has(key) && age < staleMs))) return hit.value as Promise<T>;
+    // Fresh, or stale with its refresh on the way (or failed moments ago): the value we have.
+    const waiting = this.refreshing.has(key) || Date.now() - (this.refreshFailed.get(key) ?? -Infinity) < RETRY_FAILED_MS;
+    if (hit && (age < freshMs || (waiting && age < staleMs))) return hit.value as Promise<T>;
     const next = load();
     const entry = { at: Date.now(), value: next };
-    next.catch(() => {
-      if (this.memo.get(key) === entry) this.memo.delete(key);
-    });
+    // Its age counts from when it was read, not when reading started (a slow read is fresh).
+    next.then(
+      () => (entry.at = Date.now()),
+      () => this.memo.get(key) === entry && this.forget(key),
+    );
     if (hit && age < staleMs) {
       // Stale but recent: answer now, swap in the new value when it lands, unless the
       // entry was invalidated meanwhile (a review was just posted, say): then this
@@ -294,8 +301,10 @@ export class ReviewService {
       // tell the answer is being refreshed (`refreshing`), and ask again shortly.
       this.refreshing.set(key, next);
       next
-        .then(() => this.memo.get(key) === hit && this.memo.set(key, entry))
-        .catch(() => {})
+        .then(
+          () => this.memo.get(key) === hit && this.memo.set(key, entry),
+          () => this.refreshFailed.set(key, Date.now()),
+        )
         .finally(() => this.refreshing.get(key) === next && this.refreshing.delete(key));
       return hit.value as Promise<T>;
     }
@@ -303,13 +312,16 @@ export class ReviewService {
     return next;
   }
 
+  /** Drops a cached read, and with it any note that it's being refreshed. */
+  private forget(key: string): void {
+    this.memo.delete(key);
+    this.refreshing.delete(key);
+    this.refreshFailed.delete(key);
+  }
+
   /** Forget cached reads, e.g. after a comment or review changes them. */
   invalidate(ref?: ItemRef): void {
-    const key = ref && (ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
-    if (key) {
-      this.memo.delete(key);
-      this.refreshing.delete(key);
-    }
+    if (ref) this.forget(ref.kind === "pr" ? `pr/${ref.number}` : `branch/${ref.name}`);
     if (ref?.kind === "pr") {
       this.recentReads.delete(`pr/${ref.number}`);
       this.recentReads.delete(`reviews/${ref.number}`);
@@ -318,7 +330,7 @@ export class ReviewService {
     // The full inbox is kept and served until its replacement is ready: dropping it
     // would fall back to the quick list, whose missing checks read as "Open".
     this.inboxVersion++;
-    this.memo.delete("inbox-fast");
+    this.forget("inbox-fast");
     // Who's requested to review lives on the PR list, so that has to be read again too.
     this.openPRs = null;
   }
@@ -405,19 +417,26 @@ export class ReviewService {
       return this.cached("inbox-fast", 5_000, () => this.loadInbox(false));
     }
     const stale = this.inboxBuiltFrom !== this.inboxVersion || Date.now() - full.at > (this.lowOnQuota() ? INBOX_FRESH_LOW_QUOTA_MS : INBOX_FRESH_MS);
-    if (fresh) return (await this.refreshInbox()) ?? (full.value as Promise<Inbox>);
-    if (stale) this.refreshInbox();
+    if (fresh) {
+      // A rebuild that started before the latest change has its old state: wait for the next.
+      if (this.inboxRefresh && this.inboxRefreshFrom !== this.inboxVersion) await this.inboxRefresh;
+      return (await this.refreshInbox()) ?? (full.value as Promise<Inbox>);
+    }
+    if (stale && Date.now() - this.inboxFailedAt > RETRY_FAILED_MS) this.refreshInbox();
     const inbox = (await full.value) as Inbox;
-    return this.inboxRefresh ? { ...inbox, refreshing: true } : inbox;
+    return this.inboxRefresh && !this.lowOnQuota() ? { ...inbox, refreshing: true } : inbox;
   }
 
   /** Bumped by every change; a full inbox built from an older version is stale. */
   private inboxVersion = 0;
   private inboxBuiltFrom = -1;
   private inboxRefresh: Promise<Inbox | undefined> | null = null;
+  private inboxRefreshFrom = -1;
+  private inboxFailedAt = -Infinity;
   private refreshInbox(): Promise<Inbox | undefined> {
     if (this.inboxRefresh) return this.inboxRefresh;
     const version = this.inboxVersion;
+    this.inboxRefreshFrom = version;
     const next = this.loadInbox(true);
     this.inboxRefresh = next
       .then((inbox) => {
@@ -426,7 +445,10 @@ export class ReviewService {
         this.warmDetails(inbox);
         return inbox;
       })
-      .catch(() => undefined)
+      .catch(() => {
+        this.inboxFailedAt = Date.now();
+        return undefined;
+      })
       .finally(() => {
         this.inboxRefresh = null;
         // Something changed while this was being built: build again.
@@ -652,8 +674,9 @@ export class ReviewService {
     const detail = await (ref.kind === "pr"
       ? this.cached(key, 15_000, () => this.prDetail(ref.number), 5 * 60_000)
       : this.cached(key, 3_000, () => this.branchDetail(ref.name)));
-    // An older answer while a fresh one is read: the app asks again in a moment.
-    return this.refreshing.has(key) ? { ...detail, refreshing: true } : detail;
+    // An older answer while a fresh one is read: the app asks again in a moment. (PR pages
+    // only: a branch page is re-read every few seconds anyway. Not while quota is low.)
+    return ref.kind === "pr" && this.refreshing.has(key) && !this.lowOnQuota() ? { ...detail, refreshing: true } : detail;
   }
 
   private async prDetail(number: number): Promise<Detail> {
@@ -1185,6 +1208,8 @@ export class ReviewService {
       this.openPRs = null;
       this.stackLinks.clear();
       this.memo.clear();
+      this.refreshing.clear();
+      this.refreshFailed.clear();
       this.inboxVersion++;
     }
   }
@@ -1330,7 +1355,7 @@ export class ReviewService {
     // Every change is let finish: a draft/ready change that went through is recorded
     // even when another part of the same edit (say, a label) was refused.
     const failed = (await Promise.allSettled(tasks)).find((r): r is PromiseRejectedResult => r.status === "rejected");
-    if (labels) this.memo.delete("options");
+    if (labels) this.forget("options");
     if (drafted) {
       // Every page whose stack shows this PR has its old state, and reads (search, even
       // by number for a second or so) lag the change: note it against GitHub's time.
@@ -1347,10 +1372,7 @@ export class ReviewService {
   private changed(number: number): void {
     this.invalidate({ kind: "pr", number });
     for (const key of [...this.memo.keys()]) {
-      if (key.startsWith("pr/") || key.startsWith("prs/")) {
-        this.memo.delete(key);
-        this.refreshing.delete(key);
-      }
+      if (key.startsWith("pr/") || key.startsWith("prs/")) this.forget(key);
     }
   }
 

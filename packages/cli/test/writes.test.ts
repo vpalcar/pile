@@ -52,6 +52,14 @@ describe("Writes", () => {
     expect(w.apply(timeless)).toBe(timeless);
   });
 
+  it("lets a read without a time stand against what other reads said", () => {
+    const w = new Writes();
+    // Learned from a (lagging) read, not from our own change.
+    w.apply(pr({ updated_at: "2026-12-12T10:05:00Z", draft: true }));
+    const timeless = { number: 1, state: "open", draft: false };
+    expect(w.apply(timeless)).toBe(timeless);
+  });
+
   it("settles same-second changes for our own latest change", () => {
     const w = new Writes();
     // Ready, then straight back to draft, both answered at 10:05:00.

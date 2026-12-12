@@ -33,6 +33,15 @@ describe("shareDetail", () => {
     expect(client.getQueryState(key(9))?.isInvalidated).toBe(false);
   });
 
+  it("keeps an entry's checks when the answer doesn't have them yet", async () => {
+    const client = new QueryClient();
+    const before = page(2, { 1: "draft", 2: "draft", 3: "draft" });
+    before.stack[0].checks = { state: "success", total: 2, failed: 0, pending: 0 } as StackEntry["checks"];
+    client.setQueryData(key(2), before);
+    await shareDetail(client, page(1, { 1: "open", 2: "draft", 3: "draft" })); // its own entry: no checks
+    expect(client.getQueryData<Detail>(key(2))!.stack[0].checks).toEqual(before.stack[0].checks);
+  });
+
   it("updates the PR's inbox row", async () => {
     const client = new QueryClient();
     client.setQueryData(["inbox"], { groups: [{ id: "mine", title: "", items: [{ ref: { kind: "pr", number: 1 }, state: "draft", title: "PR 1" }] }], fetchedAt: "", partial: false, quota: null });

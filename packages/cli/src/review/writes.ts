@@ -19,16 +19,16 @@ export interface PRStateFields {
 }
 
 type Known =
-  /** Seen open, as a draft or not, at GitHub's updatedAt (ms). */
-  | { draft: boolean; version: number; at: number }
+  /** Seen open, as a draft or not, at GitHub's updatedAt (ms); `ours` if from our own change. */
+  | { draft: boolean; version: number; at: number; ours: boolean }
   /** Merged by us: final, never undone. */
   | { mergedAt: string; at: number };
 
 /** Forgotten after this long without a newer read: by then every read has caught up. */
 const KEEP_MS = 10 * 60_000;
 /**
- * Reads without a time (GitHub's stack listing) can't be ordered: they get the known
- * state only this soon after it was learned, the most GitHub's reads were seen to lag.
+ * Reads without a time (GitHub's stack listing) can't be ordered: they get our own change
+ * only this soon after it was made, the most GitHub's reads were seen to lag.
  */
 const UNTIMED_MS = 20_000;
 
@@ -43,7 +43,7 @@ export class Writes {
     const version = Date.parse(updatedAt);
     const known = this.known.get(number);
     if (!Number.isFinite(version) || (known && ("mergedAt" in known || known.version > version))) return;
-    this.known.set(number, { draft, version, at: Date.now() });
+    this.known.set(number, { draft, version, at: Date.now(), ours: true });
   }
 
   /** A confirmed merge. */
@@ -63,10 +63,12 @@ export class Writes {
     // Newer than what's known: GitHub's word, and remembered. A read from the same second
     // keeps what's known (it may be our own change from that second).
     if (Number.isFinite(version) && pr.draft !== undefined && pr.state === "open" && !pr.merged_at && (!known || version > known.version)) {
-      this.known.set(pr.number, { draft: pr.draft, version, at: Date.now() });
+      this.known.set(pr.number, { draft: pr.draft, version, at: Date.now(), ours: false });
       return pr;
     }
-    if (!known || (!Number.isFinite(version) && Date.now() - known.at > UNTIMED_MS) || pr.draft === known.draft) return pr;
+    // A read without a time (fresh, as far as anyone knows) gives way only to our own
+    // change, and only just after it.
+    if (!known || (!Number.isFinite(version) && (!known.ours || Date.now() - known.at > UNTIMED_MS)) || pr.draft === known.draft) return pr;
     return { ...pr, draft: known.draft };
   }
 

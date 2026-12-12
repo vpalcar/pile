@@ -25,7 +25,16 @@ export async function shareDetail(client: QueryClient, detail: Detail): Promise<
         ...data,
         stack: data.stack.map((e) =>
           refKey(e.ref) === self
-            ? { ...e, ...(own && { checks: own.checks, reviewDecision: own.reviewDecision, blockers: own.blockers }), state: detail.state, title: detail.title, isCurrent: false }
+            ? {
+                ...e,
+                // Only what the answer knows: an entry still waiting for its checks keeps the old ones.
+                ...(own?.checks !== undefined && { checks: own.checks }),
+                ...(own?.reviewDecision != null && { reviewDecision: own.reviewDecision }),
+                ...(own?.blockers !== undefined && { blockers: own.blockers }),
+                state: detail.state,
+                title: detail.title,
+                isCurrent: false,
+              }
             : e,
         ),
       },

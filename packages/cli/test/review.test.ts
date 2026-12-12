@@ -258,6 +258,66 @@ describe("detail cache", () => {
 });
 
 
+describe("refreshing in the background", () => {
+  const stub = async (answers: Array<() => Promise<unknown>>) => {
+    const service = new ReviewService(await createPile(createCliRepo().dir), null);
+    Object.assign(service, { octokit: {}, repo: { owner: "o", repo: "r" }, prDetail: () => answers.shift()!() });
+    return { service, memo: (service as unknown as { memo: Map<string, { at: number }> }).memo };
+  };
+
+  it("stops saying 'refreshing' and asking GitHub again for a while after a refresh fails", async () => {
+    let calls = 0;
+    const { service, memo } = await stub([
+      async () => ({ v: "first" }),
+      async () => {
+        calls++;
+        throw new Error("rate limited");
+      },
+      async () => ({ v: "too soon" }),
+    ]);
+    const ref = { kind: "pr" as const, number: 1 };
+    await service.detail(ref);
+    memo.get("pr/1")!.at -= 20_000;
+    expect(await service.detail(ref)).toEqual({ v: "first", refreshing: true });
+    await new Promise((r) => setTimeout(r, 10));
+    // The refresh failed: the cached answer stands, unflagged, and GitHub isn't asked again.
+    expect(await service.detail(ref)).toEqual({ v: "first" });
+    expect(calls).toBe(1);
+  });
+
+  it("never flags branch pages (they're re-read every few seconds anyway)", async () => {
+    const service = new ReviewService(await createPile(createCliRepo().dir), null);
+    let n = 0;
+    Object.assign(service, { branchDetail: async () => ({ v: ++n }) });
+    const memo = (service as unknown as { memo: Map<string, { at: number }> }).memo;
+    const ref = { kind: "branch" as const, name: "x" };
+    await service.detail(ref);
+    memo.get("branch/x")!.at -= 10_000;
+    expect(await service.detail(ref)).toEqual({ v: 1 });
+  });
+
+  it("answers a fresh inbox with a build that started after the latest change", async () => {
+    const service = new ReviewService(await createPile(createCliRepo().dir), null);
+    const builds: Array<(v: unknown) => void> = [];
+    Object.assign(service, { loadInbox: () => new Promise((resolve) => builds.push(resolve)) });
+    const memo = (service as unknown as { memo: Map<string, { at: number }> }).memo;
+    const first = service.inbox(); // starts the full build (0) and a quick one (1)
+    const inbox = (name: string) => ({ name, groups: [] });
+    builds[1](inbox("quick"));
+    await first;
+    builds[0](inbox("A"));
+    await new Promise((r) => setTimeout(r, 0));
+    memo.get("inbox")!.at -= 60_000;
+    await service.inbox(); // stale: rebuild B starts
+    service.invalidate({ kind: "pr", number: 1 }); // a change while B is being built
+    const fresh = service.inbox({ fresh: true });
+    builds[2](inbox("B (from before the change)"));
+    while (builds.length < 4) await new Promise((r) => setTimeout(r, 1));
+    builds[3](inbox("C"));
+    expect(await fresh).toEqual(inbox("C"));
+  });
+});
+
 describe("inbox membership", () => {
   const groups = async (opts: Parameters<typeof fakeGitHub>[0]) => {
     const fake = fakeGitHub(opts);
