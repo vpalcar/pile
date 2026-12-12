@@ -466,6 +466,11 @@ describe("fetchRequiredChecks", () => {
     expect(await read({ protected: false }, 403)).toBeNull();
   });
 
+  it("doesn't know when rulesets require workflows or code scanning (their checks aren't named)", async () => {
+    expect(await read({ protected: false }, [{ type: "workflows", parameters: { workflows: [{ path: ".github/workflows/scan.yml" }] } }])).toBeNull();
+    expect(await read({ protected: false }, [{ type: "code_scanning" }])).toBeNull();
+  });
+
   it("does without rulesets where GitHub has none (404)", async () => {
     expect(await read({ protected: false }, 404)).toEqual([]);
   });

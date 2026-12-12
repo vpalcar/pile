@@ -32,11 +32,13 @@ export async function fetchRequiredChecks(api: Octokit, owner: string, repo: str
     // (Every page: org rulesets can add many rules.)
     api
       .paginate("GET /repos/{owner}/{repo}/rules/branches/{branch}", { owner, repo, branch, per_page: 100 })
-      .then((data) =>
-        (data as unknown as Array<{ type: string; parameters?: { required_status_checks?: Array<{ context: string }> } }>)
-          .filter((r) => r.type === "required_status_checks")
-          .flatMap((r) => r.parameters?.required_status_checks?.map((c) => c.context) ?? []),
-      )
+      .then((data) => {
+        const rules = data as unknown as Array<{ type: string; parameters?: { required_status_checks?: Array<{ context: string }> } }>;
+        // (Required workflows and code scanning make GitHub require checks whose names
+        // these rules don't give: unknown, so every check counts rather than missing one.)
+        if (rules.some((r) => r.type === "workflows" || r.type === "code_scanning")) return null;
+        return rules.filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters?.required_status_checks?.map((c) => c.context) ?? []);
+      })
       // Rulesets aren't available everywhere (older GitHub Enterprise): none, then.
       .catch((error: ApiError) => (error.status === 404 ? [] : error.status === 403 && !rateLimited(error) ? null : Promise.reject(error))),
   ]);

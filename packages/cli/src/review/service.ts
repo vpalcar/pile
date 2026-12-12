@@ -1099,7 +1099,10 @@ export class ReviewService {
       const decision = reviews ? decisionFor(reviews as Parameters<typeof decisionFor>[0], listed, viewer?.login ?? null) : entry.reviewDecision;
       const changes = !!reviews && changesRequested(reviews as Parameters<typeof changesRequested>[0]);
       const signals = entrySignals(listed, summary ?? { state: "pending", total: 0, passed: 0, failed: 0, pending: 0 }, changes, decision);
-      return { ...entry, checks: summary, reviewDecision: decision, blockers: blockingReasons(signals).map((r) => r.message), warnings: mergeWarnings(signals) };
+      // (Rules known but not every check read: whether its required ones ran can't be
+      // told, and a stack merge that finds out halfway leaves the stack half merged.)
+      const unread = !!checks && !checks.complete && !!required?.size ? ["Couldn't read every check; try again in a moment"] : [];
+      return { ...entry, checks: summary, reviewDecision: decision, blockers: [...blockingReasons(signals).map((r) => r.message), ...unread], warnings: mergeWarnings(signals) };
     });
   }
 

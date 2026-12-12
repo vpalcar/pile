@@ -778,6 +778,17 @@ describe("required checks (as GitHub merges)", () => {
     expect(detail.merge!.single.blockers.join(" ")).toMatch(/required check/i);
   });
 
+  it("blocks a stack merge when an entry's checks couldn't all be read", async () => {
+    // #2 sits on #1 (pile's own stack); #1's check runs can't be read.
+    const fake = fakeGitHub({ prs: 3, required: ["build"], graphql: false });
+    withChecks(fake, 1, [["build", "success"]]);
+    withChecks(fake, 2, [["build", "success"]]);
+    fake.failOnce(`/repos/o/r/commits/${fake.prs[0].sha}/check-runs`, 502, 100);
+    const detail = await page(fake, 2);
+    fake.recover();
+    expect(detail.merge!.stack?.blockers.join(" ")).toMatch(/couldn't read every check/i);
+  });
+
   it("doesn't take a checks read that failed for 'none reported' in the inbox", async () => {
     const fake = fakeGitHub({ prs: 12, required: ["build", "e2e"] });
     withChecks(fake, 1, [["build", "success"], ["e2e", "success"]]);
