@@ -68,7 +68,7 @@ const PR = `query PilePR($owner: String!, $name: String!, $number: Int!) {
       } }
       lastCommit: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
         __typename
-        ... on CheckRun { databaseId name status conclusion startedAt completedAt detailsUrl url title checkSuite { app { slug } } }
+        ... on CheckRun { databaseId name status conclusion startedAt completedAt detailsUrl url title checkSuite { app { slug databaseId } } }
         ... on StatusContext { context state description targetUrl }
       } } } } } }
     }
@@ -322,7 +322,7 @@ type PRData = {
               contexts: {
                 pageInfo?: { hasNextPage: boolean };
                 nodes: Array<
-                  | { __typename: "CheckRun"; databaseId: number; name: string; status: string; conclusion: string | null; startedAt: string | null; completedAt: string | null; detailsUrl: string | null; url: string | null; title: string | null; checkSuite: { app: { slug: string } | null } | null }
+                  | { __typename: "CheckRun"; databaseId: number; name: string; status: string; conclusion: string | null; startedAt: string | null; completedAt: string | null; detailsUrl: string | null; url: string | null; title: string | null; checkSuite: { app: { slug: string; databaseId?: number | null } | null } | null }
                   | { __typename: "StatusContext"; context: string; state: string; description: string | null; targetUrl: string | null }
                 >;
               };
@@ -424,7 +424,7 @@ export async function fetchPRGraphQL(octokit: Octokit, repo: Repo, number: numbe
               output: { title: c.title },
               html_url: c.url,
               details_url: c.detailsUrl,
-              app: c.checkSuite?.app ?? null,
+              app: c.checkSuite?.app ? { slug: c.checkSuite.app.slug, id: c.checkSuite.app.databaseId ?? null } : null,
             },
           ]
         : [],

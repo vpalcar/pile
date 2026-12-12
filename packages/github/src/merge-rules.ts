@@ -1,5 +1,5 @@
-import type { RequiredSummary } from "./required-checks.js";
-import { getPRStatus, type PullRequest } from "./types.js";
+import { requiredSummary, type RequiredChecks, type RequiredSummary } from "./required-checks.js";
+import { getPRStatus, type CheckStatus, type PullRequest } from "./types.js";
 
 /** Why a PR can't be merged right now. */
 export interface BlockingReason {
@@ -28,8 +28,8 @@ export interface MergeSignals {
 /**
  * The reasons pile won't merge a PR: a draft, checks failing or still running,
  * changes requested, or GitHub saying it can't be merged. Shared by `pile merge` and
- * the review app. The app passes the trunk's required checks, so only those block
- * there; `pile merge` doesn't yet, and every check counts.
+ * the review app: both pass the checks judged by the required ones of the branch the
+ * stack lands on (see judgeChecks), so only those block, as on GitHub.
  */
 export function blockingReasons(pr: MergeSignals): BlockingReason[] {
   const reasons: BlockingReason[] = [];
@@ -68,7 +68,7 @@ const plural = (items: unknown[], word: string) => (items.length === 1 ? word : 
  * What doesn't block a merge but is worth saying before one: checks that failed without
  * being required (GitHub merges anyway).
  */
-export function mergeWarnings(pr: MergeSignals): string[] {
+export function mergeWarnings(pr: Pick<MergeSignals, "checks">): string[] {
   const required = pr.checks.required;
   if (!required) return [];
   const failed = required.optionalFailing ?? Math.max(0, pr.checks.failed - required.failing.length);
@@ -78,11 +78,40 @@ export function mergeWarnings(pr: MergeSignals): string[] {
   ];
 }
 
-/** The merge rules for a PR fetched with its checks and reviews. */
-export const getBlockingReasons = (pr: PullRequest): BlockingReason[] =>
+/**
+ * A PR's checks judged by the rules of the branch it lands on: by the required ones when
+ * those are known and require some, and every check was read (one not read would look
+ * "not reported"). Otherwise every check counts: never looser than GitHub where it can't
+ * be told. `onTrunk`: the PR is based on that branch (not on another PR of its stack).
+ */
+export function judgeChecks(checks: CheckStatus, required: RequiredChecks | null, onTrunk: boolean): MergeSignals["checks"] {
+  const judged = !!required?.size && checks.complete !== false && !!checks.named;
+  return { ...checks, required: judged ? requiredSummary(checks.named!, required!, onTrunk) : null };
+}
+
+/**
+ * Why a stack merged PR by PR (not a GitHub stack) can't go: a PR above the bottom whose
+ * required checks never ran (CI only for PRs into the trunk, say) is moved onto the trunk
+ * and merged at once, and GitHub refuses it while they're expected, with the PRs below
+ * already merged.
+ */
+export const notRunReason = (unreported: string[]): string =>
+  `Required ${plural(unreported, "check")} not run yet: ${unreported.join(", ")} (merge from the bottom, one PR at a time)`;
+
+/**
+ * Why a PR in a stack merge whose checks couldn't all be read (rules known) can't go: see
+ * judgeChecks. A read that failed may pass next time; one GitHub refused (a token without
+ * Checks access) won't, and a PR on its own is still judged by GitHub's merge state.
+ */
+const UNREAD_CHECKS = "Couldn't read every check; try again in a moment";
+const DENIED_CHECKS = "This token can't read the checks (no access to check runs or commit statuses), so the stack can't be judged: merge one PR at a time, or on GitHub";
+export const unreadReason = (denied: boolean | undefined): string => (denied ? DENIED_CHECKS : UNREAD_CHECKS);
+
+/** The merge rules for a PR fetched with its checks and reviews; its checks as judged (see judgeChecks), or every check counting. */
+export const getBlockingReasons = (pr: PullRequest, checks: MergeSignals["checks"] = pr.checks): BlockingReason[] =>
   blockingReasons({
     draft: pr.draft,
-    checks: pr.checks,
+    checks,
     changesRequested: getPRStatus(pr) === "changes_requested",
     mergeable: pr.mergeable,
     mergeableState: pr.mergeable_state,

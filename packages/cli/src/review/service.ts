@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import type { Octokit } from "@octokit/rest";
 import { mapLimit, NotesBusyError, type PileInstance } from "@pile/core";
-import { AUTO_MERGE_OFF, blockingReasons, disableAutoMerge, enableAutoMerge, fetchRequiredChecks, isGraphQLUnavailable, mergeWarnings, PileGitHubError, type GitHubInstance, type MergeSignals } from "@pile/github";
+import { asOnTrunk, AUTO_MERGE_OFF, blockingReasons, disableAutoMerge, enableAutoMerge, fetchRequiredChecks, isGraphQLUnavailable, isRequired, mergeWarnings, notRunReason, unreadReason, type RequiredChecks, PileGitHubError, type GitHubInstance, type MergeSignals } from "@pile/github";
 import type {
   AutoMerge,
   Detail,
@@ -22,6 +22,7 @@ import type {
   ReviewRequest,
   Session,
   ChecksSummary,
+  CheckRun,
   StackEntry,
   StackPosition,
 } from "@pile/review-web/api";
@@ -79,6 +80,8 @@ const RETRY_FAILED_MS = 30_000;
 const AWAIT_REQUIRED_MS = 15 * 60_000;
 /** ...and after that, how often. */
 const SLOW_RECHECK_MS = 5 * 60_000;
+/** How many branches' rules the inbox reads to judge its rows (the default branch, release branches). */
+const MAX_LANDINGS = 8;
 /** How long a read of a branch's rules is waited on. */
 const RULES_TIMEOUT_MS = 5_000;
 /** How long a read still on its way is shared before another is started. */
@@ -138,7 +141,7 @@ export class ReviewService {
   /** When each branch's rules last failed to read (not waited on again for a while). */
   private rulesFailedAt = new Map<string, number>();
   /** Each branch's rules as last read (stand in while a re-read fails). */
-  private lastRules = new Map<string, Set<string> | null>();
+  private lastRules = new Map<string, RequiredChecks | null>();
   /** The nodes behind those: reviews and check counts for others' stack entries. */
   private stackNodes = new Map<number, InboxNode>();
   private memo = new Map<string, { at: number; value: Promise<unknown>; pending?: boolean }>();
@@ -648,6 +651,10 @@ export class ReviewService {
     // The full pass already has everything the quick list has, so it replaces it.
     // (Both lists come through the newest states known: see writes.ts.)
     const prsP = enrich && this.graphql() && !this.searchUnreliable ? this.fullInboxGraphQL().catch(sharedList) : sharedList();
+    // (The trunk's rules are read alongside the list, not after it: a first inbox doesn't
+    // wait on one read after the other. Usually pile's trunk is the default branch the
+    // rows are judged by; when it isn't, this read is spare, and kept a few minutes.)
+    if (enrich && this.octokit) void this.requiredRules(this.pile.stack.getTrunk());
     const [prs, refs, currentBranch] = await Promise.all([prsP, this.pile.git.getRefs(), this.pile.git.getCurrentBranch()]);
     // (A fallback to the PR list after the full pass failed is asked for later.)
     const answered = Date.now();
@@ -664,10 +671,11 @@ export class ReviewService {
         this.reviewRequested.has(pr.number) ||
         (pr.requested_teams ?? []).some((t) => teams.has(t.slug)));
     const yours = (pr: ListedPR) => !!viewer && (pr.user?.login === viewer.login || requestedFromYou(pr));
-    // Rows are judged by the default branch's rules when their stack can be followed
-    // down to it through the listed PRs (this repo's, not forks'). Otherwise (a release
-    // branch, or a stack on a teammate's PR the inbox doesn't list) the inbox can't
-    // tell where it lands, and every check counts: stricter than its page, never looser.
+    // Rows are judged by the rules of the branch their stack lands on, followed down
+    // through the listed PRs (this repo's, not forks'): the default branch, or another
+    // one (a release branch), as their pages are. A stack on a teammate's PR the inbox
+    // doesn't list stops at that PR's branch, which usually requires nothing: then every
+    // check counts, stricter than its page, never looser.
     const defaultBranch = prs[0]?.base.repo.default_branch ?? this.pile.stack.getTrunk();
     const byHead = new Map(prs.filter((p) => !fromFork(p)).map((p) => [p.head.ref, p]));
     const landsOn = (pr: ListedPR) => {
@@ -676,8 +684,12 @@ export class ReviewService {
       return base;
     };
     const enriching = enrich || fromGraphQL;
-    const defaultRules = enriching && this.octokit && prs.some((p) => yours(p) && landsOn(p) === defaultBranch) ? await this.requiredRules(defaultBranch) : null;
-    const rulesFor = (pr: ListedPR) => (landsOn(pr) === defaultBranch ? defaultRules : null);
+    // (A few branches at most: each read is kept a few minutes. Past that, every check counts.)
+    const landings = enriching && this.octokit
+      ? [...new Set(prs.filter(yours).map(landsOn))].sort((a, b) => Number(b === defaultBranch) - Number(a === defaultBranch)).slice(0, MAX_LANDINGS)
+      : [];
+    const rulesByBranch = new Map(await Promise.all(landings.map(async (branch) => [branch, await this.requiredRules(branch)] as const)));
+    const rulesFor = (pr: ListedPR) => rulesByBranch.get(landsOn(pr)) ?? null;
     const prItems =
       enrich || fromGraphQL
         ? await mapPRs(prs, async (pr) =>
@@ -753,17 +765,17 @@ export class ReviewService {
     viewer: string | null,
     refs: Awaited<ReturnType<PileInstance["git"]["getRefs"]>>,
     currentBranch: string,
-    rules: Set<string> | null = null,
+    rules: RequiredChecks | null = null,
     trunk: string = pr.base.repo.default_branch,
   ): Promise<InboxItem> {
     // (None required: every check counts, as on PR pages.)
     const required = rules?.size ? rules : null;
     // (Which rules it was judged by is part of it: a row judged without them is redone.)
-    const version = `${pr.updated_at}/${pr.head.sha}/${(pr.requested_reviewers ?? []).map((u) => u?.login).join(",")}/${required ? [...required].sort().join(",") : "-"}`;
+    const version = `${pr.updated_at}/${pr.head.sha}/${(pr.requested_reviewers ?? []).map((u) => u?.login).join(",")}/${required ? rulesKey(required) : "-"}`;
     const node = this.inboxNodes.get(pr.number);
     if (node) {
       // Everything came with the inbox query.
-      return {
+      return this.stackedRow(pr, {
         ...this.basicPRItem(pr),
         additions: node.additions ?? null,
         deletions: node.deletions ?? null,
@@ -771,7 +783,7 @@ export class ReviewService {
         reviewDecision: decisionFor(reviewsFromNode(node), pr, viewer),
         checks: await this.namedInboxChecks(pr, inboxChecks(checksFromNode(node), node, rules, trunk), required, trunk, node.mergeStateStatus),
         local: await localState(this.pile, pr.head.ref, refs, currentBranch),
-      };
+      });
     }
     const known = this.enriched.get(pr.number);
     let item: InboxItem;
@@ -787,12 +799,15 @@ export class ReviewService {
     } else if (known?.version === version) {
       const read = await this.readChecks(pr.head.sha);
       incomplete = !read.complete;
-      const checks = summarizeChecks(read.checks, read.complete ? required : null, pr.base.ref === trunk);
+      const checks = unreadIf(!read.complete && rules?.size !== 0, summarizeChecks(read.checks, read.complete ? required : null, pr.base.ref === trunk));
       item = { ...known.item, ...autoMergeFlag(pr), checks, local: await localState(this.pile, pr.head.ref, refs, currentBranch) };
     } else {
       item = await this.prItem(pr, viewer, refs, currentBranch, required, trunk);
       incomplete = !(await this.readChecks(pr.head.sha)).complete; // (prItem's read, shared)
     }
+    // (In a GitHub stack, required checks not reported are waited for: before the row is
+    // kept, so it's re-read for them like any other.)
+    item = await this.stackedRow(pr, item);
     // Running checks are re-read once a minute. A required check that hasn't reported
     // is too for a while after the PR last changed, then every few minutes: one queued a
     // long time still shows when it runs, and one GitHub keeps "expected" for good (a
@@ -807,38 +822,58 @@ export class ReviewService {
   }
 
   /**
+   * A row off the trunk whose required checks never reported (CI that runs only for PRs
+   * into the trunk). In a GitHub stack, GitHub judges it by the trunk's rules where it
+   * sits, so they're "Expected" and waited for, as on its page; otherwise they run once
+   * it's moved onto the trunk (a warning). Only such rows ask whether they're in one.
+   */
+  private async stackedRow(pr: ListedPR, item: InboxItem): Promise<InboxItem> {
+    const required = item.checks?.required;
+    if (!required?.unreported?.length) return item;
+    const native = await this.nativeStackFor(pr.number).catch(() => null);
+    return native ? { ...item, checks: { ...item.checks!, required: asOnTrunk(required) } } : item;
+  }
+
+  /**
    * A row GitHub's merge state couldn't settle (BLOCKED, say: needs a review, or waits
    * for a required check), under known rules: its checks read by name, as on its page
    * (ETag-cached reads).
    */
-  private async namedInboxChecks(pr: ListedPR, checks: ChecksSummary | null, required: Set<string> | null, trunk: string, mergeState?: string): Promise<ChecksSummary | null> {
+  private async namedInboxChecks(pr: ListedPR, checks: ChecksSummary | null, required: RequiredChecks | null, trunk: string, mergeState?: string): Promise<ChecksSummary | null> {
     if (!checks || !required) return checks;
     // (Kept a minute per head commit and rules: not re-read on every inbox build.)
-    const key = `${pr.number}:${pr.head.sha}:${[...required].sort().join(",")}:${pr.base.ref === trunk}`;
+    const key = `${pr.number}:${pr.head.sha}:${rulesKey(required)}:${pr.base.ref === trunk}`;
     const keep = (summary: ChecksSummary, fromState = false) => {
       this.namedChecks.delete(key); // (re-inserted: the oldest go first)
       this.namedChecks.set(key, { at: Date.now(), summary, fromState });
       if (this.namedChecks.size > 500) this.namedChecks.delete(this.namedChecks.keys().next().value!);
       return summary;
     };
-    // GitHub's merge state settled it (every required check passed): that's kept too, so a
-    // build where it no longer says (a draft, say) doesn't take a row back to a summary
-    // read while they ran.
-    if (checks.required) return keep(checks, true);
+    // GitHub's merge state settled it (every required check passed). Its optional failures
+    // are counted by run; read by name, as on its page, only where that can differ (two or
+    // more failing). Kept too, so a build where it no longer says (a draft, say) doesn't take
+    // a row back to a summary read while they ran.
+    const settled = !!checks.required;
+    const settle = (summary: ChecksSummary) => (checks.required && summary.required ? { ...checks, required: { ...checks.required, optionalFailing: summary.required.optionalFailing } } : summary);
+    if (settled && checks.failed < 2) return keep(checks, true);
     // (Nothing failing or running isn't enough: a required check may not have started.)
     const kept = this.namedChecks.get(key);
+    const fresh = !!kept && Date.now() - kept.at < PENDING_CHECKS_MS;
     // (What the merge state said stands while it says nothing: a draft, or not worked out.
     // Once it says blocked, a required check is waiting again, re-run say: read them.)
     const silent = !mergeState || mergeState === "DRAFT" || mergeState === "UNKNOWN";
-    if (kept && Date.now() - kept.at < PENDING_CHECKS_MS && (!kept.fromState || silent)) return kept.summary;
+    if (fresh && settled) return settle(kept!.summary);
+    if (fresh && (!kept!.fromState || silent)) return kept!.summary;
     // (Passed, by the merge state, and now blocked: a read shared from moments ago may be
     // from before that. Rare: read anew.)
-    if (kept?.fromState && !silent && Date.now() - kept.at < PENDING_CHECKS_MS) this.recentReads.delete(`checks/${pr.head.sha}`);
+    if (fresh && kept!.fromState && !silent) this.recentReads.delete(`checks/${pr.head.sha}`);
     // (None reported yet is an answer too: the required ones are waited for.)
-    // (A read that failed: GitHub's counts as they were, unjudged and not kept.)
+    // (A read that failed: GitHub's counts as they were, unjudged and not kept; unless the
+    // merge state settled it, never "ready" while the rules may require some.)
     const named = await this.getNamedChecks(pr.head.sha).catch(() => null);
-    if (!named) return checks;
-    return keep(summarizeChecks(named, required, pr.base.ref === trunk));
+    if (!named) return settled ? checks : { ...checks, unread: true };
+    const read = summarizeChecks(named, required, pr.base.ref === trunk);
+    return settled ? keep(settle(read), true) : keep(read);
   }
 
   private async prItem(
@@ -846,7 +881,7 @@ export class ReviewService {
     viewer: string | null,
     refs: Awaited<ReturnType<PileInstance["git"]["getRefs"]>>,
     currentBranch: string,
-    required: Set<string> | null,
+    required: RequiredChecks | null,
     trunk: string,
   ): Promise<InboxItem> {
     const [full, reviews, read, local] = await Promise.all([
@@ -868,7 +903,7 @@ export class ReviewService {
       deletions: full.deletions,
       reviewDecision: decisionFor(reviews, pr, viewer),
       // (Not every check read: unjudged, every check counting.)
-      checks: summarizeChecks(read.checks, read.complete ? required : null, pr.base.ref === trunk),
+      checks: unreadIf(!read.complete && !!required, summarizeChecks(read.checks, read.complete ? required : null, pr.base.ref === trunk)),
       stack: full.stack ? { index: full.stack.position, size: full.stack.size, nativeStack: full.stack.number } : null,
       local,
       url: pr.html_url,
@@ -995,7 +1030,7 @@ export class ReviewService {
 
     const pr = await prPromise;
     const [files, reviews, inline, read] = await Promise.all([filesP, reviewsP, inlineP, this.readChecks(pr.head.sha)]);
-    return this.buildDetail(number, pr, { files, reviews, inline, checks: read.checks, checksComplete: read.complete, parts: partsP, context: contextP, readAt });
+    return this.buildDetail(number, pr, { files, reviews, inline, checks: read.checks, checksComplete: read.complete, parts: partsP, context: contextP, readAt, checksDenied: read.denied });
   }
 
   /** A PR page from one GraphQL query plus the files (REST: GraphQL has no patches). */
@@ -1027,6 +1062,7 @@ export class ReviewService {
       inline: data.inline,
       checks: !rest ? data.checks : rest.complete ? rest.checks : data.checks,
       checksComplete: !rest || rest.complete,
+      checksDenied: !!rest?.denied,
       parts: Promise.resolve([data.comments, data.commits]) as unknown as ReturnType<typeof fetchTimelineParts>,
       context: contextP,
       readAt,
@@ -1046,6 +1082,8 @@ export class ReviewService {
       checks: Awaited<ReturnType<typeof fetchChecks>>;
       /** False when not every check could be read: then every check counts, unjudged. */
       checksComplete: boolean;
+      /** ...because GitHub refused the token (no Checks access): reading again won't help. */
+      checksDenied?: boolean;
       parts: ReturnType<typeof fetchTimelineParts>;
       context: Promise<[Awaited<ReturnType<ReviewService["viewer"]>>, Awaited<ReturnType<PileInstance["git"]["getRefs"]>>, string]>;
       /** When the PR was asked for (see AutoMergeSeen). */
@@ -1065,16 +1103,30 @@ export class ReviewService {
     // at all: its own base, a release branch say.)
     const landsOn = landing(stack, pr.head.ref, pr.base.repo.default_branch) ?? (stack.length ? pr.base.repo.default_branch : pr.base.ref);
     // (Not every check read: one missing would look "not reported"; every check counts.)
-    const required = got.checksComplete ? await this.requiredChecks(landsOn) : null;
-    const onTrunk = pr.base.ref === landsOn;
-    const checks = required ? got.checks.map((c) => ({ ...c, required: required.has(c.name) })) : got.checks;
+    // (Read once: none required (empty) and unknown (null) differ for unread checks below.)
+    const rules = await this.requiredRules(landsOn);
+    const required = got.checksComplete && rules?.size ? rules : null;
+    // (In a GitHub stack, GitHub judges every PR by the rules of the branch the stack lands
+    // on, where it sits: a required check its CI never ran is "Expected" there too.)
+    const onTrunk = pr.base.ref === landsOn || !!pr.stack;
+    const reported = required ? got.checks.map((c) => ({ ...c, required: isRequired(c, required) })) : got.checks;
+    const checksSummary = unreadIf(!got.checksComplete && rules?.size !== 0, summarizeChecks(reported, required, onTrunk));
+    // Required checks that haven't reported are listed too, as GitHub lists them: waited
+    // for ("Expected"), or, off the trunk, to run once it's there.
+    const expected = (names: string[] | undefined, state: CheckRun["state"], summary: string): CheckRun[] =>
+      (names ?? []).map((name) => ({ name, state, summary, url: null, durationSeconds: null, jobId: null, required: true, expected: true }));
+    const checks = [
+      ...reported,
+      ...expected(checksSummary.required?.waiting.filter((name) => !reported.some((c) => c.required && c.name === name)), "pending", "Expected: waiting for it to be reported"),
+      ...expected(checksSummary.required?.unreported, "none", "Not run here: it runs once the PR is on the trunk"),
+    ];
     const [timeline, local] = await Promise.all([
       fetchTimeline(got.parts, reviews, inline),
       localState(this.pile, pr.head.ref, refs, currentBranch),
     ]);
     const state = prState(pr);
     const open = state === "open" || state === "draft";
-    const merge = open ? await this.mergeInfo(pr, reviews, summarizeChecks(checks, required, onTrunk), stack, landsOn) : null;
+    const merge = open ? await this.mergeInfo(pr, reviews, checksSummary, stack, landsOn, !got.checksComplete && rules?.size !== 0 ? (got.checksDenied ? "denied" : "failed") : null) : null;
     const autoMergeRead = open ? { read: autoMergeOf(pr), at: { asked: got.readAt, answered } } : null;
 
     const built: Detail = {
@@ -1100,7 +1152,7 @@ export class ReviewService {
       timeline,
       inlineComments: inline,
       checks,
-      checksSummary: summarizeChecks(checks, required, onTrunk),
+      checksSummary,
       reviewers: reviewerStates(reviews, (pr.requested_reviewers ?? []) as Array<{ login: string; avatar_url?: string }>, (pr.requested_teams ?? []) as Array<{ slug: string; name: string }>, pr.user?.login),
       labels: (pr.labels ?? []).map((l) => ({ name: l.name ?? "", color: l.color ?? "888888" })),
       assignees: (pr.assignees ?? []).map((a) => person(a)!),
@@ -1152,6 +1204,8 @@ export class ReviewService {
     }
     // The branch the stack lands on (usually the default one): its rules count.
     const trunk = landing(entries, pr.head.ref, pr.base.repo.default_branch) ?? pr.base.repo.default_branch;
+    // (A GitHub stack, which stackEntries found: GitHub judges each PR as if on the trunk.)
+    const native = !!pr.stack;
     // A stack merge lands every PR on the trunk, so each must meet the trunk's review
     // rule, even while GitHub judges the upper ones against their (unprotected) bases.
     const trunkReview = trunkNeedsReview([...byNumber.values()], trunk);
@@ -1163,7 +1217,8 @@ export class ReviewService {
     // A stack merge lands every PR on the trunk, so each entry's checks are judged by the
     // trunk's required ones. Telling them apart needs check names, which the inbox's
     // counts don't have: those entries read their checks (ETag-cached) when any are required.
-    const required = await this.requiredChecks(trunk);
+    const rulesRead = await this.requiredRules(trunk);
+    const required = rulesRead?.size ? rulesRead : null;
     const entrySignals = (listed: ListedPR | FullPR, checks: ChecksSummary, changes: boolean, decision: InboxItem["reviewDecision"]): MergeSignals => ({
       draft: !!listed.draft,
       checks,
@@ -1200,14 +1255,16 @@ export class ReviewService {
       ]);
       // (Not all read: the inbox query's counts if it has the PR, else what was read,
       // with every check counting: unjudged either way.)
-      const onTrunk = listed.base.ref === trunk;
+      const onTrunk = listed.base.ref === trunk || native;
       const summary = !checks ? null : checks.complete ? summarizeChecks(checks.checks, required, onTrunk) : ((node && checksFromNode(node)) ?? summarizeChecks(checks.checks, null, onTrunk));
       const decision = reviews ? decisionFor(reviews as Parameters<typeof decisionFor>[0], listed, viewer?.login ?? null) : entry.reviewDecision;
       const changes = !!reviews && changesRequested(reviews as Parameters<typeof changesRequested>[0]);
       const signals = entrySignals(listed, summary ?? { state: "pending", total: 0, passed: 0, failed: 0, pending: 0 }, changes, decision);
       // (Rules known but not every check read: whether its required ones ran can't be
       // told, and a stack merge that finds out halfway leaves the stack half merged.)
-      const unread = !!checks && !checks.complete && !!required?.size ? ["Couldn't read every check; try again in a moment"] : [];
+      // (Rules unknown too: a required check may be among those not read. None required: no.)
+      // (A GitHub stack is merged at once, by GitHub: it can't stop halfway.)
+      const unread = !!checks && !checks.complete && !native && rulesRead?.size !== 0 ? [unreadReason(checks.denied)] : [];
       return { ...entry, checks: summary, reviewDecision: decision, blockers: [...blockingReasons(signals).map((r) => r.message), ...unread], warnings: mergeWarnings(signals) };
     });
   }
@@ -1232,17 +1289,8 @@ export class ReviewService {
     });
   }
 
-  /**
-   * The checks a branch's rules require, to judge PRs by: null when unknown, or when it
-   * requires none (an unprotected trunk: every check counts, as before, rather than
-   * merging red CI because nothing says not to). A failed read isn't kept (tried again).
-   */
-  private requiredChecks(trunk: string): Promise<Set<string> | null> {
-    return this.requiredRules(trunk).then((required) => (required?.size ? required : null));
-  }
-
   /** What a branch's rules require, as read: none (empty), or null when unknown. */
-  private requiredRules(trunk: string): Promise<Set<string> | null> {
+  private requiredRules(trunk: string): Promise<RequiredChecks | null> {
     // (A read that failed moments ago isn't waited on again: unknown for now.)
     // (While reads fail, the rules last read stand: a blip doesn't flip every row to
     // "every check counts" and back. Never read: unknown.)
@@ -1562,7 +1610,7 @@ export class ReviewService {
   }
 
   /** What merging this PR alone, or its stack up to it, would take. */
-  private async mergeInfo(pr: FullPR, reviews: Awaited<ReturnType<typeof fetchReviews>>, checks: ChecksSummary, stack: StackEntry[], trunk: string): Promise<MergeInfo> {
+  private async mergeInfo(pr: FullPR, reviews: Awaited<ReturnType<typeof fetchReviews>>, checks: ChecksSummary, stack: StackEntry[], trunk: string, unread: "failed" | "denied" | null = null): Promise<MergeInfo> {
     const signals: MergeSignals = {
       draft: !!pr.draft,
       checks,
@@ -1580,8 +1628,7 @@ export class ReviewService {
     const below = ancestors(stack).filter((e) => e.state === "open" || e.state === "draft");
     // Merged one by one (not a GitHub stack), each PR above is moved onto the trunk and
     // merged at once: GitHub refuses it while required checks it never ran are expected.
-    const unrun = (name: string, unreported: string[] | undefined) =>
-      unreported?.length ? [`${name}: Required ${unreported.length === 1 ? "check" : "checks"} not run yet: ${unreported.join(", ")} (merge from the bottom, one PR at a time)`] : [];
+    const unrun = (name: string, unreported: string[] | undefined) => (unreported?.length ? [`${name}: ${notRunReason(unreported)}`] : []);
     const notRun = pr.stack ? [] : [...below.flatMap((e) => unrun(entryName(e), e.checks?.required?.unreported)), ...unrun(`#${pr.number}`, checks.required?.unreported)];
     return {
       method: this.pile.state.getConfig()?.mergeMethod ?? "squash",
@@ -1593,7 +1640,15 @@ export class ReviewService {
         below.length > 0
           ? {
               count: below.length + 1,
-              blockers: [...below.flatMap((e) => (e.blockers ?? []).map((b) => `${entryName(e)}: ${b}`)), ...own.map((b) => `#${pr.number}: ${b}`), ...notRun],
+              // (This PR's checks not all read, the rules known: as for the PRs below, whether its
+              // required ones ran can't be told, and GitHub refusing it would stop the merge
+              // with those below already merged. On its own, GitHub's merge state covers it.)
+              blockers: [
+                ...below.flatMap((e) => (e.blockers ?? []).map((b) => `${entryName(e)}: ${b}`)),
+                ...own.map((b) => `#${pr.number}: ${b}`),
+                ...notRun,
+                ...(unread && !pr.stack ? [`#${pr.number}: ${unreadReason(unread === "denied")}`] : []),
+              ],
               warnings: [...below.flatMap((e) => (e.warnings ?? []).map((w) => `${entryName(e)}: ${w}`)), ...ownWarnings.map((w) => `#${pr.number}: ${w}`)],
             }
           : null,
@@ -2217,6 +2272,12 @@ function changesRequested(reviews: Array<{ user: { login: string } | null; state
  */
 const linesOf = (text: string, fromGit: boolean) => (text === "" ? [] : (fromGit ? text.replace(/\r$/, "") : text.replace(/\r?\n$/, "")).split("\n"));
 
+/** A summary marked unread (see ChecksSummary.unread) when `unread`. */
+const unreadIf = (unread: boolean, summary: ChecksSummary): ChecksSummary => (unread ? { ...summary, unread: true } : summary);
+
+/** The rules, as part of a cache key: names, and the app each must come from. */
+const rulesKey = (required: RequiredChecks) => [...required].sort().map((name) => `${name}${required.apps?.has(name) ? `@${required.apps.get(name)}` : ""}`).join(",");
+
 /** Whether a PR comes from a fork (its head branch isn't this repo's). */
 const fromFork = (pr: ListedPR) => {
   const head = pr.head as { fork?: boolean; repo?: { full_name?: string } | null };
@@ -2247,7 +2308,7 @@ const entryName = (e: StackEntry) => (e.ref.kind === "pr" ? `#${e.ref.number}` :
  * can tell (it has counts, not names): nothing required, or GitHub's own merge state for
  * a PR on the trunk (CLEAN, UNSTABLE or HAS_HOOKS: every required check passed).
  */
-function inboxChecks(summary: ChecksSummary | null, node: InboxNode, required: Set<string> | null, trunk: string): ChecksSummary | null {
+function inboxChecks(summary: ChecksSummary | null, node: InboxNode, required: RequiredChecks | null, trunk: string): ChecksSummary | null {
   if (!summary) return summary;
   // (Only when the rules are known to require some: on an unprotected trunk, or when
   // they can't be read, GitHub says UNSTABLE for any failing check.)

@@ -75,6 +75,11 @@ export interface ChecksSummary {
    * running or not reported yet. Absent when not known: then every check counts.
    */
   required?: { failing: string[]; waiting: string[]; unreported?: string[]; optionalFailing?: number } | null;
+  /**
+   * Not every check could be read while the rules require some: whether the required
+   * ones passed isn't known (GitHub may be waiting for one). Never "ready" then.
+   */
+  unread?: boolean;
 }
 
 export interface StackPosition {
@@ -165,8 +170,12 @@ export interface CheckRun {
   durationSeconds: number | null;
   /** GitHub Actions job behind this check, when it can be re-run from here. */
   jobId: number | null;
+  /** The app that reported it (check runs): the rules may require a check from one app. */
+  app?: number;
   /** The trunk requires it to pass before merging (absent when that isn't known). */
   required?: boolean;
+  /** Required, but not reported (GitHub's "Expected"): listed so the page shows what it waits for. */
+  expected?: boolean;
 }
 
 export interface ReviewerState {

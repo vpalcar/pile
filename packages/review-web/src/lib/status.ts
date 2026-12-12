@@ -42,6 +42,8 @@ export function readiness({ state, decision, checks, unpushed }: Signals): Readi
   }
   if (decision === "changes_requested") return { label: "Changes requested", detail: "A reviewer asked for changes.", tone: "red", rank: 1 };
   if (decision === "approved") {
+    // (Checks not all read, the rules requiring some: whether it can merge isn't known.)
+    if (checks?.unread) return { label: "Approved", detail: "Approved; its checks couldn't all be read, so whether the required ones passed isn't known.", tone: "green", rank: 3 };
     // (Off the trunk with required checks that only run there: not mergeable on its own,
     // and the stack merge waits for them; the PR below goes first.)
     if (checks?.required?.unreported?.length && blocking !== "pending")

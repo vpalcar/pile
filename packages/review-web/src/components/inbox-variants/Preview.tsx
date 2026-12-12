@@ -32,7 +32,8 @@ export function PreviewPanel({ item, className }: { item: InboxItem | undefined;
 
   // The inbox row is there straight away; the page's own answer replaces it when it lands.
   const status = detail ? detailReadiness(detail) : itemReadiness(item);
-  const checks = detail?.checks ?? [];
+  // (Not the required checks listed as "expected": they haven't run.)
+  const checks = (detail?.checks ?? []).filter((c) => !c.expected);
   const people = detail?.reviewers ?? [];
   const latest = detail?.timeline.at(-1);
   return (
@@ -73,7 +74,7 @@ export function PreviewPanel({ item, className }: { item: InboxItem | undefined;
             {checks.length > 0 && (
               <Section title="Checks" note={`${detail.checksSummary?.passed ?? 0} of ${checks.length} passed`}>
                 {checks.slice(0, 6).map((c) => (
-                  <div key={c.name} className="flex items-center gap-2 text-[12.5px] text-fg-2">
+                  <div key={`${c.name}/${c.app ?? ""}`} className="flex items-center gap-2 text-[12.5px] text-fg-2">
                     <CheckIcon state={c.state} size={13} />
                     <span className="truncate">{c.name}</span>
                   </div>

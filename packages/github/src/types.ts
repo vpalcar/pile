@@ -1,3 +1,4 @@
+import type { NamedCheck } from "./required-checks.js";
 import type { Octokit } from "@octokit/rest";
 
 export interface GitHubConfig {
@@ -88,6 +89,12 @@ export interface CheckStatus {
   passed: number;
   failed: number;
   pending: number;
+  /** Each check by name, to judge against the required ones (absent: not read). */
+  named?: NamedCheck[];
+  /** False when not every check could be read (no access, a page failed): then what was read is all there is to go on. */
+  complete?: boolean;
+  /** Not read because GitHub refused the token (no Checks access): trying again won't help. */
+  denied?: boolean;
 }
 
 export interface CreatePRParams {
