@@ -7,7 +7,7 @@ import { AttachButton, ACCEPT } from "./Attachments";
 import { Markdown } from "./Markdown";
 import { Button, cx, useToast } from "./ui";
 
-export type SaveState = "saved" | "saving" | "unsaved" | "failed" | "conflict";
+export type SaveState = "saved" | "saving" | "unsaved" | "failed" | "conflict" | "kept";
 
 /** How long typing pauses before the draft is saved. */
 const AUTOSAVE_MS = 600;
@@ -25,10 +25,10 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const [uploading, setUploading] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  /** Another tab or window saved this draft since this one loaded it: nothing is saved until the user picks a version. */
-  /** Why this tab's text isn't saved: another tab saved over it ("changed"), or it couldn't be saved when the tab last left ("unsaved"). */
+  /** Why this tab's text isn't saved (nothing is, until the user picks a version): another tab saved over it ("changed"), or it couldn't be saved when the tab last left ("unsaved"). */
   const [conflict, setConflict] = useState<false | "changed" | "unsaved">(false);
   const conflicted = useRef(false);
+  const conflictWhy = useRef<"changed" | "unsaved">("changed");
   const input = useRef<HTMLTextAreaElement>(null);
   const toastNow = useToast();
   // (Read through refs so the flush below stays the same function: it runs when the page closes.)
@@ -107,8 +107,9 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           setText(kept.body);
           failed.current = true;
           conflicted.current = true;
+          conflictWhy.current = kept.why;
           setConflict(kept.why);
-          stateRef.current("conflict");
+          stateRef.current(kept.why === "unsaved" ? "kept" : "conflict");
         } else if (kept) unstash(kept);
         setLoaded(true);
       })
@@ -149,6 +150,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           failed.current = true;
           if (error instanceof RequestError && error.status === 409) {
             conflicted.current = true;
+            conflictWhy.current = "changed";
             setConflict("changed");
             stateRef.current("conflict");
             return;
@@ -173,7 +175,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const change = (next: { title?: string; body?: string }) => {
     latest.current = { ...latest.current, ...next };
     // (Nothing is saved until the conflict is settled: it keeps saying so.)
-    stateRef.current(conflicted.current ? "conflict" : "unsaved");
+    stateRef.current(conflicted.current ? (conflictWhy.current === "unsaved" ? "kept" : "conflict") : "unsaved");
     if (timer.current) clearTimeout(timer.current);
     // (Not mid-upload: the body holds a placeholder until the file is in.)
     timer.current = setTimeout(() => void flush(), AUTOSAVE_MS);
@@ -184,7 +186,9 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
     const before = latest.current.body;
     const body = typeof update === "function" ? update(before) : update;
     const el = input.current;
-    cursor.current = typeof update === "function" && el && document.activeElement === el ? cursorAfter(before, body, el.selectionStart, el.selectionEnd) : null;
+    // (From a position still waiting to be shown, if there is one: the textarea doesn't have it yet.)
+    const [start, end] = cursor.current ?? (el ? [el.selectionStart, el.selectionEnd] : [0, 0]);
+    cursor.current = typeof update === "function" && el && document.activeElement === el ? (cursorAfter(before, body, start, end) ?? cursor.current) : null;
     setText(body);
     change({ body });
   };
@@ -268,6 +272,10 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
 
   const add = useCallback(
     (files: FileList | File[]) => {
+      // Several files at once go in one after another at the cursor (it is read once: the
+      // textarea doesn't show the first placeholder yet when the second goes in).
+      const el = input.current;
+      let at: number | null = null;
       for (const file of Array.from(files)) {
         if (!ACCEPT.split(",").includes((file.name.match(/\.[^.]+$/)?.[0] ?? "").toLowerCase())) {
           toast(<span className="text-bad">{file.name} can't be attached: use PNG, JPEG, GIF, WebP, SVG, MP4, MOV or WebM</span>, { key: "attach" });
@@ -275,12 +283,12 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
         }
         // A placeholder at the cursor now, the real reference once the file is in.
         const mark = placeholder(file.name, ++seq.current);
-        const el = input.current;
         setBody((body) => {
-          const at = el && document.activeElement === el ? el.selectionStart : body.length;
-          const before = body.slice(0, at);
+          const from = at ?? (el && document.activeElement === el ? el.selectionStart : body.length);
+          const before = body.slice(0, from);
           const lead = before && !before.endsWith("\n") ? "\n" : "";
-          return `${before}${lead}${mark}\n${body.slice(at)}`;
+          at = from + lead.length + mark.length + 1;
+          return `${before}${lead}${mark}\n${body.slice(from)}`;
         });
         setUploading((n) => n + 1);
         uploads.current++;

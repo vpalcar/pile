@@ -1150,6 +1150,26 @@ await check("draft: attach a file (button, then paste), see it in the preview, a
   }, PIXEL.toString("base64"));
   await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 2);
   expect((await page.locator("[data-draft-body]").inputValue()).includes("(./pasted-2.png)"), "pasted file referenced");
+  // Two files pasted at once go in in order, and typing carries on after both.
+  await page.locator("[data-draft-body]").focus();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.evaluate((b64) => {
+    const data = new DataTransfer();
+    for (const name of ["one.png", "two.png"]) data.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name, { type: "image/png" }));
+    document.querySelector("[data-draft-body]").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, PIXEL.toString("base64"));
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 4);
+  await page.keyboard.type("after both");
+  const both = await page.locator("[data-draft-body]").inputValue();
+  expect(/one-3\.png\)\n?[\s\S]*two-4\.png\)\n?after both$/.test(both), JSON.stringify(both.slice(-80)));
+  // (Back to two files for the checks after this one.)
+  for (const name of ["one-3.png", "two-4.png"]) {
+    const chip = page.locator(`[data-attachment='${name}']`);
+    await chip.hover();
+    await chip.getByRole("button", { name: /Remove/ }).click();
+  }
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 2);
+  await page.locator("[data-draft-body]").fill((await page.locator("[data-draft-body]").inputValue()).replace(/after both$/, ""));
   await editor.locator("[data-attach-input]").setInputFiles([{ name: "notes.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(8) }]);
   await toast("can't be attached");
   await page.waitForSelector("[data-draft-state=saved]");

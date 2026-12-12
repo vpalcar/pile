@@ -124,15 +124,16 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
         let queue: QueueResult | null = null;
         if (github && pile.state.hasPendingOperations()) {
           setState("processing_queue");
+          const draftStore = new DraftStore(await pile.git.getRepoRoot());
           const processor = createQueueProcessor({
             prs: github.prs,
             cache: github.cache,
             maxRetries: 3,
+            ownsPR: (branch, number) => draftStore.submitted(branch)?.pr === number,
           });
 
           // A PR queued from a draft is finished from it as soon as it's open (its files, and
           // what changed since), before its op leaves the queue.
-          const draftStore = new DraftStore(await pile.git.getRepoRoot());
           const finished: NonNullable<QueueResult["drafts"]> = [];
           const queueProcessResult = await processor.process(
             pile.state.getPendingOps(),

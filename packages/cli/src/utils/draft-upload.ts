@@ -86,14 +86,15 @@ export async function finishDraft(
     number: number;
     repo: string;
     /** Finishing an earlier submit's PR: what that one got done, and whether the title was changed on GitHub since. */
-    resume?: { uploaded: boolean; titleChanged: boolean; openedWith: string };
+    resume?: { uploaded: boolean; titleChanged: boolean; openedWith: string; openedTitle?: string };
   } & DraftUploadDeps,
 ): Promise<DraftOutcome> {
   const { drafts, branch, seen, content, posted, number, resume } = options;
   const where = `the draft is kept in ${drafts.folder(branch)}`;
   const reasons: string[] = [];
   if (content.bodyFrom === "flag") reasons.push("--body was given, so its description wasn't used");
-  if (content.titleFrom === "flag" && seen.title.trim() && seen.title.trim() !== content.title) reasons.push("--title was given, so its title wasn't used");
+  // (Finishing an earlier PR, --title isn't applied: the title is the one it was opened with.)
+  if (content.titleFrom === "flag" && !resume && seen.title.trim() && seen.title.trim() !== content.title) reasons.push("--title was given, so its title wasn't used");
 
   if (content.bodyFrom === "template" && seen.assets.length > 0) {
     reasons.push(`its description was empty, so its ${seen.assets.length} ${plural(seen.assets.length, "file wasn't", "files weren't")} added`);
@@ -101,8 +102,10 @@ export async function finishDraft(
   // A queued PR was opened with the title of its day: the draft's may be newer, whatever
   // its description (not over a title someone changed on GitHub since).
   if (content.titleFrom === "draft" && content.title !== posted.title) {
-    if (resume?.titleChanged) reasons.push("the PR's title was changed on GitHub, so its title wasn't used");
-    else {
+    // (Renamed on GitHub: unspent only if the draft's title changed since the PR was opened with it.)
+    if (resume?.titleChanged) {
+      if (content.title !== resume.openedTitle) reasons.push("the PR's title was changed on GitHub, so the draft's new title wasn't used");
+    } else {
       try {
         await options.prs.update({ number, title: content.title });
       } catch (error) {
@@ -164,11 +167,6 @@ export async function finishQueuedDraft(
   const branch = payload.branch;
   if (!from || typeof branch !== "string" || !drafts.exists(branch)) return null;
   const queued = { title: String(payload.title ?? ""), body: String(payload.body ?? "") };
-  // A PR already open that says what the queue does is pile's own (an earlier try of this
-  // replay opened it); any other keeps its own description, as with \`pile submit\`.
-  if (pr.existed && (pr.title !== queued.title || (pr.body ?? "") !== queued.body)) {
-    return { branch, outcome: { used: false, kept: `#${pr.number} was already open for ${branch}, so the draft wasn't used; it is kept in ${drafts.folder(branch)}` } };
-  }
   const seen = drafts.get(branch);
   const content = chooseContent({
     draft: seen,
@@ -177,6 +175,18 @@ export async function finishQueuedDraft(
     template: from.bodyFrom === "template" ? queued.body : "",
     fallbackTitle: queued.title,
   });
+  if (pr.existed) {
+    // Pile's own, half finished by an earlier replay that was cut off: picked up from its note.
+    if (drafts.submitted(branch)?.pr === pr.number) {
+      const resumed = await resumeDraft({ ...options, branch, seen, content, pr });
+      if (resumed) return { branch, outcome: resumed };
+    }
+    // One that says what the queue does is pile's own too (an earlier try opened it); any
+    // other keeps its own description, as with \`pile submit\`.
+    if (pr.title !== queued.title || (pr.body ?? "") !== queued.body) {
+      return { branch, outcome: { used: false, kept: `#${pr.number} was already open for ${branch}, so the draft wasn't used; it is kept in ${drafts.folder(branch)}` } };
+    }
+  }
   const posted = { title: pr.title, body: pr.body ?? "" };
   if (content.bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: posted.body, title: posted.title });
   return { branch, outcome: await finishDraft({ ...options, branch, seen, content, posted, number: pr.number }) };
@@ -214,6 +224,6 @@ export async function resumeDraft(
     drafts.unmarkSubmitted(branch); // (said once: nothing a later submit can do about it)
     return { used: false, kept: `the draft's description was changed after its files went up to #${pr.number}, so the changes aren't on the PR; add them on GitHub. The draft is kept in ${drafts.folder(branch)}` };
   }
-  const resume = { uploaded, titleChanged: mark.title !== undefined && pr.title !== mark.title, openedWith: mark.body };
+  const resume = { uploaded, titleChanged: mark.title !== undefined && pr.title !== mark.title, openedWith: mark.body, openedTitle: mark.title };
   return finishDraft({ ...options, posted: { title: pr.title, body: pr.body ?? "" }, number: pr.number, resume });
 }

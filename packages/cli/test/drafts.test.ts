@@ -527,6 +527,30 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
     expect(gh).toBe(0);
   });
 
+  it("counts the draft's title as spent when the PR was opened with it and renamed on GitHub since", async () => {
+    const { drafts, seen, content } = await setup();
+    drafts.markSubmitted("a", { pr: 4, body: "Look ", title: "T" });
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen, content: { ...content, title: "T", titleFrom: "draft" },
+      pr: { number: 4, title: "T (v2)", body: "Look " }, repo: "o/r",
+      prs: { get: async () => ({ body: "Look ![s](https://github.com/user-attachments/assets/1)" }), update: async () => {} },
+      upload: async () => "",
+    });
+    expect(outcome).toEqual({ used: true });
+    expect(drafts.exists("a")).toBe(false);
+  });
+
+  it("doesn't blame --title for a resumed PR (it isn't applied to it)", async () => {
+    const { drafts, seen } = await setup();
+    const content = chooseContent({ draft: seen, titleFlag: "Flag", template: "", fallbackTitle: "a" });
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen, content, pr: { number: 4, title: "T", body: "Look " }, repo: "o/r",
+      prs: { get: async () => ({ body: "Look ![s](https://github.com/user-attachments/assets/1)" }), update: async () => {} },
+      upload: async () => "",
+    });
+    expect(outcome).toEqual({ used: true });
+  });
+
   it("doesn't put the draft's title back over one changed on GitHub since", async () => {
     const { drafts, seen, content } = await setup();
     drafts.markSubmitted("a", { pr: 4, body: "Look ", title: "T" });
@@ -538,7 +562,7 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
       upload: async () => "",
     });
     expect(updates.filter((u) => (u as { title?: string }).title)).toEqual([]);
-    expect(outcome?.kept).toMatch(/title was changed on GitHub/);
+    expect(outcome?.kept).toMatch(/title was changed on GitHub, so the draft's new title wasn't used/);
     expect(drafts.exists("a")).toBe(true);
   });
 
@@ -617,6 +641,25 @@ describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)",
     });
     expect(updates).toEqual([{ number: 6, title: "Fix A properly" }]);
     expect(done?.outcome).toEqual({ used: true });
+  });
+
+  it("picks up pile's own PR from its note when an earlier replay was cut off after renaming it", async () => {
+    const drafts = store();
+    const shot = await drafts.addAsset("a", "shot.png", upload(2));
+    drafts.save("a", { title: "New", body: `Hi ![s](./${shot.name})` });
+    // The earlier replay opened #3 as "Old", noted it, renamed it "New", and was cut off before gh.
+    drafts.markSubmitted("a", { pr: 3, body: "Hi ", title: "Old" });
+    let ghBody = "";
+    const done = await finishQueuedDraft({
+      drafts,
+      payload: { branch: "a", title: "Old", body: "Hi ", fromDraft: { titleFrom: "draft", bodyFrom: "draft" } },
+      pr: { number: 3, title: "New", body: "Hi ", existed: true },
+      repo: "o/r",
+      prs: { get: async () => ({ body: ghBody }), update: async () => {} },
+      upload: async (o) => ((ghBody = o.body.replace(/\(\.\/[^)]+\)/, "(https://github.com/user-attachments/assets/1)")), ""),
+    });
+    expect(done?.outcome).toEqual({ used: true });
+    expect(drafts.exists("a")).toBe(false);
   });
 
   it("leaves alone a queued PR that wasn't made from a draft, and a draft that's gone", async () => {

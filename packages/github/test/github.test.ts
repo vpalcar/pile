@@ -590,6 +590,15 @@ describe("OfflineQueueProcessor: a queued create_pr", () => {
     );
     expect(again.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true } });
     expect(calls).toEqual([{ n: 7, r: ["bob"] }]);
+    // Renamed by an earlier, cut-off replay: known as pile's own from the draft's note.
+    calls.length = 0;
+    const renamed = await new OfflineQueueProcessor({ prs: { ...(prs as object), findByBranch: async () => ({ ...mine, title: "New" }) } as never, cache, maxRetries: 3, ownsPR: (b, n) => b === "a" && n === 7 }).process(
+      op({ branch: "a", title: "T", body: "B", base: "main", reviewers: ["bob"] }) as never,
+      () => {},
+      () => {},
+    );
+    expect(renamed.results[0]).toMatchObject({ success: true });
+    expect(calls).toEqual([{ n: 7, r: ["bob"] }]);
   });
 });
 

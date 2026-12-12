@@ -6,6 +6,8 @@ export interface QueueProcessorConfig {
   prs: PROperations;
   cache: PRCacheManager;
   maxRetries: number;
+  /** Whether pile opened this branch's open PR (a draft notes it), for a replay cut off after the create. */
+  ownsPR?: (branch: string, number: number) => boolean;
 }
 
 export interface ProcessResult {
@@ -24,11 +26,13 @@ export class OfflineQueueProcessor {
   private prs: PROperations;
   private cache: PRCacheManager;
   private maxRetries: number;
+  private ownsPR?: (branch: string, number: number) => boolean;
 
   constructor(config: QueueProcessorConfig) {
     this.prs = config.prs;
     this.cache = config.cache;
     this.maxRetries = config.maxRetries;
+    this.ownsPR = config.ownsPR;
   }
 
   async process(
@@ -122,7 +126,7 @@ export class OfflineQueueProcessor {
       // queued, and may be out of date (\`pile submit\` sets the base from the stack as it is
       // now). One an earlier try of this op opened (it says what the op does) still gets the
       // reviewers that try didn't get to.
-      const ours = open.title === payload.title && (open.body ?? "") === String(payload.body ?? "");
+      const ours = (open.title === payload.title && (open.body ?? "") === String(payload.body ?? "")) || !!this.ownsPR?.(payload.branch as string, open.number);
       if (ours && Array.isArray(payload.reviewers) && payload.reviewers.length > 0) {
         await this.prs.requestReviewers(open.number, payload.reviewers as string[]);
       }

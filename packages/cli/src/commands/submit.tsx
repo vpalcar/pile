@@ -6,7 +6,7 @@ import { stackChain, type KnownPR } from "../utils/stack-chain.js";
 import { readPRTemplate } from "../utils/pr-template.js";
 import { DraftStore } from "../utils/drafts.js";
 import { chooseContent, usedAssets, withoutAssets, type PRContent } from "../utils/draft-submit.js";
-import { finishDraft, resumeDraft, type DraftOutcome } from "../utils/draft-upload.js";
+import { finishDraft, finishQueuedDraft, resumeDraft, type DraftOutcome } from "../utils/draft-upload.js";
 import { ghAttachProblem } from "../review/attachments.js";
 import { Spinner } from "../components/Spinner.js";
 import { Link } from "../components/Link.js";
@@ -308,6 +308,19 @@ export function SubmitCommand({
         const resuming = (branch: string, existingPR: { number: number; merged?: boolean } | null) =>
           !!existingPR && !existingPR.merged && drafts.submitted(branch)?.pr === existingPR.number && drafts.exists(branch);
 
+        // An open PR's draft: finished if pile opened the PR from it and didn't get to finish
+        // (noted in the draft, or still queued for \`pile sync\`); otherwise left alone.
+        const finishOpen = async (branch: string, pr: { number: number; title: string; body: string | null; merged?: boolean }, content: ReturnType<typeof contentFor>) => {
+          const saved = content.draft;
+          if (!saved) return null;
+          if (resuming(branch, pr)) return resumeDraft({ drafts, branch, seen: saved, content: content.content, pr, repo, prs: github.prs });
+          const queued = pile.state
+            .getPendingOps()
+            .operations.find((op) => op.type === "create_pr" && (op.payload as { branch?: string; fromDraft?: unknown }).branch === branch && (op.payload as { fromDraft?: unknown }).fromDraft);
+          if (!queued) return null;
+          return (await finishQueuedDraft({ drafts, payload: queued.payload as Record<string, unknown>, pr: { ...pr, existed: true }, repo, prs: github.prs }))?.outcome ?? null;
+        };
+
         // Files go up with gh: without it, stop before opening a PR that would lack them.
         // (Not for a resume whose files are up already. A create after a lookup GitHub didn't
         // answer is checked too: GitHub may be back for it.)
@@ -342,10 +355,7 @@ export function SubmitCommand({
                 }
                 github.cache.cachePR(existingPR);
                 // (Not with --body: that replaced the description pile would finish.)
-                const spent =
-                  newBody === undefined && saved && resuming(branch, existingPR)
-                    ? await resumeDraft({ drafts, branch, seen: saved, content, pr: existingPR, repo, prs: github.prs })
-                    : null;
+                const spent = newBody === undefined ? await finishOpen(branch, existingPR, contentFor(branch)) : null;
                 return {
                   branch,
                   prNumber: existingPR.number,
@@ -386,7 +396,8 @@ export function SubmitCommand({
                   // (Best effort, as for a PR found up front: a failure here doesn't sink the other branches.)
                   if (found.base.ref !== baseBranch) await github.prs.update({ number: found.number, base: baseBranch }).catch(() => {});
                   if (reviewers && reviewers.length > 0) await github.prs.requestReviewers(found.number, reviewers).catch(() => {});
-                  return { branch, prNumber: found.number, prUrl: found.html_url, created: false };
+                  const spent = await finishOpen(branch, found, contentFor(branch));
+                  return { branch, prNumber: found.number, prUrl: found.html_url, created: false, ...(spent ? { draft: spent } : {}) };
                 }
               }
               if (!isNetworkError(prErr)) throw prErr;
