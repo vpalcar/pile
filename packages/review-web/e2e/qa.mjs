@@ -25,7 +25,9 @@ const page = await context.newPage();
 const consoleErrors = [];
 // Failed requests the suite provokes on purpose (gate, server down, missing PR, GitHub rejections, git failure).
 const EXPECTED = /\b(401|404|422|500|503)\b/;
-page.on("console", (m) => m.type() === "error" && !(m.text().startsWith("Failed to load resource") && EXPECTED.test(m.text())) && consoleErrors.push(m.text()));
+// The video checks provoke 403s (signatures that ran out), and only they may.
+let mediaForbidden = false;
+page.on("console", (m) => m.type() === "error" && !(m.text().startsWith("Failed to load resource") && (EXPECTED.test(m.text()) || (mediaForbidden && /\b403\b/.test(m.text())))) && consoleErrors.push(m.text()));
 page.on("pageerror", (e) => consoleErrors.push(String(e)));
 
 const results = [];
@@ -1237,6 +1239,101 @@ await check("a change made elsewhere shows within seconds once the server has re
   await page.waitForFunction(() => document.querySelector("[data-stack-entry='search/api']")?.textContent?.includes("Draft"), null, { timeout: 4000 });
   await fetch(`${server.url}/api/pr/141`, { method: "PATCH", headers: { "x-pile-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ draft: false }) });
   await setState("inboxLag=0");
+});
+await check("a video in the description keeps playing across refetches (new signatures each time)", async () => {
+  try {
+  await setState("video=300");
+  await open("#/pr/103");
+  await detailReady();
+  const video = page.locator("[data-test-video]");
+  await video.waitFor();
+  await video.evaluate((v) => {
+    v.dataset.mark = "first";
+    return v.play();
+  });
+  await page.waitForTimeout(2500);
+  const before = await video.evaluate((v) => v.currentTime);
+  // Two refreshes: two new signatures in the description.
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press("Shift+R");
+    await page.waitForTimeout(800);
+  }
+  const after = await video.evaluate((v) => ({ mark: v.dataset.mark, time: v.currentTime, paused: v.paused }));
+  expect(after.mark === "first", "same video element (not rebuilt)");
+  expect(after.time > before && !after.paused, `kept playing (${before.toFixed(1)}s → ${after.time.toFixed(1)}s)`);
+  } finally {
+    await setState("video=0");
+  }
+});
+await check("links in a description take each new signature in place", async () => {
+  try {
+  await setState("video=300");
+  await open("#/pr/103");
+  await detailReady();
+  const link = page.locator("[data-test-link]");
+  await link.waitFor();
+  const before = await link.getAttribute("href");
+  await page.keyboard.press("Shift+R");
+  await page.waitForFunction((old) => document.querySelector("[data-test-link]")?.getAttribute("href") !== old, before, { timeout: 4000 });
+  expect((await link.getAttribute("href")).split("?")[0] === before.split("?")[0], "same file, new signature");
+  } finally {
+    await setState("video=0");
+  }
+});
+await check("an image whose signature ran out asks for a current one and loads", async () => {
+  mediaForbidden = true;
+  try {
+    // The page's first read comes with signatures that have already run out.
+    const before = await fetch(`${server.url}/__media`).then((r) => r.json());
+    await setState("video=300&expireNext=true");
+    await open("#/pr/103");
+    await detailReady();
+    // No refresh: the stuck image asks for a re-read itself. (One in a <picture> too: its
+    // <source> is the URL the browser chose.)
+    await page.waitForFunction(() => document.querySelector("[data-test-image]")?.naturalWidth > 0, null, { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector("[data-test-picture]")?.naturalWidth > 0, null, { timeout: 5000 });
+    // (It did fail first: recovery can be quicker than any look at the broken image.)
+    const after = await fetch(`${server.url}/__media`).then((r) => r.json());
+    expect(after.picRejected > before.picRejected, "the expired signature was refused first");
+  } finally {
+    await setState("video=0");
+    // Away from the page, so nothing loads with a revoked signature any more; errors
+    // from requests on their way may still arrive.
+    await open("#/pr/101");
+    await page.waitForTimeout(300);
+    mediaForbidden = false;
+  }
+});
+await check("a video whose signature runs out mid-play carries on with the current one", async () => {
+  mediaForbidden = true;
+  try {
+  await setState("video=300&revokedUpTo=0");
+  await open("#/pr/103");
+  await detailReady();
+  const video = page.locator("[data-test-video]");
+  await video.waitFor();
+  const start = await fetch(`${server.url}/__media`).then((r) => r.json());
+  await video.evaluate((v) => v.play());
+  await page.waitForTimeout(1500);
+  // Every signature so far runs out mid-play; the page's next read brings a current one.
+  await setState("revoke=true");
+  await page.waitForTimeout(800);
+  await page.keyboard.press("Shift+R");
+  await page.waitForFunction(() => {
+    const v = document.querySelector("[data-test-video]");
+    return v && v.ended;
+  }, null, { timeout: 20000 }).catch(() => {});
+  const end = await fetch(`${server.url}/__media`).then((r) => r.json());
+  expect(end.rejected > start.rejected, "a signature did run out mid-play");
+  expect(await video.evaluate((v) => v.ended), `played to the end (at ${(await video.evaluate((v) => v.currentTime)).toFixed(1)}s)`);
+  } finally {
+    await setState("video=0");
+    // Away from the page, so nothing loads with a revoked signature any more; errors
+    // from requests on their way may still arrive.
+    await open("#/pr/101");
+    await page.waitForTimeout(300);
+    mediaForbidden = false;
+  }
 });
 await check("someone else's PR can't be turned into a draft", async () => {
   await open("#/pr/101");
