@@ -18,7 +18,7 @@ export const TOKEN = "test-token";
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 
 export function startMockServer(port = 0) {
-  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set(), served: {}, drafts: {} };
+  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set(), served: {}, drafts: {}, revs: 0 };
   // Like GitHub: once you've reviewed a PR you're no longer a requested reviewer.
   const withReviews = (data) =>
     state.reviewed.size === 0
@@ -231,13 +231,18 @@ export function startMockServer(port = 0) {
       // A local branch's draft PR: kept here (the real server keeps it under .pile/drafts).
       if (api.startsWith("/draft")) {
         const branch = url.searchParams.get("branch");
-        const draft = (state.drafts[branch] ??= { title: "", body: "", assets: [], files: {}, updatedAt: null });
-        const view = () => ({ title: draft.title, body: draft.body, assets: draft.assets, updatedAt: draft.updatedAt });
+        const draft = (state.drafts[branch] ??= { title: "", body: "", assets: [], files: {}, updatedAt: null, rev: "" });
+        const view = () => ({ title: draft.title, body: draft.body, assets: draft.assets, updatedAt: draft.updatedAt, rev: draft.rev });
         let file;
         if (api === "/draft" && req.method === "GET") return json(res, 200, view());
         if (api === "/draft" && req.method === "PUT") {
           const change = await readBody(req);
-          Object.assign(draft, { title: change.title, body: change.body, updatedAt: new Date().toISOString() });
+          // (Like the real store: a save over a rev it hasn't seen is refused.)
+          if (typeof change.base === "string" && change.base !== draft.rev && draft.rev !== "" && (change.title !== draft.title || change.body !== draft.body)) {
+            state.calls.push({ type: "draft-conflict", branch, title: change.title, body: change.body });
+            return json(res, 409, { error: "This draft was changed in another tab or window", code: "DRAFT_CHANGED" });
+          }
+          Object.assign(draft, { title: change.title, body: change.body, updatedAt: new Date().toISOString(), rev: `r${++state.revs}` });
           state.calls.push({ type: "draft", branch, title: change.title, body: change.body });
           return json(res, 200, view());
         }

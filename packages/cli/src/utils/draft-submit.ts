@@ -9,6 +9,8 @@ export interface PRContent {
   body: string;
   /** Where the body came from: --body, the draft, or the template (a draft with no body of its own). */
   bodyFrom: "flag" | "draft" | "template";
+  /** Where the title came from: --title, the draft, or the branch's own title. */
+  titleFrom: "flag" | "draft" | "default";
 }
 
 /**
@@ -18,10 +20,11 @@ export interface PRContent {
  */
 export function chooseContent(options: { draft: Draft | null; titleFlag?: string; bodyFlag?: string; template: string; fallbackTitle: string }): PRContent {
   const { draft, titleFlag, bodyFlag, template, fallbackTitle } = options;
+  const titleFrom = titleFlag !== undefined ? "flag" : draft?.title.trim() ? "draft" : "default";
   const title = titleFlag ?? (draft?.title.trim() || fallbackTitle);
-  if (bodyFlag !== undefined) return { title, body: bodyFlag, bodyFrom: "flag" };
-  if (draft?.body.trim()) return { title, body: draft.body, bodyFrom: "draft" };
-  return { title, body: template, bodyFrom: "template" };
+  if (bodyFlag !== undefined) return { title, titleFrom, body: bodyFlag, bodyFrom: "flag" };
+  if (draft?.body.trim()) return { title, titleFrom, body: draft.body, bodyFrom: "draft" };
+  return { title, titleFrom, body: template, bodyFrom: "template" };
 }
 
 const reference = (name: string) => `(./${name})`;

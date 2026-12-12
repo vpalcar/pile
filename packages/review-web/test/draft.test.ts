@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assetReference, localLinksToUrls, renderDraft, withoutPlaceholders, withoutReference } from "../src/lib/draft";
+import { assetReference, localLinksToUrls, movedCursor, renderDraft, withoutPlaceholders, withoutReference } from "../src/lib/draft";
 
 const urlFor = (name: string) => `/api/draft/assets/${name}?branch=b&token=t`;
 
@@ -60,5 +60,20 @@ describe("upload placeholders", () => {
   it("aren't part of the saved description", () => {
     expect(withoutPlaceholders("Intro\n![Uploading my $1 shot.png…](uploading-3)\nmore")).toBe("Intro\nmore");
     expect(withoutPlaceholders("![a](./a.png) and ![Uploading x.png…](uploading-1)")).toBe("![a](./a.png) and ");
+  });
+});
+
+describe("movedCursor (the cursor through a change the page makes)", () => {
+  it("stays put before the change, moves with the text after it, and lands after an insertion at it", () => {
+    const before = "intro\n![Uploading a.png…](uploading-1)\nmore";
+    const after = "intro\n![a](./a-123456.png)\nmore";
+    // Typing at the end while the file goes up: the cursor stays at the end of "more".
+    expect(movedCursor(before, after, before.length)).toBe(after.length);
+    // In "intro", before the swap: unmoved.
+    expect(movedCursor(before, after, 3)).toBe(3);
+    // A placeholder inserted at the cursor: the cursor ends up after it.
+    expect(movedCursor("ab", "a![x](uploading-1)\nb", 1)).toBe("a![x](uploading-1)\n".length);
+    // Inside the replaced text: to the end of what changed.
+    expect(movedCursor(before, after, 12)).toBe("intro\n![a](./a-123456.png".length);
   });
 });

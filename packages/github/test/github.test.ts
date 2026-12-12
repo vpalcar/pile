@@ -7,6 +7,7 @@ import { blockingReasons, mergeWarnings } from "../src/merge-rules.js";
 import { fetchRequiredChecks, requiredSummary } from "../src/required-checks.js";
 import { syncStack } from "../src/stacks.js";
 import { disableAutoMerge, enableAutoMerge } from "../src/auto-merge.js";
+import { OfflineQueueProcessor } from "../src/queue.js";
 
 type Handler = (url: URL, init: RequestInit) => { status?: number; body: unknown } | undefined;
 
@@ -546,5 +547,33 @@ describe("auto-merge", () => {
   it("passes any other message through", async () => {
     const error = await enableAutoMerge(octokitAnswering(["Something else went wrong"]), "PR_1", "rebase").catch((e) => e);
     expect(error).toMatchObject({ code: "AUTO_MERGE_FAILED", message: "Something else went wrong" });
+  });
+});
+
+describe("OfflineQueueProcessor: a queued create_pr", () => {
+  const op = (payload: Record<string, unknown>) => ({ operations: [{ id: "1", type: "create_pr" as const, payload, createdAt: "", retries: 0 }] });
+  const cache = { cachePR: () => {} } as never;
+
+  it("opens the PR and says which one it opened", async () => {
+    const created: unknown[] = [];
+    const prs = {
+      findByBranch: async () => null,
+      create: async (c: unknown) => (created.push(c), { number: 12, title: "T", body: "B" }),
+      requestReviewers: async () => {},
+    } as never;
+    const result = await new OfflineQueueProcessor({ prs, cache, maxRetries: 3 }).process(op({ branch: "a", title: "T", body: "B", base: "main" }) as never, () => {}, () => {});
+    expect(created).toHaveLength(1);
+    expect(result.results[0]).toMatchObject({ success: true, pr: { number: 12, title: "T", body: "B" } });
+  });
+
+  it("takes the PR already open for the branch (queued when GitHub couldn't be asked), instead of a second one", async () => {
+    const prs = {
+      findByBranch: async () => ({ number: 7, title: "Existing", body: "theirs" }),
+      create: async () => {
+        throw new Error("A pull request already exists");
+      },
+    } as never;
+    const result = await new OfflineQueueProcessor({ prs, cache, maxRetries: 3 }).process(op({ branch: "a", title: "T", body: "B", base: "main" }) as never, () => {}, () => {});
+    expect(result.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true } });
   });
 });

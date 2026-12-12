@@ -1682,8 +1682,8 @@ export class ReviewService {
     return (await this.drafts(branch)).get(branch);
   }
 
-  async saveDraft(branch: string, change: { title?: unknown; body?: unknown }): Promise<Draft> {
-    return (await this.drafts(branch)).save(branch, { title: change.title, body: change.body });
+  async saveDraft(branch: string, change: { title?: unknown; body?: unknown; base?: unknown }): Promise<Draft> {
+    return (await this.drafts(branch)).save(branch, { title: change.title, body: change.body, base: change.base });
   }
 
   async addDraftAsset(branch: string, fileName: string, req: import("node:http").IncomingMessage): Promise<DraftAsset> {

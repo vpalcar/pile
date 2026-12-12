@@ -15,6 +15,8 @@ export interface ProcessResult {
     operation: PendingOperation;
     success: boolean;
     error?: string;
+    /** The PR a create_pr opened (or found already open: \`existed\`). */
+    pr?: { number: number; title: string; body: string | null; existed?: boolean };
   }>;
 }
 
@@ -50,9 +52,9 @@ export class OfflineQueueProcessor {
       }
 
       try {
-        await this.processOperation(op);
+        const pr = await this.processOperation(op);
         processed++;
-        results.push({ operation: op, success: true });
+        results.push({ operation: op, success: true, ...(pr ? { pr } : {}) });
         onOperationComplete(op.id, true);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -79,13 +81,12 @@ export class OfflineQueueProcessor {
     return { processed, failed, results };
   }
 
-  private async processOperation(op: PendingOperation): Promise<void> {
+  private async processOperation(op: PendingOperation): Promise<{ number: number; title: string; body: string | null; existed?: boolean } | void> {
     const payload = op.payload as Record<string, unknown>;
 
     switch (op.type) {
       case "create_pr":
-        await this.processCreatePR(payload);
-        break;
+        return this.processCreatePR(payload);
       case "update_pr":
         await this.processUpdatePR(payload);
         break;
@@ -106,7 +107,13 @@ export class OfflineQueueProcessor {
     }
   }
 
-  private async processCreatePR(payload: Record<string, unknown>): Promise<void> {
+  private async processCreatePR(payload: Record<string, unknown>): Promise<{ number: number; title: string; body: string | null; existed?: boolean }> {
+    // Queued while GitHub couldn't be asked whether the branch had a PR: if it has, that's the one.
+    const open = await this.prs.findByBranch(payload.branch as string);
+    if (open) {
+      this.cache.cachePR(open);
+      return { number: open.number, title: open.title, body: open.body, existed: true };
+    }
     const pr = await this.prs.create({
       title: payload.title as string,
       body: payload.body as string | undefined,
@@ -120,6 +127,7 @@ export class OfflineQueueProcessor {
     if (payload.reviewers && Array.isArray(payload.reviewers)) {
       await this.prs.requestReviewers(pr.number, payload.reviewers as string[]);
     }
+    return { number: pr.number, title: pr.title, body: pr.body };
   }
 
   private async processUpdatePR(payload: Record<string, unknown>): Promise<void> {

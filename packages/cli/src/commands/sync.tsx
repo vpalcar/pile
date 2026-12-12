@@ -16,6 +16,8 @@ import {
   toCommandError,
 } from "../utils/output.js";
 import { useFailureExitCode } from "../utils/exit-code.js";
+import { DraftStore } from "../utils/drafts.js";
+import { finishQueuedDraft, type DraftOutcome } from "../utils/draft-upload.js";
 
 const CLEANUP_HINT = "Rerun with --yes to delete merged and closed branches without a prompt.";
 const CONFLICT_HINT =
@@ -28,6 +30,8 @@ export interface SyncCommandProps {
 interface QueueResult {
   processed: number;
   failed: number;
+  /** PRs opened from drafts: what became of each draft. */
+  drafts?: Array<{ branch: string; pr: number; draft: DraftOutcome }>;
 }
 
 interface CleanedBranch {
@@ -138,9 +142,26 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
             }
           );
 
+          // A PR queued from a draft is finished from it now: its files, and what changed since.
+          const draftStore = new DraftStore(await pile.git.getRepoRoot());
+          const finished: NonNullable<QueueResult["drafts"]> = [];
+          for (const { operation, success, pr } of queueProcessResult.results) {
+            // (A PR that was already open keeps its own description, as with \`pile submit\`.)
+            if (!success || !pr || pr.existed || operation.type !== "create_pr") continue;
+            const done = await finishQueuedDraft({
+              drafts: draftStore,
+              payload: operation.payload as Record<string, unknown>,
+              pr,
+              repo: `${github.client.repoOwner}/${github.client.repoName}`,
+              prs: github.prs,
+            });
+            if (done) finished.push({ branch: done.branch, pr: pr.number, draft: done.outcome });
+          }
+
           queue = {
             processed: queueProcessResult.processed,
             failed: queueProcessResult.failed,
+            ...(finished.length > 0 ? { drafts: finished } : {}),
           };
           setQueueResult(queue);
         }
@@ -323,6 +344,12 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
                     {"  "}✗ {queueResult.failed} failed
                   </Text>
                 )}
+                {queueResult.drafts?.map((d) => (
+                  <Text key={d.branch} color={d.draft.kept ? "yellow" : "green"}>
+                    {"  "}
+                    {d.draft.kept ? `! #${d.pr} (${d.branch}): ${d.draft.kept}` : `✓ #${d.pr} (${d.branch}) has its draft`}
+                  </Text>
+                ))}
               </Box>
             )}
           {cleanedBranches.length > 0 && (

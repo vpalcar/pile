@@ -62,3 +62,19 @@ export function withoutReference(body: string, name: string): string {
 export function withoutPlaceholders(body: string): string {
   return body.replace(/!\[Uploading [^\]\n]*\]\(uploading-\d+\)\n?/g, "");
 }
+
+/**
+ * Where a cursor at `at` in `before` belongs in `after`, a change made by the page (a file's
+ * placeholder going in or being swapped for its reference): text after the change keeps the
+ * cursor with it, text before it doesn't move it, and inside the change it goes to the end.
+ */
+export function movedCursor(before: string, after: string, at: number): number {
+  const most = Math.min(before.length, after.length);
+  let prefix = 0;
+  while (prefix < most && before[prefix] === after[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < most - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
+  if (at >= before.length - suffix) return at + after.length - before.length;
+  if (at <= prefix) return at;
+  return after.length - suffix;
+}

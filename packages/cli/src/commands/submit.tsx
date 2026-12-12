@@ -4,9 +4,10 @@ import { createPile } from "@pile/core";
 import { createGitHub, syncStack, type GitHubInstance, type StackSyncResult } from "@pile/github";
 import { stackChain, type KnownPR } from "../utils/stack-chain.js";
 import { readPRTemplate } from "../utils/pr-template.js";
-import { DraftStore, type Draft } from "../utils/drafts.js";
+import { DraftStore } from "../utils/drafts.js";
 import { chooseContent, usedAssets, withoutAssets, type PRContent } from "../utils/draft-submit.js";
-import { uploadDraftAssets } from "../utils/draft-upload.js";
+import { finishDraft, resumeDraft, type DraftOutcome } from "../utils/draft-upload.js";
+import { ghAttachProblem } from "../review/attachments.js";
 import { Spinner } from "../components/Spinner.js";
 import { Link } from "../components/Link.js";
 import {
@@ -43,7 +44,7 @@ interface PRResult {
   prUrl: string;
   created: boolean;
   /** What happened to the branch's draft, when it had one: spent, or kept (and why). */
-  draft?: { used: boolean; kept?: string };
+  draft?: DraftOutcome;
 }
 
 interface StackPR {
@@ -87,34 +88,11 @@ function isNetworkError(err: unknown): boolean {
   );
 }
 
-/** Uploads a draft's files to its new PR and deletes the draft; keeps it, with the reason, if anything fails. */
-async function spendDraft(github: GitHubInstance, drafts: DraftStore, branch: string, draft: Draft, bodyFrom: PRContent["bodyFrom"], body: string, number: number): Promise<{ used: boolean; kept?: string }> {
-  if (bodyFrom === "flag") return { used: false, kept: "--body was given, so the draft's description wasn't used" };
-  if (bodyFrom === "template") {
-    // Nothing written: the title (if any) is spent, and the draft with it, unless it holds files.
-    if (draft.assets.length === 0) {
-      drafts.remove(branch);
-      return { used: true };
-    }
-    return { used: true, kept: `its description was empty, so its ${draft.assets.length} file${draft.assets.length === 1 ? " wasn't" : "s weren't"} added; the draft is kept in ${drafts.folder(branch)}` };
-  }
-  try {
-    await uploadDraftAssets({ drafts, branch, draft: { ...draft, body }, number, repo: `${github.client.repoOwner}/${github.client.repoName}`, prs: github.prs });
-    drafts.remove(branch);
-    return { used: true };
-  } catch (error) {
-    const why = error instanceof Error ? error.message : String(error);
-    return { used: true, kept: `${why}. The PR was created; the draft is kept in ${drafts.folder(branch)}` };
-  }
-}
-
-/** What to tell about a draft whose PR is only queued (offline): its text is in the queue, its files aren't. */
-function queueDraft(drafts: DraftStore, branch: string, draft: Draft, bodyFrom: PRContent["bodyFrom"], body: string): string | undefined {
-  const files = bodyFrom === "draft" ? usedAssets(body, draft.assets).length : 0;
-  if (files > 0) return `the draft is kept in ${drafts.folder(branch)}: its ${files} file${files === 1 ? " isn't" : "s aren't"} in the queued PR, so add ${files === 1 ? "it" : "them"} to the description once the PR exists`;
-  if (bodyFrom === "flag" || draft.assets.length > 0) return `the draft is kept in ${drafts.folder(branch)}: the queued PR doesn't use all of it`;
-  drafts.remove(branch);
-  return undefined;
+/** What to tell about a draft whose PR is only queued (offline): it stays until `pile sync` has opened the PR and finished it. */
+function queueNote(drafts: DraftStore, branch: string, content: PRContent): string {
+  const where = `the draft is kept in ${drafts.folder(branch)}`;
+  if (content.bodyFrom === "draft") return `${where} until \`pile sync\` opens the PR and adds the rest of it (its files, and anything changed since)`;
+  return `${where}: the queued PR doesn't use all of it`;
 }
 
 export function SubmitCommand({
@@ -271,8 +249,14 @@ export function SubmitCommand({
                 // Fall through to branch lookup
               }
             }
-            const pr = await github.prs.findByBranch(branch);
-            return { branch, pr };
+            try {
+              return { branch, pr: await github.prs.findByBranch(branch) };
+            } catch (lookupErr) {
+              // Offline (GitHub unreachable, the push went through): the create below fails the
+              // same way and is queued; \`pile sync\` opens the PR, or finds the one already there.
+              if (isNetworkError(lookupErr)) return { branch, pr: null };
+              throw lookupErr;
+            }
           })
         );
 
@@ -301,19 +285,40 @@ export function SubmitCommand({
         const drafts = new DraftStore(await pile.git.getRepoRoot());
         const contentFor = (branch: string) => {
           const draft = drafts.exists(branch) ? drafts.get(branch) : null;
+          // (--title and --body are the current branch's: the others keep their drafts.)
           const content = chooseContent({
             draft,
-            titleFlag: title,
+            titleFlag: branch === current ? title : undefined,
             bodyFlag: branch === current ? body : undefined,
             template,
             fallbackTitle: pile.state.getTitle(branch) ?? branch,
           });
           const assets = content.bodyFrom === "draft" && draft ? usedAssets(draft.body, draft.assets) : [];
-          return { ...content, draft, createBody: withoutAssets(content.body, assets) };
+          return { content, draft, createBody: withoutAssets(content.body, assets), files: assets.length };
         };
+        const repo = `${github.client.repoOwner}/${github.client.repoName}`;
+
+        // A PR opened earlier from a draft whose files didn't all go up: this submit finishes it.
+        const resuming = (branch: string, existingPR: { number: number; merged?: boolean } | null) =>
+          !!existingPR && !existingPR.merged && drafts.submitted(branch)?.pr === existingPR.number && drafts.exists(branch);
+
+        // Files go up with gh: without it, stop before opening a PR that would lack them.
+        const needGh = plans.filter(({ branch, existingPR }) => (existingPR && !resuming(branch, existingPR) ? false : contentFor(branch).files > 0));
+        if (needGh.length > 0) {
+          const problem = await ghAttachProblem();
+          if (problem) {
+            const names = needGh.map((p) => p.branch).join(", ");
+            throw Object.assign(new Error(`${problem.message}: the draft for ${names} shows images or videos. No PR was opened for ${needGh.length === 1 ? "it" : "them"}, and the draft is kept`), {
+              code: problem.code,
+              hint: `${problem.hint ?? ""} Then run \`pile submit\` again.`.trim(),
+            });
+          }
+        }
+
         const outcomes = await Promise.all(
           plans.map(async ({ branch, existingPR, baseBranch }): Promise<PRResult | QueuedResult | null> => {
-            const { title: prTitle, createBody, draft: saved, bodyFrom, body: finalBody } = contentFor(branch);
+            const { content, createBody, draft: saved } = contentFor(branch);
+            const { title: prTitle, bodyFrom } = content;
             try {
               if (existingPR && !existingPR.merged) {
                 // An open PR keeps its body, unless --body was given for it.
@@ -326,11 +331,17 @@ export function SubmitCommand({
                   });
                 }
                 github.cache.cachePR(existingPR);
+                // (Not with --body: that replaced the description pile would finish.)
+                const spent =
+                  newBody === undefined && saved && resuming(branch, existingPR)
+                    ? await resumeDraft({ drafts, branch, seen: saved, content, pr: existingPR, repo, prs: github.prs })
+                    : null;
                 return {
                   branch,
                   prNumber: existingPR.number,
                   prUrl: existingPR.html_url,
                   created: false,
+                  ...(spent ? { draft: spent } : {}),
                 };
               }
               if (existingPR?.merged) {
@@ -345,6 +356,8 @@ export function SubmitCommand({
                 base: baseBranch,
                 draft: draft ?? false,
               });
+              // (Noted first, so a submit cut off from here on picks up where this one stopped.)
+              if (saved && bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: createBody });
               if (reviewers && reviewers.length > 0) {
                 await github.prs.requestReviewers(pr.number, reviewers);
               }
@@ -352,8 +365,8 @@ export function SubmitCommand({
               if (shouldOpenPR) {
                 openUrl(pr.html_url);
               }
-              // The PR exists now: the draft has done its job, unless its files didn't go up.
-              const spent = saved ? await spendDraft(github, drafts, branch, saved, bodyFrom, finalBody, pr.number) : undefined;
+              // The PR exists now: the draft has done its job, unless part of it isn't on the PR.
+              const spent = saved ? await finishDraft({ drafts, branch, seen: saved, content, posted: { title: prTitle, body: createBody }, number: pr.number, repo, prs: github.prs }) : undefined;
               return { branch, prNumber: pr.number, prUrl: pr.html_url, created: true, ...(spent ? { draft: spent } : {}) };
             } catch (prErr) {
               if (!isNetworkError(prErr)) throw prErr;
@@ -368,9 +381,11 @@ export function SubmitCommand({
                       base: baseBranch,
                       draft: draft ?? false,
                       reviewers,
+                      // (`pile sync` finishes the PR from the draft once it's open.)
+                      ...(saved ? { fromDraft: { titleFrom: content.titleFrom, bodyFrom } } : {}),
                     },
               });
-              const note = !existingPR && saved ? queueDraft(drafts, branch, saved, bodyFrom, finalBody) : undefined;
+              const note = !existingPR && saved ? queueNote(drafts, branch, content) : undefined;
               return { branch, operation: existingPR ? "update_pr" : "create_pr", ...(note ? { note } : {}) };
             }
           })
@@ -532,7 +547,14 @@ export function SubmitCommand({
             ))
           )}
           <StackSyncLine result={stackSync} />
-          {results.map((r) => r.draft?.kept && <WarningMessage key={`draft-${r.branch}`}>Draft for {r.branch} kept: {r.draft.kept}</WarningMessage>)}
+          {results.map((r) =>
+            r.draft?.kept ? (
+              <WarningMessage key={`draft-${r.branch}`}>Draft for {r.branch} kept: {r.draft.kept}</WarningMessage>
+            ) : (
+              // (An earlier submit's PR, finished now.)
+              r.draft?.used && !r.created && <InfoMessage key={`draft-${r.branch}`}>#{r.prNumber} now has the rest of its draft; the draft is done</InfoMessage>
+            ),
+          )}
           {queuedResults.length > 0 && (
             <Box flexDirection="column" marginTop={1}>
               <InfoMessage>Queued for later (offline):</InfoMessage>

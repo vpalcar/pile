@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Film, X } from "lucide-react";
 import type { Draft, DraftAsset } from "../api";
-import { api } from "../lib/client";
-import { assetReference, renderDraft, withoutPlaceholders, withoutReference } from "../lib/draft";
+import { api, RequestError } from "../lib/client";
+import { assetReference, movedCursor, renderDraft, withoutPlaceholders, withoutReference } from "../lib/draft";
 import { AttachButton, ACCEPT } from "./Attachments";
 import { Markdown } from "./Markdown";
-import { cx, useToast } from "./ui";
+import { Button, cx, useToast } from "./ui";
 
-export type SaveState = "saved" | "saving" | "unsaved" | "failed";
+export type SaveState = "saved" | "saving" | "unsaved" | "failed" | "conflict";
 
 /** How long typing pauses before the draft is saved. */
 const AUTOSAVE_MS = 600;
@@ -25,6 +25,9 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const [uploading, setUploading] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** Another tab or window saved this draft since this one loaded it: nothing is saved until the user picks a version. */
+  const [conflict, setConflict] = useState(false);
+  const conflicted = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const toastNow = useToast();
   // (Read through refs so the flush below stays the same function: it runs when the page closes.)
@@ -41,6 +44,22 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const busy = useRef<Promise<void> | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const failed = useRef(false);
+  /** The rev of the draft this tab last loaded or saved: its saves follow that one. */
+  const rev = useRef("");
+  const uploads = useRef(0);
+
+  /** Shows `draft` as the saved state, replacing what this tab has. */
+  const adopt = (draft: Draft) => {
+    saved.current = latest.current = { title: draft.title, body: draft.body };
+    rev.current = draft.rev;
+    failed.current = false;
+    conflicted.current = false;
+    setConflict(false);
+    setTitle(draft.title);
+    setText(draft.body);
+    setAssets(draft.assets);
+    stateRef.current("saved");
+  };
 
   useEffect(() => {
     let live = true;
@@ -48,16 +67,14 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
       .draft(branch)
       .then((draft: Draft) => {
         if (!live) return;
-        saved.current = latest.current = { title: draft.title, body: draft.body };
-        setTitle(draft.title);
-        setText(draft.body);
-        setAssets(draft.assets);
+        adopt(draft);
         setLoaded(true);
       })
       .catch((error: Error) => live && setLoadError(error.message));
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [branch]);
 
   const wanted = () => ({ title: latest.current.title, body: withoutPlaceholders(latest.current.body) });
@@ -68,6 +85,8 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
       if (busy.current) return busy.current.then(() => flush(keepalive));
+      // (Kept as typed, unsaved, until the user picks which version stays.)
+      if (conflicted.current) return Promise.resolve();
       // (What's sent has no "Uploading…" placeholder: that's for this page only.)
       const next = wanted();
       if (next.title === saved.current.title && next.body === saved.current.body && !failed.current) {
@@ -75,14 +94,22 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
         return Promise.resolve();
       }
       stateRef.current("saving");
+      const sent = { ...next, base: rev.current };
       busy.current = api
-        .saveDraft(branch, next, keepalive && new Blob([JSON.stringify(next)]).size < KEEPALIVE_MAX)
-        .then(() => {
+        .saveDraft(branch, sent, keepalive && new Blob([JSON.stringify(sent)]).size < KEEPALIVE_MAX)
+        .then((draft) => {
           saved.current = next;
+          rev.current = draft.rev;
           failed.current = false;
         })
         .catch((error: Error) => {
           failed.current = true;
+          if (error instanceof RequestError && error.status === 409) {
+            conflicted.current = true;
+            setConflict(true);
+            stateRef.current("conflict");
+            return;
+          }
           stateRef.current("failed");
           toast(<span className="text-bad">Couldn't save the draft: {error.message}</span>, { key: "draft-save" });
         })
@@ -90,7 +117,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           busy.current = null;
         });
       return busy.current.then(() => {
-        if (failed.current) return;
+        if (failed.current || conflicted.current) return;
         // Typed meanwhile: the next save follows.
         const now = wanted();
         if (now.title !== saved.current.title || now.body !== saved.current.body) return flush(keepalive);
@@ -107,21 +134,77 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
     // (Not mid-upload: the body holds a placeholder until the file is in.)
     timer.current = setTimeout(() => void flush(), AUTOSAVE_MS);
   };
+  /** Where the cursor goes once a change made here (not typed) is on screen: React would put it at the end. */
+  const cursor = useRef<[number, number] | null>(null);
   const setBody = (update: string | ((text: string) => string)) => {
-    const body = typeof update === "function" ? update(latest.current.body) : update;
+    const before = latest.current.body;
+    const body = typeof update === "function" ? update(before) : update;
+    const el = input.current;
+    if (typeof update === "function" && el && document.activeElement === el) {
+      cursor.current = [movedCursor(before, body, el.selectionStart), movedCursor(before, body, el.selectionEnd)];
+    }
     setText(body);
     change({ body });
   };
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!cursor.current || !el) return;
+    el.setSelectionRange(...cursor.current);
+    cursor.current = null;
+  }, [text]);
 
-  // The last edit goes out when the page closes or another branch opens.
+  // The last edit goes out when the page closes or another branch opens, and when the tab is
+  // left; a tab coming back shows what another tab saved meanwhile, unless it has edits of its own.
   useEffect(() => {
     const closing = () => void flush(true);
+    const visibility = () => {
+      if (document.visibilityState === "hidden") return void flush(true);
+      const clean = () =>
+        !busy.current && !timer.current && !failed.current && !conflicted.current && uploads.current === 0 && latest.current.title === saved.current.title && latest.current.body === saved.current.body;
+      if (!clean()) return;
+      api
+        .draft(branch)
+        .then((draft) => {
+          if (clean() && (draft.rev !== rev.current || draft.title !== saved.current.title || draft.body !== saved.current.body)) adopt(draft);
+          else if (clean()) setAssets(draft.assets);
+        })
+        .catch(() => {});
+    };
+    // Closing with something not yet saved (typing, a file going up, a save refused) asks
+    // first: what can't be saved on the way out would be gone.
+    const leaving = (e: BeforeUnloadEvent) => {
+      const unsaved = !!busy.current || !!timer.current || failed.current || conflicted.current || uploads.current > 0;
+      if (unsaved || latest.current.title !== saved.current.title || withoutPlaceholders(latest.current.body) !== saved.current.body) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", leaving);
     window.addEventListener("pagehide", closing);
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("focus", visibility);
     return () => {
+      window.removeEventListener("beforeunload", leaving);
       window.removeEventListener("pagehide", closing);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("focus", visibility);
       void flush();
     };
-  }, [flush]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flush, branch]);
+
+  /** The conflict, settled: `theirs` loads the other version; otherwise this tab's text is saved over it. */
+  const settle = async (theirs: boolean) => {
+    try {
+      const draft = await api.draft(branch);
+      if (theirs) return adopt(draft);
+      rev.current = draft.rev;
+      setAssets(draft.assets);
+      conflicted.current = false;
+      setConflict(false);
+      failed.current = true;
+      await flush();
+    } catch (error) {
+      toast(<span className="text-bad">{(error as Error).message}</span>, { key: "draft-save" });
+    }
+  };
 
   const add = useCallback(
     (files: FileList | File[]) => {
@@ -140,6 +223,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           return `${before}${lead}${mark}\n${body.slice(at)}`;
         });
         setUploading((n) => n + 1);
+        uploads.current++;
         api
           .addDraftAsset(branch, file)
           .then((asset) => {
@@ -150,7 +234,10 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
             setBody((body) => body.replace(`${mark}\n`, "").replace(mark, ""));
             toast(<span className="text-bad">{error.message}</span>, { key: "attach" });
           })
-          .finally(() => setUploading((n) => n - 1));
+          .finally(() => {
+            uploads.current--;
+            setUploading((n) => n - 1);
+          });
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -195,6 +282,17 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
         add(e.dataTransfer.files);
       }}
     >
+      {conflict && (
+        <div className="flex flex-wrap items-center gap-2 rounded-t-xl border-b border-line bg-panel-2 px-4 py-2.5 text-[13px]" role="alert" data-draft-conflict>
+          <span className="mr-auto text-fg">This draft was changed in another tab or window. Which version stays?</span>
+          <Button size="sm" onClick={() => void settle(false)} data-draft-keep-mine>
+            Keep this one
+          </Button>
+          <Button size="sm" onClick={() => void settle(true)} data-draft-load-theirs>
+            Load the other one
+          </Button>
+        </div>
+      )}
       {preview ? (
         <div className="px-4 py-3.5" data-draft-preview>
           <h3 className="mb-3 text-[15px] font-semibold text-fg">{title.trim() || fallbackTitle}</h3>

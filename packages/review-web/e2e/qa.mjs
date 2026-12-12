@@ -23,8 +23,8 @@ await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: 
 const page = await context.newPage();
 
 const consoleErrors = [];
-// Failed requests the suite provokes on purpose (gate, server down, missing PR, GitHub rejections, git failure).
-const EXPECTED = /\b(401|404|422|500|503)\b/;
+// Failed requests the suite provokes on purpose (gate, server down, missing PR, a draft saved from two tabs, GitHub rejections, git failure).
+const EXPECTED = /\b(401|404|409|422|500|503)\b/;
 // The video checks provoke 403s (signatures that ran out), and only they may.
 let mediaForbidden = false;
 page.on("console", (m) => m.type() === "error" && !(m.text().startsWith("Failed to load resource") && (EXPECTED.test(m.text()) || (mediaForbidden && /\b403\b/.test(m.text())))) && consoleErrors.push(m.text()));
@@ -1177,6 +1177,44 @@ await check("draft: survives a reload, with its files; removing a file takes its
   await page.waitForSelector("[data-draft-state=saved]");
   const last = (await calls()).filter((c) => c.type === "draft").at(-1);
   expect(!last.body.includes("error-shot-1") && last.body.includes("pasted-2"), last.body);
+});
+await check("draft: two tabs on one draft: a tab coming back shows the other's text, and neither overwrites the other unseen", async () => {
+  await page.waitForSelector("[data-draft-state=saved]");
+  const other = await page.context().newPage();
+  await other.goto(`${server.url}/#token=${TOKEN}`);
+  await other.goto(page.url());
+  await other.waitForSelector("[data-draft-editor]");
+  // The second tab edits and saves.
+  await other.fill("[data-draft-title]", "Explain parse failures (from tab 2)");
+  await other.waitForSelector("[data-draft-state=saved]");
+  // The first comes back to the front, with no edits of its own: it shows tab 2's version.
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => document.querySelector("[data-draft-title]").value.endsWith("(from tab 2)"));
+  // Both edit without seeing each other: the second save is refused, and its text stays on screen.
+  await other.fill("[data-draft-title]", "Title from tab 2, again");
+  await other.waitForSelector("[data-draft-state=saved]");
+  await page.fill("[data-draft-title]", "Title from tab 1");
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-state]").getAttribute("data-draft-state")) === "conflict", "conflict state");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "Title from tab 1", "typed text kept");
+  const saves = (await calls()).filter((c) => c.type === "draft" || c.type === "draft-conflict");
+  expect(saves.at(-1).type === "draft-conflict" && saves.at(-2).title === "Title from tab 2, again", "tab 2's save not overwritten");
+  await shot("draft conflict");
+  // Closing now would lose this tab's text: the browser asks first. Once saved, it doesn't.
+  const asks = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  expect(await asks(), "asks before closing with a refused save");
+  // Keeping this tab's version saves it over the other, on purpose.
+  await page.click("[data-draft-keep-mine]");
+  await page.waitForSelector("[data-draft-state=saved]");
+  expect((await calls()).filter((c) => c.type === "draft").at(-1).title === "Title from tab 1", "kept mine");
+  expect(!(await asks()), "doesn't ask once saved");
+  // The other tab, coming back, loads it.
+  await other.bringToFront();
+  await other.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await other.waitForFunction(() => document.querySelector("[data-draft-title]").value === "Title from tab 1");
+  await other.close();
+  await page.bringToFront();
 });
 await check("draft: another branch has its own", async () => {
   await page.goto(`${server.url}/#/branch/spike%2Fparser`);

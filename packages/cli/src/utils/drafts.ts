@@ -28,6 +28,19 @@ export interface Draft {
   assets: DraftAsset[];
   /** null for a draft that has only been looked at. */
   updatedAt: string | null;
+  /**
+   * Which save this is ("" before the first): a save names the one it follows, so two tabs
+   * can't overwrite each other unseen. Never reused, even after the draft is deleted and
+   * started again, so a tab left open from before can't pass for one that's up to date.
+   */
+  rev: string;
+}
+
+/** Left in a draft's folder by `pile submit` while its files go up to a PR it just opened: a later submit picks up from there. */
+export interface Submitted {
+  pr: number;
+  /** The description the PR was opened with (without the files). */
+  body: string;
 }
 
 /** File names we create: no separators, no leading dot, so they can't point outside the assets folder. */
@@ -58,7 +71,7 @@ export class DraftStore {
 
   /** The saved draft, or an empty one when the branch has none. */
   get(branch: string): Draft {
-    let saved: { title?: unknown; body?: unknown; updatedAt?: unknown } = {};
+    let saved: { title?: unknown; body?: unknown; updatedAt?: unknown; rev?: unknown } = {};
     try {
       saved = JSON.parse(readFileSync(join(this.folder(branch), "draft.json"), "utf8"));
     } catch {
@@ -69,6 +82,7 @@ export class DraftStore {
       body: typeof saved.body === "string" ? saved.body : "",
       assets: this.assets(branch),
       updatedAt: typeof saved.updatedAt === "string" ? saved.updatedAt : null,
+      rev: typeof saved.rev === "string" ? saved.rev : "",
     };
   }
 
@@ -78,17 +92,27 @@ export class DraftStore {
     return !!(draft.title.trim() || draft.body.trim() || draft.assets.length);
   }
 
-  /** Replaces the title and body (written atomically: autosave can be cut off at any time). */
-  save(branch: string, change: { title: unknown; body: unknown }): Draft {
+  /**
+   * Replaces the title and body (written atomically: autosave can be cut off at any time).
+   * With `base` (the rev the editor last loaded or saved), a save over a version it hasn't
+   * seen, from another tab say, is refused with a 409 rather than overwriting it.
+   */
+  save(branch: string, change: { title: unknown; body: unknown; base?: unknown }): Draft {
     if (typeof change.title !== "string" || typeof change.body !== "string") {
       throw new ReviewError(400, "BAD_REQUEST", "A draft needs a title and a body, both text");
     }
     if (change.title.length > 1000 || change.body.length > 1_000_000) throw new ReviewError(413, "DRAFT_TOO_LARGE", "The draft is too long");
+    if (change.base !== undefined && typeof change.base !== "string") throw new ReviewError(400, "BAD_REQUEST", "A draft's base is the rev it was loaded at");
+    const now = this.get(branch);
+    // (A draft deleted since, because its PR was opened, takes the save: nothing is overwritten.)
+    if (typeof change.base === "string" && change.base !== now.rev && now.rev !== "" && (now.title !== change.title || now.body !== change.body)) {
+      throw new ReviewError(409, "DRAFT_CHANGED", "This draft was changed in another tab or window");
+    }
     const folder = this.folder(branch);
     this.make(folder);
     const file = join(folder, "draft.json");
-    const temp = `${file}.${process.pid}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ branch, title: change.title, body: change.body, updatedAt: new Date().toISOString() }, null, 2)}\n`);
+    const temp = `${file}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
+    writeFileSync(temp, `${JSON.stringify({ branch, title: change.title, body: change.body, updatedAt: new Date().toISOString(), rev: `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}` }, null, 2)}\n`);
     renameSync(temp, file);
     return this.get(branch);
   }
@@ -99,7 +123,11 @@ export class DraftStore {
     const stored = `${name.stem}-${randomBytes(3).toString("hex")}${name.ext}`;
     const dir = this.assetsDir(branch);
     this.make(dir);
-    const size = await streamToFile(req, join(dir, stored), kind, fileName);
+    // (Written under a name that isn't listed until the whole file is in: a submit or another
+    // tab never sees half a video.)
+    const partial = join(dir, `.${stored}.part`);
+    const size = await streamToFile(req, partial, kind, fileName);
+    renameSync(partial, join(dir, stored));
     return { name: stored, kind, size };
   }
 
@@ -123,6 +151,41 @@ export class DraftStore {
     rmSync(this.folder(branch), { recursive: true, force: true });
   }
 
+  /**
+   * Removes the draft only if it is still the one `seen` (what the PR was made from): text
+   * typed, or a file added or removed, while the PR was being made keeps it. Says whether it went.
+   */
+  removeIfUnchanged(branch: string, seen: Draft): boolean {
+    if (!sameDraft(this.get(branch), seen)) return false;
+    this.remove(branch);
+    return true;
+  }
+
+  /** Notes that `pr` was opened from this draft and its files are going up. */
+  markSubmitted(branch: string, submitted: Submitted): void {
+    const folder = this.folder(branch);
+    this.make(folder);
+    const file = join(folder, "submitted.json");
+    const temp = `${file}.${process.pid}.tmp`;
+    writeFileSync(temp, `${JSON.stringify(submitted)}\n`);
+    renameSync(temp, file);
+  }
+
+  /** The PR has everything it should take from the draft: nothing for a later submit to finish. */
+  unmarkSubmitted(branch: string): void {
+    rmSync(join(this.folder(branch), "submitted.json"), { force: true });
+  }
+
+  /** The PR this draft was opened as, when its files didn't all go up. */
+  submitted(branch: string): Submitted | null {
+    try {
+      const saved = JSON.parse(readFileSync(join(this.folder(branch), "submitted.json"), "utf8")) as { pr?: unknown; body?: unknown };
+      return typeof saved.pr === "number" && typeof saved.body === "string" ? { pr: saved.pr, body: saved.body } : null;
+    } catch {
+      return null;
+    }
+  }
+
   private assets(branch: string): DraftAsset[] {
     let names: string[];
     try {
@@ -141,4 +204,10 @@ export class DraftStore {
       }
     });
   }
+}
+
+/** The same text and the same files. */
+export function sameDraft(a: Draft, b: Draft): boolean {
+  const files = (d: Draft) => d.assets.map((f) => `${f.name}:${f.size}`).join("\n");
+  return a.title === b.title && a.body === b.body && files(a) === files(b);
 }

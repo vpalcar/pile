@@ -1,5 +1,5 @@
 import { ghWithAttachments, videosAsPlayers } from "../review/attachments.js";
-import { leftLocal, usedAssets, videoLabels } from "./draft-submit.js";
+import { chooseContent, leftLocal, usedAssets, videoLabels, type PRContent } from "./draft-submit.js";
 import type { Draft, DraftStore } from "./drafts.js";
 
 export interface DraftUploadDeps {
@@ -7,7 +7,7 @@ export interface DraftUploadDeps {
   upload?: typeof ghWithAttachments;
   prs: {
     get(number: number): Promise<{ body: string | null }>;
-    update(change: { number: number; body: string }): Promise<unknown>;
+    update(change: { number: number; body?: string; title?: string }): Promise<unknown>;
   };
 }
 
@@ -17,7 +17,9 @@ export interface DraftUploadDeps {
  * URL. Videos then need a fix (see videosAsPlayers). Throws, saying what went wrong,
  * when a file was left as a local link.
  */
-export async function uploadDraftAssets(options: { drafts: DraftStore; branch: string; draft: Draft; number: number; repo: string } & DraftUploadDeps): Promise<{ uploaded: number }> {
+export async function uploadDraftAssets(
+  options: { drafts: DraftStore; branch: string; draft: Draft; number: number; repo: string; previous?: string; wait?: (ms: number) => Promise<void> } & DraftUploadDeps,
+): Promise<{ uploaded: number }> {
   const { drafts, branch, draft, number, repo, prs } = options;
   const used = usedAssets(draft.body, draft.assets);
   if (used.length === 0) return { uploaded: 0 };
@@ -25,10 +27,140 @@ export async function uploadDraftAssets(options: { drafts: DraftStore; branch: s
   await (options.upload ?? ghWithAttachments)({ repo, command: ["pr", "edit", String(number)], body: draft.body, files });
 
   const labels = videoLabels(draft.body, files.filter((f) => f.kind === "video").map((f) => f.name));
-  const now = (await prs.get(number)).body ?? "";
+  // A read right after the edit can still give the description from before it (`previous`):
+  // fixing that one would put it back. Read again until the edit shows.
+  const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let now = (await prs.get(number)).body ?? "";
+  for (let tries = 1; options.previous !== undefined && now === options.previous && tries < 6; tries++) {
+    await wait(1000 * tries);
+    now = (await prs.get(number)).body ?? "";
+  }
+  if (options.previous !== undefined && now === options.previous) throw new Error("GitHub doesn't show the uploaded files in the description yet");
   const fixed = labels.length > 0 ? videosAsPlayers(now, labels) : now;
   if (fixed !== now) await prs.update({ number, body: fixed });
   const stuck = leftLocal(fixed, used);
   if (stuck.length > 0) throw new Error(`GitHub kept local links for ${stuck.join(", ")}`);
   return { uploaded: files.length };
+}
+
+/** What became of a branch's draft once its PR exists: spent, or kept (and why). */
+export interface DraftOutcome {
+  used: boolean;
+  kept?: string;
+}
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+
+/**
+ * Finishes a PR opened from a draft: brings it up to the draft (its files uploaded, and
+ * its text, if the draft changed since the PR was opened from a queue), then deletes the
+ * draft. The draft is kept, with the reason, whenever the PR doesn't hold all of it: a
+ * flag replaced part of it, a file isn't in the description, an upload failed, or it was
+ * edited meanwhile. Nothing the user wrote or added is deleted before it is on the PR.
+ *
+ * `seen` is the draft as it was read when the PR's content was chosen; `posted` is what the
+ * PR says now (pile just opened it, or a queued create just ran).
+ */
+export async function finishDraft(
+  options: {
+    drafts: DraftStore;
+    branch: string;
+    seen: Draft;
+    content: PRContent & { titleFrom: "flag" | "draft" | "default" };
+    posted: { title: string; body: string };
+    number: number;
+    repo: string;
+  } & DraftUploadDeps,
+): Promise<DraftOutcome> {
+  const { drafts, branch, seen, content, posted, number } = options;
+  const where = `the draft is kept in ${drafts.folder(branch)}`;
+  const reasons: string[] = [];
+  if (content.bodyFrom === "flag") reasons.push("--body was given, so its description wasn't used");
+  if (content.titleFrom === "flag" && seen.title.trim() && seen.title.trim() !== content.title) reasons.push("--title was given, so its title wasn't used");
+
+  if (content.bodyFrom === "template" && seen.assets.length > 0) {
+    reasons.push(`its description was empty, so its ${seen.assets.length} ${plural(seen.assets.length, "file wasn't", "files weren't")} added`);
+  }
+  if (content.bodyFrom === "draft") {
+    const used = usedAssets(content.body, seen.assets);
+    try {
+      // (A queued PR was opened with the text of its day: the draft may say more now.)
+      const title = content.titleFrom === "draft" && content.title !== posted.title ? content.title : undefined;
+      if (title !== undefined) await options.prs.update({ number, title });
+      if (used.length > 0) {
+        await uploadDraftAssets({ ...options, draft: { ...seen, body: content.body }, previous: posted.body });
+      } else if (content.body !== posted.body) {
+        await options.prs.update({ number, body: content.body });
+      }
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      const missing = used.length > 0 ? `without ${plural(used.length, "its file", `its ${used.length} files`)}` : "with the draft's earlier text";
+      return { used: true, kept: `${why}. The PR is open ${missing}; ${where}, and \`pile submit\` tries again` };
+    }
+    // (On the PR now: a later submit has nothing to pick up.)
+    drafts.unmarkSubmitted(branch);
+    const unused = seen.assets.filter((a) => !used.includes(a));
+    if (unused.length > 0) {
+      reasons.push(`${unused.map((a) => a.name).join(", ")} ${plural(unused.length, "isn't", "aren't")} in its description, so ${plural(unused.length, "it wasn't", "they weren't")} added`);
+    }
+  }
+  if (reasons.length > 0) return { used: content.bodyFrom !== "flag" || content.titleFrom !== "flag", kept: `${reasons.join("; ")}; ${where}` };
+  if (!drafts.removeIfUnchanged(branch, seen)) return { used: true, kept: `it was changed while the PR was being opened, so the PR has the earlier version; ${where}` };
+  return { used: true };
+}
+
+/**
+ * After `pile sync` has opened a PR queued offline by `pile submit`: finishes it from the
+ * branch's draft as it is now (the queue holds the text of its day, without the files).
+ * null when the queued PR wasn't made from a draft, or the draft is gone.
+ */
+export async function finishQueuedDraft(
+  options: {
+    drafts: DraftStore;
+    payload: Record<string, unknown>;
+    pr: { number: number; title: string; body: string | null };
+    repo: string;
+  } & DraftUploadDeps,
+): Promise<{ branch: string; outcome: DraftOutcome } | null> {
+  const { drafts, payload, pr } = options;
+  const from = payload.fromDraft as { titleFrom?: unknown; bodyFrom?: unknown } | undefined;
+  const branch = payload.branch;
+  if (!from || typeof branch !== "string" || !drafts.exists(branch)) return null;
+  const queued = { title: String(payload.title ?? ""), body: String(payload.body ?? "") };
+  const seen = drafts.get(branch);
+  const content = chooseContent({
+    draft: seen,
+    titleFlag: from.titleFrom === "flag" ? queued.title : undefined,
+    bodyFlag: from.bodyFrom === "flag" ? queued.body : undefined,
+    template: from.bodyFrom === "template" ? queued.body : "",
+    fallbackTitle: queued.title,
+  });
+  const posted = { title: pr.title, body: pr.body ?? "" };
+  if (content.bodyFrom === "draft") drafts.markSubmitted(branch, { pr: pr.number, body: posted.body });
+  return { branch, outcome: await finishDraft({ ...options, branch, seen, content, posted, number: pr.number }) };
+}
+
+/**
+ * A later `pile submit` on a branch whose PR was opened from its draft but didn't get all of
+ * it (an upload cut off, gh failing): finishes it, if the PR still says what pile opened it
+ * with. null when there is nothing to finish for this PR.
+ */
+export async function resumeDraft(
+  options: {
+    drafts: DraftStore;
+    branch: string;
+    seen: Draft;
+    content: PRContent & { titleFrom: "flag" | "draft" | "default" };
+    pr: { number: number; title: string; body: string | null };
+    repo: string;
+  } & DraftUploadDeps,
+): Promise<DraftOutcome | null> {
+  const { drafts, branch, pr } = options;
+  const mark = drafts.submitted(branch);
+  if (!mark || mark.pr !== pr.number) return null;
+  // (Edited on GitHub since: rewriting it with the draft would undo that.)
+  if ((pr.body ?? "") !== mark.body) {
+    return { used: false, kept: `#${pr.number}'s description was changed after pile opened it, so the rest of the draft wasn't added; add it on GitHub. The draft is kept in ${drafts.folder(branch)}` };
+  }
+  return finishDraft({ ...options, posted: { title: pr.title, body: pr.body ?? "" }, number: pr.number });
 }

@@ -9,7 +9,7 @@ import { createPile } from "@pile/core";
 import { startReviewServer } from "../src/review/server.js";
 import { ReviewService } from "../src/review/service.js";
 import { chooseContent, leftLocal, usedAssets, videoLabels, withoutAssets } from "../src/utils/draft-submit.js";
-import { uploadDraftAssets } from "../src/utils/draft-upload.js";
+import { finishDraft, finishQueuedDraft, resumeDraft, uploadDraftAssets } from "../src/utils/draft-upload.js";
 import { DraftStore, type Draft } from "../src/utils/drafts.js";
 import { createCliRepo } from "./helpers.js";
 
@@ -19,7 +19,7 @@ const store = () => new DraftStore(mkdtempSync(join(tmpdir(), "pile-drafts-")));
 describe("DraftStore", () => {
   it("keeps a title and body per branch, and nothing for a branch without a draft", () => {
     const drafts = store();
-    expect(drafts.get("feature/a")).toEqual({ title: "", body: "", assets: [], updatedAt: null });
+    expect(drafts.get("feature/a")).toEqual({ title: "", body: "", assets: [], updatedAt: null, rev: "" });
     expect(drafts.exists("feature/a")).toBe(false);
 
     drafts.save("feature/a", { title: "Add a", body: "Does a.\n" });
@@ -96,10 +96,61 @@ describe("DraftStore", () => {
     const cut = new PassThrough();
     const pending = drafts.addAsset("a", "cut.png", cut as never);
     cut.write(Buffer.alloc(10));
+    // Half in: not one of the draft's files yet.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(drafts.get("a").assets).toEqual([]);
+    expect(readdirSync(join(drafts.folder("a"), "assets"))).toHaveLength(1);
     cut.destroy(new Error("socket hang up"));
     await expect(pending).rejects.toThrow();
     expect(drafts.get("a").assets).toEqual([]);
     expect(readdirSync(join(drafts.folder("a"), "assets"))).toEqual([]);
+  });
+
+  it("refuses a save over a version the editor hasn't seen (another tab's), and takes one that follows it", () => {
+    const drafts = store();
+    const first = drafts.save("a", { title: "t", body: "from tab 1", base: "" });
+    expect(first.rev).toMatch(/^[0-9a-z]+-[0-9a-f]{8}$/);
+    // Tab 2 loaded that rev and saved; tab 1 still thinks it's at it.
+    const second = drafts.save("a", { title: "t", body: "from tab 2", base: first.rev });
+    expect(second.rev).not.toBe(first.rev);
+    expect(() => drafts.save("a", { title: "t", body: "from tab 1, again", base: first.rev })).toThrow(expect.objectContaining({ status: 409, code: "DRAFT_CHANGED" }));
+    expect(drafts.get("a").body).toBe("from tab 2");
+    // Saving what's already there isn't a conflict; nor is a save without a base (the CLI's).
+    expect(drafts.save("a", { title: "t", body: "from tab 2", base: first.rev }).body).toBe("from tab 2");
+    const last = drafts.save("a", { title: "t", body: "anything" });
+    expect(() => drafts.save("a", { title: "t", body: "x", base: 4 })).toThrow(/base/);
+    // A draft deleted since (its PR was opened) takes a late save: nothing is overwritten...
+    drafts.remove("a");
+    const late = drafts.save("a", { title: "t", body: "typed after submit, tab 1", base: last.rev });
+    expect(late.body).toBe("typed after submit, tab 1");
+    // ...but a second tab from before the delete, holding the same old rev, can't overwrite that.
+    expect(() => drafts.save("a", { title: "t", body: "typed after submit, tab 2", base: last.rev })).toThrow(expect.objectContaining({ status: 409 }));
+  });
+
+  it("is removed only while it's still the version the PR was made from", async () => {
+    const drafts = store();
+    drafts.save("a", { title: "t", body: "b" });
+    const seen = drafts.get("a");
+    drafts.save("a", { title: "t", body: "b, and more typed during submit" });
+    expect(drafts.removeIfUnchanged("a", seen)).toBe(false);
+    expect(drafts.get("a").body).toBe("b, and more typed during submit");
+    const again = drafts.get("a");
+    await drafts.addAsset("a", "late.png", upload(1));
+    expect(drafts.removeIfUnchanged("a", again)).toBe(false);
+    expect(drafts.removeIfUnchanged("a", drafts.get("a"))).toBe(true);
+    expect(existsSync(drafts.folder("a"))).toBe(false);
+  });
+
+  it("notes the PR it was opened as, until the draft goes", () => {
+    const drafts = store();
+    drafts.save("a", { title: "t", body: "b" });
+    expect(drafts.submitted("a")).toBeNull();
+    drafts.markSubmitted("a", { pr: 12, body: "b without files" });
+    expect(drafts.submitted("a")).toEqual({ pr: 12, body: "b without files" });
+    // (Not one of the draft's files.)
+    expect(drafts.get("a").assets).toEqual([]);
+    drafts.remove("a");
+    expect(drafts.submitted("a")).toBeNull();
   });
 
   it("is gone with remove", async () => {
@@ -113,7 +164,7 @@ describe("DraftStore", () => {
   });
 });
 
-const draft = (over: Partial<Draft> = {}): Draft => ({ title: "", body: "", assets: [], updatedAt: null, ...over });
+const draft = (over: Partial<Draft> = {}): Draft => ({ title: "", body: "", assets: [], updatedAt: null, rev: "", ...over });
 const shot = { name: "shot-a1b2c3.png", kind: "image" as const, size: 1 };
 const clip = { name: "demo-d4e5f6.mp4", kind: "video" as const, size: 1 };
 
@@ -121,14 +172,14 @@ describe("what a new PR says (chooseContent)", () => {
   const base = { template: "## Template", fallbackTitle: "add a" };
 
   it("takes the draft over the defaults", () => {
-    expect(chooseContent({ ...base, draft: draft({ title: "Add a", body: "From the draft" }) })).toEqual({ title: "Add a", body: "From the draft", bodyFrom: "draft" });
+    expect(chooseContent({ ...base, draft: draft({ title: "Add a", body: "From the draft" }) })).toEqual({ title: "Add a", titleFrom: "draft", body: "From the draft", bodyFrom: "draft" });
   });
 
   it("falls back to the template and the branch's title without a draft, or with a blank one", () => {
-    expect(chooseContent({ ...base, draft: null })).toEqual({ title: "add a", body: "## Template", bodyFrom: "template" });
-    expect(chooseContent({ ...base, draft: draft({ title: "  ", body: "\n" }) })).toEqual({ title: "add a", body: "## Template", bodyFrom: "template" });
+    expect(chooseContent({ ...base, draft: null })).toEqual({ title: "add a", titleFrom: "default", body: "## Template", bodyFrom: "template" });
+    expect(chooseContent({ ...base, draft: draft({ title: "  ", body: "\n" }) })).toEqual({ title: "add a", titleFrom: "default", body: "## Template", bodyFrom: "template" });
     // A title alone is still used.
-    expect(chooseContent({ ...base, draft: draft({ title: "Only a title" }) })).toEqual({ title: "Only a title", body: "## Template", bodyFrom: "template" });
+    expect(chooseContent({ ...base, draft: draft({ title: "Only a title" }) })).toEqual({ title: "Only a title", titleFrom: "draft", body: "## Template", bodyFrom: "template" });
   });
 
   it("says where a draft with a title but no body left the body", () => {
@@ -138,7 +189,7 @@ describe("what a new PR says (chooseContent)", () => {
 
   it("lets --title and --body win, and says where the body came from", () => {
     const d = draft({ title: "Add a", body: "From the draft" });
-    expect(chooseContent({ ...base, draft: d, titleFlag: "Flag title", bodyFlag: "Flag body" })).toEqual({ title: "Flag title", body: "Flag body", bodyFrom: "flag" });
+    expect(chooseContent({ ...base, draft: d, titleFlag: "Flag title", bodyFlag: "Flag body" })).toEqual({ title: "Flag title", titleFrom: "flag", body: "Flag body", bodyFrom: "flag" });
     // An empty --body is still a choice.
     expect(chooseContent({ ...base, draft: d, bodyFlag: "" }).body).toBe("");
   });
@@ -210,6 +261,37 @@ describe("uploadDraftAssets", () => {
     await expect(uploadDraftAssets({ drafts, branch: "a", draft: { ...draft, body: "text only" }, number: 1, repo: "o/r", upload: never, prs: { get: never, update: never } })).resolves.toEqual({ uploaded: 0 });
   });
 
+  it("reads the PR again while GitHub still answers with the description from before the upload", async () => {
+    const { drafts, draft } = await withFiles();
+    const before = "intro without the files";
+    const after = "![the shot](https://github.com/user-attachments/assets/1)\n\n[demo](https://github.com/user-attachments/assets/2)\n";
+    let reads = 0;
+    let remote = after;
+    const waits: number[] = [];
+    await uploadDraftAssets({
+      drafts,
+      branch: "a",
+      draft,
+      number: 7,
+      repo: "o/r",
+      previous: before,
+      wait: async (ms) => void waits.push(ms),
+      upload: async () => "",
+      // (Two stale reads, then the edit shows.)
+      prs: { get: async () => ({ body: ++reads <= 2 ? before : remote }), update: async ({ body }) => void (remote = body!) },
+    });
+    expect(reads).toBe(3);
+    expect(waits).toEqual([1000, 2000]);
+    // The video fix went onto the new description, not the stale one.
+    expect(remote).toBe("![the shot](https://github.com/user-attachments/assets/1)\n\nhttps://github.com/user-attachments/assets/2\n");
+    // Never caught up: an error (the draft is kept), not a fix written over the upload.
+    const updates: unknown[] = [];
+    await expect(
+      uploadDraftAssets({ drafts, branch: "a", draft, number: 7, repo: "o/r", previous: before, wait: async () => {}, upload: async () => "", prs: { get: async () => ({ body: before }), update: async (c) => void updates.push(c) } }),
+    ).rejects.toThrow(/doesn't show the uploaded files/);
+    expect(updates).toEqual([]);
+  });
+
   it("fails, naming the file, when gh leaves a local link; and passes gh's own error on", async () => {
     const { drafts, a, draft } = await withFiles();
     await expect(
@@ -218,6 +300,235 @@ describe("uploadDraftAssets", () => {
     await expect(
       uploadDraftAssets({ drafts, branch: "a", draft, number: 7, repo: "o/r", upload: async () => Promise.reject(new Error("Uploading images and videos needs gh 2.99 or later")), prs: { get: async () => ({ body: "" }), update: async () => {} } }),
     ).rejects.toThrow(/gh 2.99/);
+  });
+});
+
+describe("finishDraft (what becomes of a draft once its PR exists)", () => {
+  const remote = () => {
+    const pr = { title: "", body: "" };
+    const calls: string[] = [];
+    return {
+      pr,
+      calls,
+      prs: {
+        get: async () => ({ body: pr.body }),
+        update: async (c: { body?: string; title?: string }) => {
+          calls.push(`update ${JSON.stringify(c)}`);
+          if (c.body !== undefined) pr.body = c.body;
+          if (c.title !== undefined) pr.title = c.title;
+        },
+      },
+      // gh's rewrite: every ./name becomes an uploaded URL (a video, a link).
+      upload: async (o: { body: string; files: Array<{ name: string }> }) => {
+        calls.push(`gh ${o.files.map((f) => f.name).join(",")}`);
+        pr.body = o.files.reduce((b, f, i) => b.replace(`(./${f.name})`, `(https://github.com/user-attachments/assets/${i})`), o.body).replace(/!\[([^\]]*)\]\((https:[^)]+)\)(?=\n|$)/g, (m, l, u) => (/\.(mp4)/.test(m) ? `[${l}](${u})` : m));
+        return "";
+      },
+    };
+  };
+  const run = async (setup: (drafts: DraftStore) => Promise<{ content: Parameters<typeof chooseContent>[0] }>, gh?: (r: ReturnType<typeof remote>) => typeof r.upload) => {
+    const drafts = store();
+    const { content: choice } = await setup(drafts);
+    const seen = drafts.get("a");
+    const content = chooseContent({ ...choice, draft: seen });
+    const r = remote();
+    const used = usedAssets(content.body, seen.assets);
+    Object.assign(r.pr, { title: content.title, body: withoutAssets(content.body, used) });
+    // (As pile submit does, once it has opened the PR.)
+    if (content.bodyFrom === "draft") drafts.markSubmitted("a", { pr: 9, body: r.pr.body });
+    const outcome = await finishDraft({ drafts, branch: "a", seen, content, posted: { ...r.pr }, number: 9, repo: "o/r", prs: r.prs, upload: (gh ? gh(r) : r.upload) as never });
+    return { drafts, outcome, r, exists: existsSync(drafts.folder("a")) };
+  };
+  const base = { template: "## Template", fallbackTitle: "a", draft: null };
+
+  it("deletes a draft once the PR has its title, its text and every file", async () => {
+    const { outcome, r, exists } = await run(async (d) => {
+      const shot = await d.addAsset("a", "shot.png", upload(2));
+      d.save("a", { title: "T", body: `See ![shot](./${shot.name})` });
+      return { content: base };
+    });
+    expect(outcome).toEqual({ used: true });
+    expect(exists).toBe(false);
+    expect(r.pr.body).toMatch(/^See !\[shot\]\(https:\/\/github.com\/user-attachments\/assets\/0\)$/);
+  });
+
+  it("keeps it, saying why, when a file isn't in the description", async () => {
+    const { outcome, exists } = await run(async (d) => {
+      await d.addAsset("a", "orphan.png", upload(2));
+      d.save("a", { title: "T", body: "text only" });
+      return { content: base };
+    });
+    expect(outcome.kept).toMatch(/orphan-[0-9a-f]{6}\.png isn't in its description/);
+    expect(exists).toBe(true);
+  });
+
+  it("keeps it when --title or --body replaced part of it, but still uploads the files the PR shows", async () => {
+    const title = await run(async (d) => {
+      const shot = await d.addAsset("a", "shot.png", upload(2));
+      d.save("a", { title: "Draft title", body: `![s](./${shot.name})` });
+      return { content: { ...base, titleFlag: "Flag title" } };
+    });
+    expect(title.outcome.kept).toMatch(/--title was given/);
+    expect(title.r.calls.some((c) => c.startsWith("gh "))).toBe(true);
+    expect(title.exists).toBe(true);
+    // The files are on the PR: a later submit has nothing to finish.
+    expect(title.drafts.submitted("a")).toBeNull();
+    const body = await run(async (d) => {
+      d.save("a", { title: "Draft title", body: "draft body" });
+      return { content: { ...base, bodyFlag: "flag body" } };
+    });
+    expect(body.outcome).toMatchObject({ used: true, kept: expect.stringMatching(/--body was given/) });
+    expect(body.r.calls).toEqual([]);
+    expect(body.exists).toBe(true);
+    // --title the same as the draft's: nothing of the draft is lost.
+    const same = await run(async (d) => {
+      d.save("a", { title: "Same", body: "b" });
+      return { content: { ...base, titleFlag: "Same" } };
+    });
+    expect(same.outcome).toEqual({ used: true });
+  });
+
+  it("deletes a title-only draft (the PR has the template), and keeps one whose files had no description to go in", async () => {
+    const only = await run(async (d) => {
+      d.save("a", { title: "Just a title", body: "" });
+      return { content: base };
+    });
+    expect(only.outcome).toEqual({ used: true });
+    expect(only.r.pr).toEqual({ title: "Just a title", body: "## Template" });
+    const files = await run(async (d) => {
+      await d.addAsset("a", "x.png", upload(1));
+      d.save("a", { title: "T", body: "" });
+      return { content: base };
+    });
+    expect(files.outcome.kept).toMatch(/description was empty/);
+  });
+
+  it("keeps it, with gh's reason, when the upload fails; the PR stays without the files", async () => {
+    const { outcome, exists, r, drafts } = await run(
+      async (d) => {
+        const clip = await d.addAsset("a", "clip.mp4", upload(2));
+        d.save("a", { title: "T", body: `Demo:\n\n![clip](./${clip.name})\n` });
+        return { content: base };
+      },
+      () => async () => {
+        throw new Error("Uploading images and videos needs the GitHub CLI");
+      },
+    );
+    expect(outcome.kept).toMatch(/^Uploading images and videos needs the GitHub CLI\. The PR is open without its file; the draft is kept in .*`pile submit` tries again$/);
+    expect(exists).toBe(true);
+    expect(r.pr.body).toBe("Demo:\n\n");
+    // Noted, for the next submit to finish.
+    expect(drafts.submitted("a")).toEqual({ pr: 9, body: "Demo:\n\n" });
+  });
+
+  it("keeps it when the editor saved while the PR was being opened", async () => {
+    let into: DraftStore | null = null;
+    const typed = await run(
+      async (d) => {
+        into = d;
+        const shot = await d.addAsset("a", "shot.png", upload(2));
+        d.save("a", { title: "T", body: `![s](./${shot.name})` });
+        return { content: base };
+      },
+      (r) => async (o) => {
+        // (The editor autosaves while gh is uploading.)
+        into!.save("a", { title: "T", body: `${into!.get("a").body}\n\nand one more line` });
+        return r.upload(o);
+      },
+    );
+    expect(typed.outcome.kept).toMatch(/changed while the PR was being opened/);
+    expect(typed.drafts.get("a").body).toMatch(/and one more line$/);
+  });
+});
+
+describe("resumeDraft (a later pile submit, after the files didn't all go up)", () => {
+  const setup = async () => {
+    const drafts = store();
+    const shot = await drafts.addAsset("a", "shot.png", upload(2));
+    drafts.save("a", { title: "T", body: `Look ![s](./${shot.name})` });
+    drafts.markSubmitted("a", { pr: 4, body: "Look " });
+    const seen = drafts.get("a");
+    return { drafts, seen, content: chooseContent({ draft: seen, template: "", fallbackTitle: "a" }) };
+  };
+
+  it("finishes the PR pile opened, then deletes the draft", async () => {
+    const { drafts, seen, content } = await setup();
+    let body = "Look ";
+    const outcome = await resumeDraft({
+      drafts,
+      branch: "a",
+      seen,
+      content,
+      pr: { number: 4, title: "T", body },
+      repo: "o/r",
+      prs: { get: async () => ({ body }), update: async () => {} },
+      upload: async (o) => ((body = o.body.replace(/\(\.\/[^)]+\)/, "(https://github.com/user-attachments/assets/1)")), ""),
+    });
+    expect(outcome).toEqual({ used: true });
+    expect(body).toBe("Look ![s](https://github.com/user-attachments/assets/1)");
+    expect(drafts.exists("a")).toBe(false);
+  });
+
+  it("leaves a PR edited on GitHub since alone, and one that isn't the PR it was opened as", async () => {
+    const { drafts, seen, content } = await setup();
+    const never = async () => {
+      throw new Error("must not touch the PR");
+    };
+    const deps = { drafts, branch: "a", seen, content, repo: "o/r", prs: { get: never, update: never }, upload: never };
+    expect((await resumeDraft({ ...deps, pr: { number: 4, title: "T", body: "Look (edited on GitHub)" } }))?.kept).toMatch(/changed after pile opened it/);
+    expect(await resumeDraft({ ...deps, pr: { number: 5, title: "T", body: "Look " } })).toBeNull();
+    expect(drafts.exists("a")).toBe(true);
+  });
+});
+
+describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)", () => {
+  it("brings the PR up to the draft as it is now, uploads its files, then deletes it", async () => {
+    const drafts = store();
+    drafts.save("a", { title: "Old title", body: "old text" });
+    const shot = await drafts.addAsset("a", "shot.png", upload(2));
+    // Edited after the submit was queued.
+    drafts.save("a", { title: "New title", body: `new text ![s](./${shot.name})` });
+    const pr = { number: 5, title: "Old title", body: "old text" };
+    const updates: unknown[] = [];
+    let ghBody = "";
+    const done = await finishQueuedDraft({
+      drafts,
+      payload: { branch: "a", title: "Old title", body: "old text", fromDraft: { titleFrom: "draft", bodyFrom: "draft" } },
+      pr,
+      repo: "o/r",
+      prs: { get: async () => ({ body: ghBody }), update: async (c) => void updates.push(c) },
+      upload: async (o) => ((ghBody = o.body.replace(`(./${shot.name})`, "(https://github.com/user-attachments/assets/1)")), ""),
+    });
+    expect(done).toEqual({ branch: "a", outcome: { used: true } });
+    expect(updates).toEqual([{ number: 5, title: "New title" }]);
+    expect(ghBody).toBe("new text ![s](https://github.com/user-attachments/assets/1)");
+    expect(drafts.exists("a")).toBe(false);
+  });
+
+  it("leaves alone a queued PR that wasn't made from a draft, and a draft that's gone", async () => {
+    const drafts = store();
+    const never = async () => {
+      throw new Error("no");
+    };
+    const deps = { drafts, pr: { number: 1, title: "t", body: "b" }, repo: "o/r", prs: { get: never, update: never } };
+    expect(await finishQueuedDraft({ ...deps, payload: { branch: "a", title: "t", body: "b" } })).toBeNull();
+    expect(await finishQueuedDraft({ ...deps, payload: { branch: "a", title: "t", body: "b", fromDraft: { titleFrom: "draft", bodyFrom: "draft" } } })).toBeNull();
+  });
+
+  it("keeps the draft, and notes the PR for the next submit, when the upload fails", async () => {
+    const drafts = store();
+    const shot = await drafts.addAsset("a", "shot.png", upload(2));
+    drafts.save("a", { title: "T", body: `![s](./${shot.name})` });
+    const done = await finishQueuedDraft({
+      drafts,
+      payload: { branch: "a", title: "T", body: "", fromDraft: { titleFrom: "draft", bodyFrom: "draft" } },
+      pr: { number: 8, title: "T", body: "" },
+      repo: "o/r",
+      prs: { get: async () => ({ body: "" }), update: async () => {} },
+      upload: async () => Promise.reject(new Error("GitHub didn't take the attachment: connection reset")),
+    });
+    expect(done?.outcome.kept).toMatch(/connection reset/);
+    expect(drafts.submitted("a")).toEqual({ pr: 8, body: "" });
   });
 });
 
@@ -255,13 +566,19 @@ describe("draft endpoints", () => {
   it("saves and reads a draft in the repository's .pile/drafts", async () => {
     const { repo, server, q } = await setup();
     try {
-      expect(json(await http(server.port, "GET", `/api/draft${q()}`))).toEqual({ title: "", body: "", assets: [], updatedAt: null });
+      expect(json(await http(server.port, "GET", `/api/draft${q()}`))).toEqual({ title: "", body: "", assets: [], updatedAt: null, rev: "" });
       const saved = await put(server.port, "feature/a", { title: "Add a", body: "Does a" });
       expect(saved.status).toBe(200);
       expect(json(await http(server.port, "GET", `/api/draft${q()}`))).toMatchObject({ title: "Add a", body: "Does a" });
       expect(existsSync(join(repo.dir, ".pile", "drafts"))).toBe(true);
       expect((await put(server.port, "feature/a", { title: 5, body: "" })).status).toBe(400);
       expect((await put(server.port, "feature/a", { title: "x" })).status).toBe(400);
+      // A tab that saves over another tab's save it hasn't seen gets a 409, and nothing is overwritten.
+      const seen = json(saved).rev;
+      expect(json(await put(server.port, "feature/a", { title: "Add a", body: "tab 2", base: seen })).rev).not.toBe(seen);
+      const stale = await put(server.port, "feature/a", { title: "Add a", body: "tab 1", base: seen });
+      expect([stale.status, json(stale).code]).toEqual([409, "DRAFT_CHANGED"]);
+      expect(json(await http(server.port, "GET", `/api/draft${q()}`)).body).toBe("tab 2");
     } finally {
       await server.close();
     }
