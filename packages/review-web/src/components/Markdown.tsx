@@ -1,15 +1,17 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import DOMPurify from "dompurify";
+import { copy as copyText } from "../lib/util";
 import { currentSignatures, isSigned, resign, signatureLive, withoutSignatures } from "../lib/media";
 
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
-  if (node.tagName === "A") {
+  // (Links within the text, footnotes say, stay on the page: Markdown scrolls to them.)
+  if (node.tagName === "A" && !(node.getAttribute("href") ?? "").startsWith("#")) {
     node.setAttribute("target", "_blank");
     node.setAttribute("rel", "noreferrer");
   }
 });
 
-const sanitize = (html: string | null) => (html ? DOMPurify.sanitize(html, { ADD_ATTR: ["target"], FORBID_TAGS: ["style", "form"] }) : "");
+const sanitize = (html: string | null) => (html ? DOMPurify.sanitize(html, { ADD_ATTR: ["target"], ADD_TAGS: ["math-renderer"], FORBID_TAGS: ["style", "form"] }) : "");
 
 /** Tries per element until it loads (a file that's gone fails with every signature)... */
 const MAX_RETRIES = 3;
@@ -236,6 +238,59 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
     };
   }, []);
 
+  // Code blocks get a copy button (GitHub adds one in its own script).
+  useLayoutEffect(() => {
+    for (const pre of root.current?.querySelectorAll("pre") ?? []) {
+      // (Around whatever scrolls, GitHub's wrapper or the <pre>: the button stays put
+      // when wide code scrolls, and isn't inside what it copies.)
+      const scroller = pre.parentElement?.matches(".highlight, .snippet-clipboard-content") ? pre.parentElement : pre;
+      if (scroller.parentElement?.classList.contains("md-copy-host")) continue;
+      const host = document.createElement("div");
+      host.className = "md-copy-host";
+      scroller.replaceWith(host);
+      host.append(scroller);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "md-copy";
+      button.textContent = "Copy";
+      button.setAttribute("aria-label", "Copy code");
+      host.append(button);
+    }
+  }, [clean]);
+
+  // Clicks: copy buttons, and links within the text (footnotes and their way back),
+  // which the page's own routing (#/pr/…) would otherwise take for a page change.
+  const onClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    const copy = target.closest<HTMLButtonElement>(".md-copy");
+    if (copy) {
+      const code = copy.parentElement?.querySelector("pre")?.textContent ?? "";
+      void copyText(code.replace(/\n$/, "")).then((ok) => {
+        copy.textContent = ok ? "Copied" : "Couldn't copy";
+        clearTimeout(Number(copy.dataset.reset));
+        copy.dataset.reset = String(setTimeout(() => (copy.textContent = "Copy"), 1200));
+      });
+      return;
+    }
+    const link = target.closest<HTMLAnchorElement>("a[href^='#']");
+    if (!link || !root.current) return;
+    const raw = link.getAttribute("href")!.slice(1);
+    let id = raw;
+    try {
+      id = decodeURIComponent(raw);
+    } catch {
+      // (Not a valid escape, "#50%" say: the id as written.)
+    }
+    // (GitHub prefixes ids with user-content-; a hand-written link may not.)
+    const to = root.current.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"], [id="${CSS.escape(`user-content-${id}`)}"]`);
+    // (Nowhere on the page to go: left to the browser.)
+    if (!to) return;
+    event.preventDefault();
+    to.scrollIntoView({ block: "center", behavior: "smooth" });
+    to.classList.add("md-flash");
+    setTimeout(() => to.classList.remove("md-flash"), 1500);
+  };
+
   // A rebuilt description has new elements: the old ones are done with. (Listeners are
   // attached before paint, in the same task as the DOM: no load can fail unseen.)
   useLayoutEffect(() => {
@@ -243,5 +298,5 @@ export const Markdown = memo(function Markdown({ html, className = "" }: { html:
     resting.current.clear();
   }, [clean]);
 
-  return <div ref={root} className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: clean }} />;
+  return <div ref={root} className={`markdown ${className}`} onClick={onClick} dangerouslySetInnerHTML={{ __html: clean }} />;
 }, (a, b) => a.html === b.html && a.className === b.className);

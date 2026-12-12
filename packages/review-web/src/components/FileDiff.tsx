@@ -53,7 +53,7 @@ function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promi
       ({ lines }) => (fitsWhole(lines) ? lines : null),
       (error: { status?: number }) => {
         if (error.status === 404) setTimeout(() => wholeFiles.get(key) === read && wholeFiles.delete(key), 60_000);
-        else if (error.status !== 413) wholeFiles.delete(key);
+        else if (error.status !== 413 && wholeFiles.get(key) === read) wholeFiles.delete(key);
         return null;
       },
     );
