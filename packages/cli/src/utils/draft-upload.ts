@@ -98,13 +98,21 @@ export async function finishDraft(
   if (content.bodyFrom === "template" && seen.assets.length > 0) {
     reasons.push(`its description was empty, so its ${seen.assets.length} ${plural(seen.assets.length, "file wasn't", "files weren't")} added`);
   }
+  // A queued PR was opened with the title of its day: the draft's may be newer, whatever
+  // its description (not over a title someone changed on GitHub since).
+  if (content.titleFrom === "draft" && content.title !== posted.title) {
+    if (resume?.titleChanged) reasons.push("the PR's title was changed on GitHub, so its title wasn't used");
+    else {
+      try {
+        await options.prs.update({ number, title: content.title });
+      } catch (error) {
+        return { used: true, kept: `${error instanceof Error ? error.message : String(error)}. The PR is open with the draft's earlier title; ${where}` };
+      }
+    }
+  }
   if (content.bodyFrom === "draft") {
     const used = usedAssets(content.body, seen.assets);
     try {
-      // (A queued PR was opened with the text of its day: the draft may say more now.)
-      // (Not over a title someone changed on GitHub since.)
-      const title = content.titleFrom === "draft" && content.title !== posted.title && !resume?.titleChanged ? content.title : undefined;
-      if (title !== undefined) await options.prs.update({ number, title });
       if (used.length > 0) {
         await uploadDraftAssets({
           ...options,
@@ -127,7 +135,6 @@ export async function finishDraft(
     }
     // (On the PR now: a later submit has nothing to pick up.)
     drafts.unmarkSubmitted(branch);
-    if (resume?.titleChanged && content.titleFrom === "draft" && content.title !== posted.title) reasons.push("the PR's title was changed on GitHub, so its title wasn't used");
     const unused = seen.assets.filter((a) => !used.includes(a));
     if (unused.length > 0) {
       reasons.push(`${unused.map((a) => a.name).join(", ")} ${plural(unused.length, "isn't", "aren't")} in its description, so ${plural(unused.length, "it wasn't", "they weren't")} added`);
@@ -199,6 +206,7 @@ export async function resumeDraft(
   // before it could note so.)
   const uploaded = !!mark.uploaded || ((pr.body ?? "") !== mark.body && isUploadOf(pr.body ?? "", options.seen.body, options.seen.assets));
   if (!uploaded && (pr.body ?? "") !== mark.body) {
+    drafts.unmarkSubmitted(branch); // (said once: nothing a later submit can do about it)
     return { used: false, kept: `#${pr.number}'s description was changed after pile opened it, so the rest of the draft wasn't added; add it on GitHub. The draft is kept in ${drafts.folder(branch)}` };
   }
   // (The files went up with the description of that day: one edited since isn't on the PR.)

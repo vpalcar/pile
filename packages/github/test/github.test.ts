@@ -581,6 +581,15 @@ describe("OfflineQueueProcessor: a queued create_pr", () => {
     expect(result.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true } });
     // Not retargeted to the base it was queued with (out of date by now, perhaps), nor asked again.
     expect(calls).toEqual([]);
+    // One an earlier try of the op opened (it says what the op does) gets the reviewers that try missed.
+    const mine = { ...open, title: "T", body: "B" };
+    const again = await new OfflineQueueProcessor({ prs: { ...(prs as object), findByBranch: async () => mine } as never, cache, maxRetries: 3 }).process(
+      op({ branch: "a", title: "T", body: "B", base: "main", reviewers: ["bob"] }) as never,
+      () => {},
+      () => {},
+    );
+    expect(again.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true } });
+    expect(calls).toEqual([{ n: 7, r: ["bob"] }]);
   });
 });
 

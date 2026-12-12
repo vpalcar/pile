@@ -1207,6 +1207,9 @@ await check("draft: two tabs on one draft: a tab coming back shows the other's t
   // Opening another branch and coming back: this tab's text is still there, still asking.
   await page.goto(`${server.url}/#/branch/spike%2Fparser`);
   await page.waitForSelector("[data-draft-editor]");
+  // (Meanwhile the other tab saves again: that doesn't drop what this one kept.)
+  await other.fill("[data-draft-title]", "Title from tab 2, third");
+  await other.waitForSelector("[data-draft-state=saved]");
   await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
   await page.waitForSelector("[data-draft-conflict]");
   expect((await page.locator("[data-draft-title]").inputValue()) === "Title from tab 1", "kept across branches");

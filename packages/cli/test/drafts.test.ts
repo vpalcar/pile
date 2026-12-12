@@ -513,6 +513,9 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
     expect(isUploadOf("Look [s](https://github.com/user-attachments/assets/9)", `Look ![s](./${name})`, seen.assets)).toBe(true);
     expect(isUploadOf("Look ![s](https://github.com/user-attachments/assets/9) and more", seen.body, seen.assets)).toBe(false);
     expect(isUploadOf("Look (edited)", seen.body, seen.assets)).toBe(false);
+    // (A GitHub asset the draft already linked to stays as it is on both sides.)
+    const old = "![old](https://github.com/user-attachments/assets/abc) ";
+    expect(isUploadOf(`${old}Look ![s](https://github.com/user-attachments/assets/9)`, `${old}${seen.body}`, seen.assets)).toBe(true);
     const rewritten = "Look ![s](https://github.com/user-attachments/assets/9)";
     let gh = 0;
     const outcome = await resumeDraft({
@@ -599,6 +602,21 @@ describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)",
     const other = await finishQueuedDraft({ drafts: theirs, payload, pr: { number: 3, title: "Someone's", body: "theirs", existed: true }, repo: "o/r", prs: { get: never, update: never }, upload: never });
     expect(other?.outcome.kept).toMatch(/was already open/);
     expect(theirs.exists("a")).toBe(true);
+  });
+
+  it("puts a title typed after the queue on the PR for a draft with no description of its own", async () => {
+    const drafts = store();
+    drafts.save("a", { title: "Fix A properly", body: "" });
+    const updates: unknown[] = [];
+    const done = await finishQueuedDraft({
+      drafts,
+      payload: { branch: "a", title: "Fix A", body: "## Template", fromDraft: { titleFrom: "draft", bodyFrom: "template" } },
+      pr: { number: 6, title: "Fix A", body: "## Template" },
+      repo: "o/r",
+      prs: { get: async () => ({ body: "" }), update: async (c) => void updates.push(c) },
+    });
+    expect(updates).toEqual([{ number: 6, title: "Fix A properly" }]);
+    expect(done?.outcome).toEqual({ used: true });
   });
 
   it("leaves alone a queued PR that wasn't made from a draft, and a draft that's gone", async () => {

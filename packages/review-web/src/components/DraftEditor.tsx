@@ -26,7 +26,8 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const [dragging, setDragging] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   /** Another tab or window saved this draft since this one loaded it: nothing is saved until the user picks a version. */
-  const [conflict, setConflict] = useState(false);
+  /** Why this tab's text isn't saved: another tab saved over it ("changed"), or it couldn't be saved when the tab last left ("unsaved"). */
+  const [conflict, setConflict] = useState<false | "changed" | "unsaved">(false);
   const conflicted = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const toastNow = useToast();
@@ -51,26 +52,30 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   // Text this tab couldn't save (a conflict, a failed save) when it left the draft is kept
   // in the browser, and offered again the next time the draft opens here.
   const stashKey = `pile-draft-unsaved:${branch}`;
+  type Stash = { title: string; body: string; why: "changed" | "unsaved" };
   const stash = () => {
     try {
-      localStorage.setItem(stashKey, JSON.stringify(wanted()));
+      localStorage.setItem(stashKey, JSON.stringify({ ...wanted(), why: conflicted.current ? "changed" : "unsaved" }));
     } catch {
       // (Storage off: nothing more to do.)
     }
   };
-  const unstash = () => {
+  const stashed = (): Stash | null => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(stashKey) ?? "null") as { title?: unknown; body?: unknown; why?: unknown } | null;
+      return kept && typeof kept.title === "string" && typeof kept.body === "string" ? { title: kept.title, body: kept.body, why: kept.why === "unsaved" ? "unsaved" : "changed" } : null;
+    } catch {
+      return null;
+    }
+  };
+  /** Drops the kept text once `text` (saved, or chosen over it) is it: another tab's is left alone. */
+  const unstash = (text: { title: string; body: string }) => {
+    const kept = stashed();
+    if (!kept || kept.title !== text.title || kept.body !== text.body) return;
     try {
       localStorage.removeItem(stashKey);
     } catch {
       // (Storage off.)
-    }
-  };
-  const stashed = (): { title: string; body: string } | null => {
-    try {
-      const kept = JSON.parse(localStorage.getItem(stashKey) ?? "null") as { title?: unknown; body?: unknown } | null;
-      return kept && typeof kept.title === "string" && typeof kept.body === "string" ? { title: kept.title, body: kept.body } : null;
-    } catch {
-      return null;
     }
   };
 
@@ -80,7 +85,6 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
     rev.current = draft.rev;
     failed.current = false;
     conflicted.current = false;
-    unstash();
     setConflict(false);
     setTitle(draft.title);
     setText(draft.body);
@@ -98,14 +102,14 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
         const kept = stashed();
         adopt(draft);
         if (kept && (kept.title !== draft.title || kept.body !== draft.body)) {
-          latest.current = kept;
+          latest.current = { title: kept.title, body: kept.body };
           setTitle(kept.title);
           setText(kept.body);
           failed.current = true;
           conflicted.current = true;
-          setConflict(true);
+          setConflict(kept.why);
           stateRef.current("conflict");
-        } else if (kept) unstash();
+        } else if (kept) unstash(kept);
         setLoaded(true);
       })
       .catch((error: Error) => live && setLoadError(error.message));
@@ -139,13 +143,13 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           saved.current = next;
           rev.current = draft.rev;
           failed.current = false;
-          if (next.title === wanted().title && next.body === wanted().body) unstash();
+          unstash(next);
         })
         .catch((error: Error) => {
           failed.current = true;
           if (error instanceof RequestError && error.status === 409) {
             conflicted.current = true;
-            setConflict(true);
+            setConflict("changed");
             stateRef.current("conflict");
             return;
           }
@@ -239,10 +243,16 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
     try {
       const draft = await api.draft(branch);
       if (theirs) {
-        // (Files still going up keep their place: their references go in when they're done.)
-        const pending = latest.current.body.match(/!\[Uploading [^\]\n]*\]\(uploading-\d+\)/g) ?? [];
+        // This tab's text, chosen against: no longer kept. Files added here meanwhile keep
+        // their references (and those still going up, their place).
+        unstash(wanted());
+        const mine = latest.current.body;
+        const names = new Set(draft.assets.map((a) => a.name));
+        const carried = [...mine.matchAll(/!?\[[^\]\n]*\]\(\.\/([^)\s]+)\)/g)].filter((m) => names.has(m[1]) && !draft.body.includes(`(./${m[1]})`)).map((m) => m[0]);
+        const pending = mine.match(/!\[Uploading [^\]\n]*\]\(uploading-\d+\)/g) ?? [];
         adopt(draft);
-        if (pending.length > 0) setBody((body) => `${body}${body && !body.endsWith("\n") ? "\n" : ""}${pending.join("\n")}\n`);
+        const extra = [...carried, ...pending];
+        if (extra.length > 0) setBody((body) => `${body}${body && !body.endsWith("\n") ? "\n" : ""}${extra.join("\n")}\n`);
         return;
       }
       rev.current = draft.rev;
@@ -334,12 +344,14 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
     >
       {conflict && (
         <div className="flex flex-wrap items-center gap-2 rounded-t-xl border-b border-line bg-panel-2 px-4 py-2.5 text-[13px]" role="alert" data-draft-conflict>
-          <span className="mr-auto text-fg">This draft was changed in another tab or window. Which version stays?</span>
+          <span className="mr-auto text-fg">
+            {conflict === "unsaved" ? "This text wasn't saved when the draft was last left here." : "This draft was changed in another tab or window."} Which version stays?
+          </span>
           <Button size="sm" onClick={() => void settle(false)} data-draft-keep-mine>
             Keep this one
           </Button>
           <Button size="sm" onClick={() => void settle(true)} data-draft-load-theirs>
-            Load the other one
+            {conflict === "unsaved" ? "Load the saved one" : "Load the other one"}
           </Button>
         </div>
       )}

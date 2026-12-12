@@ -89,9 +89,10 @@ function isNetworkError(err: unknown): boolean {
 }
 
 /** What to tell about a draft whose PR is only queued (offline): it stays until `pile sync` has opened the PR and finished it. */
-function queueNote(drafts: DraftStore, branch: string, content: PRContent): string {
+function queueNote(drafts: DraftStore, branch: string, content: PRContent, files: number): string {
   const where = `the draft is kept in ${drafts.folder(branch)}`;
   if (content.bodyFrom === "flag") return `${where}: the queued PR doesn't use all of it`;
+  if (content.bodyFrom === "template" && files > 0) return `${where}: its description is empty, so its files won't be added to the queued PR`;
   return `${where} until \`pile sync\` opens the PR and adds the rest of it (its files, and anything changed since)`;
 }
 
@@ -308,9 +309,10 @@ export function SubmitCommand({
           !!existingPR && !existingPR.merged && drafts.submitted(branch)?.pr === existingPR.number && drafts.exists(branch);
 
         // Files go up with gh: without it, stop before opening a PR that would lack them.
-        // (Not for a create that will only be queued, nor a resume whose files are up already.)
+        // (Not for a resume whose files are up already. A create after a lookup GitHub didn't
+        // answer is checked too: GitHub may be back for it.)
         const needGh = plans.filter(({ branch, existingPR }) =>
-          unknown.has(branch) ? false : existingPR ? resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded && contentFor(branch).files > 0 : contentFor(branch).files > 0,
+          existingPR ? resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded && contentFor(branch).files > 0 : contentFor(branch).files > 0,
         );
         if (needGh.length > 0) {
           const problem = await ghAttachProblem();
@@ -381,7 +383,9 @@ export function SubmitCommand({
               if (unknown.has(branch) && /already exists/i.test(prErr instanceof Error ? prErr.message : "")) {
                 const found = await github.prs.findByBranch(branch).catch(() => null);
                 if (found) {
-                  if (found.base.ref !== baseBranch) await github.prs.update({ number: found.number, base: baseBranch });
+                  // (Best effort, as for a PR found up front: a failure here doesn't sink the other branches.)
+                  if (found.base.ref !== baseBranch) await github.prs.update({ number: found.number, base: baseBranch }).catch(() => {});
+                  if (reviewers && reviewers.length > 0) await github.prs.requestReviewers(found.number, reviewers).catch(() => {});
                   return { branch, prNumber: found.number, prUrl: found.html_url, created: false };
                 }
               }
@@ -401,7 +405,7 @@ export function SubmitCommand({
                       ...(saved ? { fromDraft: { titleFrom: content.titleFrom, bodyFrom } } : {}),
                     },
               });
-              const note = !existingPR && saved ? queueNote(drafts, branch, content) : undefined;
+              const note = !existingPR && saved ? queueNote(drafts, branch, content, saved?.assets.length ?? 0) : undefined;
               return { branch, operation: existingPR ? "update_pr" : "create_pr", ...(note ? { note } : {}) };
             }
           })

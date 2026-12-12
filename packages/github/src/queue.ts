@@ -118,8 +118,14 @@ export class OfflineQueueProcessor {
     // Queued while GitHub couldn't be asked whether the branch had a PR: if it has, that's the one.
     const open = await this.prs.findByBranch(payload.branch as string);
     if (open) {
-      // Left alone: the queue's base and reviewers are from when it was queued, and may be
-      // out of date (\`pile submit\` sets the base from the stack as it is now).
+      // Someone's PR is left alone: the queue's base and reviewers are from when it was
+      // queued, and may be out of date (\`pile submit\` sets the base from the stack as it is
+      // now). One an earlier try of this op opened (it says what the op does) still gets the
+      // reviewers that try didn't get to.
+      const ours = open.title === payload.title && (open.body ?? "") === String(payload.body ?? "");
+      if (ours && Array.isArray(payload.reviewers) && payload.reviewers.length > 0) {
+        await this.prs.requestReviewers(open.number, payload.reviewers as string[]);
+      }
       this.cache.cachePR(open);
       return { number: open.number, title: open.title, body: open.body, existed: true };
     }

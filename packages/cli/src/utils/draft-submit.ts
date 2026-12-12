@@ -63,5 +63,5 @@ export function isUploadOf(prBody: string, draftBody: string, assets: DraftAsset
   if (used.length === 0) return false;
   let local = draftBody;
   for (const { name } of used) local = local.replace(new RegExp(`!?\\[([^\\]]*)\\]\\(\\./${escape(name)}\\)`, "g"), "[$1](@)");
-  return prBody.replace(UPLOADED, "[$1](@)") === local;
+  return prBody.replace(UPLOADED, "[$1](@)") === local.replace(UPLOADED, "[$1](@)");
 }
