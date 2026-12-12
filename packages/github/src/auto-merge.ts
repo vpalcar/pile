@@ -36,9 +36,10 @@ function autoMergeError(error: unknown): unknown {
   if (/(clean|unstable|has.?hooks) status/i.test(message)) {
     return new PileGitHubError("ALREADY_CLEAN", "It can be merged now", undefined, { cause: error });
   }
-  // Seen when the last required check had just passed: GitHub was merging it already.
+  // Seen when the last required check had just passed (GitHub was merging it already); it
+  // may also have been turned off elsewhere.
   if (/can't disable auto-merge/i.test(message)) {
-    return new PileGitHubError("AUTO_MERGE_FAILED", "GitHub wouldn't turn it off: it may be merging the PR right now", undefined, { cause: error });
+    return new PileGitHubError("AUTO_MERGE_FAILED", "GitHub wouldn't turn it off: it may be off already, or merging right now", undefined, { cause: error });
   }
   if ((error as { errors?: unknown }).errors) return new PileGitHubError("AUTO_MERGE_FAILED", message, undefined, { cause: error });
   return error;

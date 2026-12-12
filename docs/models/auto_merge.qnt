@@ -23,6 +23,7 @@
 //   ownShown    our own change shows at once and stays, if nobody else changed it since;
 //   offerExact  pile offers it exactly where GitHub would take it (never where GitHub
 //               refuses, nor hides it where GitHub would take it);
+//   afterRefusal once GitHub refuses a request, the next read that has caught up is shown as is.
 //
 //   quint run    docs/models/auto_merge.qnt --main=fixed --invariant=safe --max-steps=16 --max-samples=50000
 //   quint verify docs/models/auto_merge.qnt --main=fixed --invariant=safe --max-steps=8   (Apalache; Java 21+)
@@ -30,9 +31,12 @@
 //   --main=stale       the overlay judged when the page was read, not when it's served
 //                      (a cached page keeps an old overlay past its window): settles fails
 //   --main=conflicts   not offered on a PR with conflicts (pile before this change): offerExact fails
+//   --main=keepsOnRefusal  our own change kept after GitHub refused a request (someone else had
+//                      already turned it off): afterRefusal fails
 module auto_merge {
   const SERVE_TIME: bool
   const OFFER_DIRTY: bool
+  const DROP_ON_REFUSAL: bool
 
   pure val W = 3       // overlay: a minute
   pure val LAG = 1     // a PR read trails GitHub by a moment
@@ -50,6 +54,9 @@ module auto_merge {
   var lastChange: int
   // Someone else (or GitHub, merging) changed it since our own last change.
   var othersSince: bool
+  // GitHub refused our last request (at refusedAt): our earlier change was out of date.
+  var refused: bool
+  var refusedAt: int
   // pile: our own change, the cached page's read, the cached inbox's read.
   var ov: { set: bool, on: bool, at: int }
   var page: { set: bool, at: int, read: Snap, built: bool }
@@ -96,7 +103,9 @@ module auto_merge {
     (page.set and page.at >= ov.at and now - page.at <= CACHE) implies pageShown == truth,
     (inbox.set and inbox.at >= ov.at and now - inbox.at <= ICACHE) implies inboxShown == truth,
   }
-  val safe = settles and ownShown and offerExact
+  // Once GitHub has refused us, a page read since that has caught up shows GitHub's state.
+  val afterRefusal = (refused and lastChange <= refusedAt and page.set and page.at >= refusedAt and page.read == cur) implies pageShown == truth
+  val safe = settles and ownShown and offerExact and afterRefusal
 
   action init = {
     nondet st = Set("blocked", "dirty", "clean").oneOf()
@@ -107,6 +116,8 @@ module auto_merge {
       now' = 0,
       lastChange' = 0,
       othersSince' = false,
+      refused' = false,
+      refusedAt' = 0,
       ov' = { set: false, on: false, at: 0 },
       page' = { set: false, at: 0, read: s0, built: false },
       inbox' = { set: false, at: 0, read: s0 },
@@ -120,13 +131,13 @@ module auto_merge {
     lastChange' = if (shows(s) != shows(cur)) now else lastChange,
   }
   // Someone else's change: it counts against our overlay if it changes what's shown.
-  action other(s: Snap): bool = all { gh(s), othersSince' = (othersSince or shows(s) != shows(cur)), ov' = ov, page' = page, inbox' = inbox }
+  action other(s: Snap): bool = all { gh(s), othersSince' = (othersSince or shows(s) != shows(cur)), refused' = refused, refusedAt' = refusedAt, ov' = ov, page' = page, inbox' = inbox }
 
   action tick = all {
     now < MAXT,
     hist' = hist.append(cur),
     now' = now + 1,
-    lastChange' = lastChange, othersSince' = othersSince,
+    lastChange' = lastChange, othersSince' = othersSince, refused' = refused, refusedAt' = refusedAt,
     ov' = ov, page' = page, inbox' = inbox,
   }
 
@@ -135,7 +146,7 @@ module auto_merge {
     val r = readAt(lag)
     all {
       page' = { set: true, at: now, read: r, built: shownAt(r, now) },
-      hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, ov' = ov, inbox' = inbox,
+      hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, refused' = refused, refusedAt' = refusedAt, ov' = ov, inbox' = inbox,
     }
   }
 
@@ -143,7 +154,7 @@ module auto_merge {
     nondet lag = 0.to(SLAG).oneOf()
     all {
       inbox' = { set: true, at: now, read: readAt(lag) },
-      hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, ov' = ov, page' = page,
+      hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, refused' = refused, refusedAt' = refusedAt, ov' = ov, page' = page,
     }
   }
 
@@ -158,9 +169,10 @@ module auto_merge {
       offers(readAt(lag), graphql),
       if (accepts(cur)) all {
         gh(cur.with("on", true)),
-        ov' = { set: true, on: true, at: now }, othersSince' = false,
+        ov' = { set: true, on: true, at: now }, othersSince' = false, refused' = false, refusedAt' = refusedAt,
       } else all {
-        hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, ov' = ov,
+        hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, refused' = true, refusedAt' = now,
+        ov' = if (DROP_ON_REFUSAL) ov.with("set", false) else ov,
       },
       page' = page.with("set", false),
       inbox' = inbox,
@@ -172,9 +184,10 @@ module auto_merge {
     page.set, pageShown,
     if (cur.on and cur.st != "merged") all {
       gh(cur.with("on", false)),
-      ov' = { set: true, on: false, at: now }, othersSince' = false,
+      ov' = { set: true, on: false, at: now }, othersSince' = false, refused' = false, refusedAt' = refusedAt,
     } else all {
-      hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, ov' = ov,
+      hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, refused' = true, refusedAt' = now,
+      ov' = if (DROP_ON_REFUSAL) ov.with("set", false) else ov,
     },
     page' = page.with("set", false),
     inbox' = inbox,
@@ -198,13 +211,17 @@ module auto_merge {
 }
 
 module fixed {
-  import auto_merge(SERVE_TIME = true, OFFER_DIRTY = true).*
+  import auto_merge(SERVE_TIME = true, OFFER_DIRTY = true, DROP_ON_REFUSAL = true).*
 }
 
 module stale {
-  import auto_merge(SERVE_TIME = false, OFFER_DIRTY = true).*
+  import auto_merge(SERVE_TIME = false, OFFER_DIRTY = true, DROP_ON_REFUSAL = true).*
 }
 
 module conflicts {
-  import auto_merge(SERVE_TIME = true, OFFER_DIRTY = false).*
+  import auto_merge(SERVE_TIME = true, OFFER_DIRTY = false, DROP_ON_REFUSAL = true).*
+}
+
+module keepsOnRefusal {
+  import auto_merge(SERVE_TIME = true, OFFER_DIRTY = true, DROP_ON_REFUSAL = false).*
 }

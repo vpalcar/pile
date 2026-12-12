@@ -1496,6 +1496,8 @@ export class ReviewService {
     const state = pr.mergeable_state;
     if (state === "clean" || state === "unstable" || state === "has_hooks") return { possible: false, reason: "It can be merged now" };
     if (!(await this.autoMergeAllowed(pr))) return { possible: false, reason: "Auto-merge isn't allowed in this repository", settingOff: true };
+    // Turning it on is a GraphQL mutation: not while GraphQL is failing (REST for a while).
+    if (!this.graphql()) return { possible: false, reason: "Needs GitHub's GraphQL API, which isn't answering right now" };
     // (GitHub says no while it's already on: that's not a refusal, and the read may be one
     // from before our own cancel.)
     if (!pr.auto_merge && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub doesn't allow it for this PR" };
@@ -1516,7 +1518,9 @@ export class ReviewService {
   /** Auto-merge as each PR page's latest read said it, before autoMergeNow. */
   private autoMergeReads = new Map<number, AutoMerge | null>();
   private readAutoMerge(number: number, read: AutoMerge | null): AutoMerge | null {
+    this.autoMergeReads.delete(number); // (re-inserted: oldest first)
     this.autoMergeReads.set(number, read);
+    if (this.autoMergeReads.size > 500) this.autoMergeReads.delete(this.autoMergeReads.keys().next().value!);
     return read;
   }
   /** GraphQL's mutations take a PR's node id; every PR read has it. */
@@ -1552,7 +1556,9 @@ export class ReviewService {
     try {
       request = enabled ? await enableAutoMerge(this.octokit!, nodeId, detail.merge.method) : await disableAutoMerge(this.octokit!, nodeId);
     } catch (error) {
-      // GitHub knew better than our read (it can be merged now, say): the page reads it anew.
+      // GitHub knew better than our read (it can be merged now, or someone else turned it
+      // off): the page reads it anew, and our own earlier change no longer overrides that.
+      this.autoMerges.delete(number);
       this.invalidate({ kind: "pr", number });
       throw cleanGitHubError(error);
     }
