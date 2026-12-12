@@ -167,8 +167,8 @@ in the background, and the app asks again as soon as that's done, so a change ma
 (`pile submit`, github.com) usually shows within seconds of opening a page; when the page is
 read in the second or two GitHub itself trails the change, it shows after about 15 to 20 seconds.
 On a page left open, changes show within about a minute: the page asks every minute, and the
-server may answer from a copy up to 15 seconds old (the inbox: 20 seconds), so at most a
-minute and a quarter. The refresh button (⇧R) reads everything again: the page, its stack and
+server may answer from a copy up to 15 seconds old (the inbox: 20 seconds), so a minute and
+a quarter or so. The refresh button (⇧R) reads everything again: the page, its stack and
 the inbox. Auto-merge is the exception to ordering by GitHub's update time, as turning it on or
 off doesn't change that time: reads are ordered by when they were made instead, allowing for the
 few seconds a read may trail GitHub, so none can take back a newer state. Someone else turning

@@ -276,7 +276,7 @@ export class ReviewService {
         return this.writes.open(nodes.map((n) => listedFromNode(n, "main") as unknown as ListedPR)).map((pr) => {
           const n = byNumber.get(pr.number)!;
           const { autoMerge: _, ...item } = this.basicPRItem(pr);
-          const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt);
+          const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, readAt, true);
           return { ...item, ...(autoMerge ? { autoMerge: true } : {}), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
         });
       } catch (error) {
@@ -571,7 +571,7 @@ export class ReviewService {
     const now = (item: InboxItem) => {
       if (item.ref.kind !== "pr" || item.state === "local") return item;
       const pr = this.writes.apply({ number: item.ref.number, state: item.state === "merged" || item.state === "closed" ? "closed" : "open", draft: item.state === "draft", merged_at: item.state === "merged" ? item.updatedAt : null, updated_at: item.updatedAt ?? undefined });
-      const autoMerge = this.autoMerges.apply(item.ref.number, item.autoMerge ? true : null, readAt);
+      const autoMerge = this.autoMerges.apply(item.ref.number, item.autoMerge ? true : null, readAt, true);
       const { autoMerge: _, ...rest } = item;
       return { ...rest, state: prState(pr), ...(autoMerge ? { autoMerge: true } : {}) };
     };

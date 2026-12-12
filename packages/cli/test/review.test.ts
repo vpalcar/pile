@@ -7,7 +7,7 @@ import { request } from "node:http";
 import { createPile, formatNotes } from "@pile/core";
 import { parseGitDiff } from "../src/review/local-data.js";
 import { ReviewError, ReviewService } from "../src/review/service.js";
-import { READ_LAG_MS } from "../src/review/writes.js";
+import { OURS_OVER_SEARCH_MS, READ_LAG_MS } from "../src/review/writes.js";
 import { startReviewServer } from "../src/review/server.js";
 import { fakeGitHub } from "./fake-github.js";
 import { createCliRepo } from "./helpers.js";
@@ -919,6 +919,25 @@ describe("auto-merge", () => {
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
   });
 
+  it("keeps our own change over the inbox's search for a minute, and over a read of the PR for moments", async () => {
+    const { fake, service, inboxItem } = await setup();
+    await service.setAutoMerge(4, true);
+    await service.inbox({ fresh: true });
+    // Search stops seeing changes (it still says on); we turn it off.
+    fake.freezeSearch();
+    await service.setAutoMerge(4, false);
+    later(2 * READ_LAG_MS);
+    expect((await inboxItem(4))!.autoMerge).toBeUndefined();
+    service.invalidate({ kind: "pr", number: 4 });
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+    // Turned on again elsewhere: a read of the PR made after it says so, and that's believed.
+    fake.prs[3].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
+    later(READ_LAG_MS);
+    service.invalidate({ kind: "pr", number: 4 });
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toMatchObject({ enabledBy: "dev1" });
+    expect((await inboxItem(4))!.autoMerge).toBe(true);
+  });
+
   it("is off once our PR is a draft again, even while reads still have it on", async () => {
     const { fake, service, inboxItem } = await setup();
     await service.setAutoMerge(4, true);
@@ -1005,8 +1024,8 @@ describe("auto-merge", () => {
     fake.prs[3].autoMerge = null;
     service.invalidate({ kind: "pr", number: 4 });
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
-    // A read made well after it (the inbox's) says off: the same cached page says so too.
-    later(READ_LAG_MS);
+    // A read made well after it (the inbox's, past a minute) says off: the same cached page says so too.
+    later(OURS_OVER_SEARCH_MS);
     expect((await inboxItem(4))!.autoMerge).toBeUndefined();
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });
@@ -1096,7 +1115,7 @@ describe("auto-merge", () => {
     service.invalidate({ kind: "pr", number: 4 });
     const page = await service.detail({ kind: "pr", number: 4 });
     expect([!!page.filesUnavailable, page.autoMerge !== null]).toEqual([true, true]);
-    later(READ_LAG_MS);
+    later(OURS_OVER_SEARCH_MS);
     expect((await inboxItem(4))!.autoMerge).toBeUndefined();
     expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
   });

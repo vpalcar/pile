@@ -7,9 +7,9 @@
 // to LAG ticks ago, the inbox's search up to SLAG. The server caches a PR page for CACHE
 // ticks and the inbox for ICACHE. Its own change is kept as an overlay for W ticks: a read
 // that disagrees with it in that window is shown as the change instead (a lagging read).
-// (The code now judges by when a read was made, not when it's served: AutoMergeSeen in
-// writes.ts, OURS_MS = W. A read made in the window is from it here too, as lags are
-// shorter than W; reads made after it are ordered among themselves in status_coherence.qnt.)
+// (The code now orders reads by when they were made: AutoMergeSeen in writes.ts. Our own
+// change stands over the inbox's search for OURS_OVER_SEARCH_MS (W) and over reads of the PR
+// for READ_LAG_MS; how reads are ordered among themselves is in status_coherence.qnt.)
 // Someone else (agentpalcar on github.com) can turn it on or off at any time; checks pass
 // (then GitHub merges a PR with it on), conflicts come and go, the setting is switched.
 //

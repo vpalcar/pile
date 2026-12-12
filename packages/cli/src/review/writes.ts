@@ -133,40 +133,47 @@ export class Writes {
  * it, and after what was last seen, says so. Modelled in docs/models/status_coherence.qnt.
  */
 export const READ_LAG_MS = 5_000;
+/**
+ * Our own change also stands this long over the inbox's and search's reads: the search
+ * index is the one read this codebase has seen trail writes (which PRs it finds), so
+ * after our own change it's given more room than measured for these fields.
+ */
+export const OURS_OVER_SEARCH_MS = 60_000;
 /** PRs whose auto-merge is remembered (the least recently changed go first). */
 const KNOWN_MAX = 5000;
 
 export class AutoMergeSeen<A extends object> {
   /** Each PR's auto-merge (true: on, its details unknown), and the latest moment it was seen so. */
-  private known = new Map<number, { autoMerge: A | true | null; seen: number }>();
+  private known = new Map<number, { autoMerge: A | true | null; seen: number; oursUntil?: number }>();
 
-  private remember(number: number, autoMerge: A | true | null, seen: number): void {
+  private remember(number: number, autoMerge: A | true | null, seen: number, oursUntil?: number): void {
     this.known.delete(number); // (re-inserted: the least recently changed go first)
-    this.known.set(number, { autoMerge, seen });
+    this.known.set(number, { autoMerge, seen, oursUntil });
     if (this.known.size > KNOWN_MAX) this.known.delete(this.known.keys().next().value!);
   }
 
   /** Our own change, as GitHub answered it (null: off; true: on, how not known). */
   ours(number: number, autoMerge: A | true | null): void {
-    this.remember(number, autoMerge, Date.now());
+    this.remember(number, autoMerge, Date.now(), Date.now() + OURS_OVER_SEARCH_MS);
   }
 
   /**
    * What a read made at `readAt` (when it was asked: ms) says, as it is now. Only reads go
    * in, never what this returned: an answer read back would keep itself alive.
    */
-  apply(number: number, read: A | true | null, readAt: number): A | true | null {
+  apply(number: number, read: A | true | null, readAt: number, search = false): A | true | null {
     const known = this.known.get(number);
     // Agrees: seen so up to when it was made (updated in place: agreeing reads, a whole
     // inbox of them each time it's served, don't push out what changed). It keeps its own
     // details, who turned it on and how, or the ones known.
     if (known && !!known.autoMerge === !!read) {
-      if (read !== true) known.autoMerge = read;
+      // (Details from a read made before what's known, our own change say, are older.)
+      if (read !== true && readAt >= known.seen) known.autoMerge = read;
       known.seen = Math.max(known.seen, readAt);
       return read;
     }
     // From after what's known, even if it trails as far as it may: a change since.
-    if (!known || readAt - READ_LAG_MS >= known.seen) {
+    if (!known || (readAt - READ_LAG_MS >= known.seen && !(search && known.oursUntil !== undefined && readAt < known.oursUntil))) {
       this.remember(number, read, readAt);
       return read;
     }
