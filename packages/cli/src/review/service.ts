@@ -58,7 +58,7 @@ type FullPR = Awaited<ReturnType<Octokit["pulls"]["get"]>>["data"] & {
 };
 
 import { ReviewError } from "./errors.js";
-import { AutoMergeSeen, SEARCH_LAG_MS, Writes } from "./writes.js";
+import { AutoMergeSeen, SEARCH_LAG_MS, Writes, type ReadTime } from "./writes.js";
 import { AttachmentStore, ghWithAttachments, videosAsPlayers, type Attachment } from "./attachments.js";
 import { videoLabels } from "../utils/draft-submit.js";
 import { DraftStore, type Draft, type DraftAsset } from "../utils/drafts.js";
@@ -596,7 +596,7 @@ export class ReviewService {
   }
 
   /** When each inbox's PR list was read (the earliest it may be from). */
-  private inboxReadAt = new WeakMap<Inbox, { asked: number; answered: number }>();
+  private inboxReadAt = new WeakMap<Inbox, ReadTime>();
   /** Bumped by every change; a full inbox built from an older version is stale. */
   private inboxVersion = 0;
   private inboxBuiltFrom = -1;
@@ -1638,10 +1638,10 @@ export class ReviewService {
   /** Auto-merge as it is now, over reads that may lag (see writes.ts). Inbox rows only say whether it's on. */
   private autoMerges = new AutoMergeSeen<AutoMerge>();
   /** Auto-merge as each PR page (of an open PR) was read, and when: kept with the page itself, judged when served. */
-  private autoMergeReads = new WeakMap<Detail, { read: AutoMerge | null; at: { asked: number; answered: number } }>();
+  private autoMergeReads = new WeakMap<Detail, { read: AutoMerge | null; at: ReadTime }>();
 
   /** A page's auto-merge read, as it is now. (On, as an inbox read had it: how isn't known.) */
-  private autoMergeShown(number: number, { read, at }: { read: AutoMerge | null; at: { asked: number; answered: number } }, method: AutoMerge["method"] | undefined): AutoMerge | null {
+  private autoMergeShown(number: number, { read, at }: { read: AutoMerge | null; at: ReadTime }, method: AutoMerge["method"] | undefined): AutoMerge | null {
     const now = this.autoMerges.apply(number, read, at);
     return now === true ? { method: method ?? "squash", enabledBy: null, enabledAt: null } : now;
   }

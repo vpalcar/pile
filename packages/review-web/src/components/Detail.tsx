@@ -85,18 +85,15 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
       return { previous };
     },
     onError: (error, _change, context) => {
-      // Refused: back to what it was. But an answer lost on the way (no answer at all) says
-      // nothing: the change may have gone through, so what's shown stands until GitHub's
-      // own state is read, rather than going back and then forward again.
-      // (If that read fails too, the server is out of reach: back to what it was.)
-      // (GitHub failing to answer, 502 to 504, too: the change may have been made.)
+      // Refused: back to what it was. An answer lost on the way (none at all, or GitHub not
+      // answering the server: 502 to 504) says nothing: the change may have gone through, so
+      // what's shown stands until GitHub's state is read, unless that read gets no answer either.
       const lost = !(error instanceof RequestError) || (error.status >= 502 && error.status <= 504);
       if (!lost) queryClient.setQueryData(key, context?.previous);
       // Part of the change may have gone through (a draft change, with a label refused):
       // read what GitHub has now, here and on the stack's other pages.
       void queryClient.invalidateQueries({ queryKey: key }).then(() => {
-        // (Only if it failed: not if it was cancelled, by another edit say.)
-        // (Failed with no answer: out of reach. One the server answered, a 502 say, isn't.)
+        // (Failed with no answer, not cancelled by another edit, nor answered with a 502.)
         const state = queryClient.getQueryState(key);
         if (lost && state?.status === "error" && !(state.error instanceof RequestError)) queryClient.setQueryData(key, context?.previous);
       });

@@ -139,6 +139,9 @@ export const SEARCH_LAG_MS = 60_000;
 /** PRs whose auto-merge is remembered (the least recently changed go first). */
 const KNOWN_MAX = 5000;
 
+/** When a read was asked for, and when it had answered (ms). */
+export type ReadTime = { asked: number; answered: number };
+
 export class AutoMergeSeen<A extends object> {
   /** Each PR's auto-merge (true: on, its details unknown), and the latest moment it was seen so. */
   private known = new Map<number, { autoMerge: A | true | null; seen: number }>();
@@ -161,9 +164,8 @@ export class AutoMergeSeen<A extends object> {
    * (ms), so from some moment between `asked - lag` and `answered`. Only reads go in, never
    * what this returned: an answer read back would keep itself alive.
    */
-  apply(number: number, read: A | true | null, at: { asked: number; answered: number }, lag = READ_LAG_MS): A | true | null {
+  apply(number: number, read: A | true | null, at: ReadTime, lag = READ_LAG_MS): A | true | null {
     const known = this.known.get(number);
-    const readAt = at.answered;
     // Agrees: seen so up to when it was made (updated in place: agreeing reads, a whole
     // inbox of them each time it's served, don't push out what changed). It keeps its own
     // details, who turned it on and how, unless it's from before what's known.
@@ -171,12 +173,12 @@ export class AutoMergeSeen<A extends object> {
       // (Details where only "on" was known are new, however old the read.)
       const newer = at.asked >= known.seen || known.autoMerge === true;
       if (read !== true && newer) known.autoMerge = read;
-      known.seen = Math.max(known.seen, readAt);
+      known.seen = Math.max(known.seen, at.answered);
       return newer || read === true ? read : known.autoMerge;
     }
     // From after what's known, even if it trails as far as it may: a change since.
     if (!known || at.asked - lag >= known.seen) {
-      this.remember(number, read, readAt);
+      this.remember(number, read, at.answered);
       return read;
     }
     return known.autoMerge;
