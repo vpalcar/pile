@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { CheckCircle2, ChevronDown, ChevronsUpDown, Copy, ExternalLink, FileCode2, Plus } from "lucide-react";
 import type { AgentNote, DiffFile, InlineComment } from "../api";
 import { agreesWithPatch, gapLines, gaps, languageFor, parsePatch, toSplitRows, wordDiff, type DiffLine, type Gap, type Hunk } from "../lib/diff";
-import { highlightBlocks, highlightLines, type Token, highlightLinesChunked } from "../lib/highlight";
+import { highlightBlocks, highlightLinesChunked, type Token } from "../lib/highlight";
 import { api } from "../lib/client";
 import { copy, timeAgo } from "../lib/util";
 import { Avatar, Button, buttonClass, cx, DiffStat, Pill, StatusLetter, useToast } from "./ui";
@@ -341,7 +341,8 @@ function DiffBody(props: Props) {
     // (Where there's none, or the highlighter can't do it: hunk by hunk.)
     const blocks = (b: DiffLine[][]) => highlightBlocks(b.map((lines) => lines.map((l) => l.text)), lang);
     Promise.all([whole(oldSource, lastLine(hunks, "old")), revealedLines ? whole(revealedLines, revealedLines.length) : whole(newSource, lastLine(hunks, "new"))])
-      .then(async ([wholeOld, wholeNew]) => [wholeOld, wholeOld ? null : await blocks(oldBlocks), wholeNew, wholeNew ? null : await blocks(newBlocks)] as const)
+      // (Cancelled: no hunk-by-hunk pass for a result nobody will see.)
+      .then(async ([wholeOld, wholeNew]) => [wholeOld, wholeOld || cancelled ? null : await blocks(oldBlocks), wholeNew, wholeNew || cancelled ? null : await blocks(newBlocks)] as const)
       .then(([wholeOld, oldTokens, wholeNew, newTokens]) => {
       if (cancelled) return;
       const oldMap = new Map<number, Token[]>(wholeOld ?? []);
