@@ -118,6 +118,8 @@ export async function startReviewServer(options: {
       const ref = url.searchParams.get("ref");
       const file = url.searchParams.get("path");
       if (!ref || !file) return send(res, 400, { error: "Missing ref or path", code: "BAD_REQUEST" });
+      // (Given to git as revisions: never as options.)
+      if ([ref, url.searchParams.get("mergeBaseWith") ?? ""].some((v) => v.startsWith("-"))) return send(res, 400, { error: "Bad ref", code: "BAD_REQUEST" });
       // (?maxBytes=N[&mergeBaseWith=SHA]: for highlighting; see service.file.)
       const maxBytes = Number(url.searchParams.get("maxBytes"));
       const forHighlight = Number.isFinite(maxBytes) && maxBytes > 0 ? { maxBytes, mergeBaseWith: url.searchParams.get("mergeBaseWith") ?? undefined } : undefined;

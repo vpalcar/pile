@@ -307,12 +307,14 @@ function DiffBody(props: Props) {
     // (Revealed context: the whole file, as before, however long: the user asked to see it.)
     const revealedLines = fileLines && agreesWithPatch(hunks, fileLines, "new") ? fileLines : null;
     const newWhole = revealedLines ?? current?.new?.slice(0, last("new")) ?? null;
+    // (A whole file the highlighter can't do: hunk by hunk after all.)
+    const blocks = (b: DiffLine[][]) => highlightBlocks(b.map((lines) => lines.map((l) => l.text)), lang);
     Promise.all([
       oldWhole ? highlightLines(oldWhole, lang) : null,
-      oldWhole ? null : highlightBlocks(oldBlocks.map((b) => b.map((l) => l.text)), lang),
       newWhole ? highlightLines(newWhole, lang) : null,
-      newWhole ? null : highlightBlocks(newBlocks.map((b) => b.map((l) => l.text)), lang),
-    ]).then(([wholeOld, oldTokens, wholeNew, newTokens]) => {
+    ])
+      .then(async ([wholeOld, wholeNew]) => [wholeOld, wholeOld ? null : await blocks(oldBlocks), wholeNew, wholeNew ? null : await blocks(newBlocks)] as const)
+      .then(([wholeOld, oldTokens, wholeNew, newTokens]) => {
       if (cancelled) return;
       const oldMap = new Map<number, Token[]>();
       const newMap = new Map<number, Token[]>();
@@ -340,14 +342,13 @@ function DiffBody(props: Props) {
       setLoadingGap(key);
       try {
         const asked = props.headSha;
+        // (The server has taken the final newline off already: a blank last line is a line.)
         lines = (await api.file(asked, file.path)).lines;
         // (A push meanwhile: this is the old head's; let it go.)
         if (asked !== headShaRef.current) {
           setLoadingGap(null);
           return;
         }
-        // A final newline isn't a line of its own.
-        if (lines.length > 0 && lines[lines.length - 1] === "") lines = lines.slice(0, -1);
         setFileLines(lines);
       } catch (error) {
         setLoadingGap(null);
