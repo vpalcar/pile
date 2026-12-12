@@ -53,6 +53,8 @@ export interface Submitted {
   uploaded?: boolean;
   /** The draft's description gh was given then (with the files). */
   sent?: string;
+  /** The description being handed to gh now (before it's known to have gone up). */
+  sending?: string;
 }
 
 /** How many save ids a draft remembers (enough for the saves of a few tabs since one closed). */
@@ -92,6 +94,25 @@ export class DraftStore {
     return this.readAt(this.folder(branch));
   }
 
+  /**
+   * The draft a save must not overwrite unseen: the branch's, or, while \`pile submit\` has it
+   * moved aside to delete it, that one (a save then can't skip the check for want of a folder).
+   */
+  private current(branch: string): Draft {
+    const draft = this.get(branch);
+    if (draft.rev !== "") return draft;
+    const folder = this.folder(branch);
+    const prefix = `${folder.slice(this.dir.length + 1)}.removing-`;
+    let aside: string[] = [];
+    try {
+      aside = readdirSync(this.dir).filter((name) => name.startsWith(prefix));
+    } catch {
+      return draft;
+    }
+    const moved = aside.map((name) => this.readAt(join(this.dir, name))).find((d) => d.rev !== "");
+    return moved ?? draft;
+  }
+
   /** The draft in `folder` (the branch's, or one moved aside to be deleted). */
   private readAt(folder: string): Draft {
     let saved: { title?: unknown; body?: unknown; updatedAt?: unknown; rev?: unknown; saveIds?: unknown } = {};
@@ -128,7 +149,7 @@ export class DraftStore {
     if (change.title.length > 1000 || change.body.length > 1_000_000) throw new ReviewError(413, "DRAFT_TOO_LARGE", "The draft is too long");
     if (change.base !== undefined && typeof change.base !== "string") throw new ReviewError(400, "BAD_REQUEST", "A draft's base is the rev it was loaded at");
     if (change.id !== undefined && (typeof change.id !== "string" || !/^[\w-]{1,64}$/.test(change.id))) throw new ReviewError(400, "BAD_REQUEST", "A save's id is up to 64 letters, digits, - or _");
-    const now = this.get(branch);
+    const now = this.current(branch);
     // (A draft deleted since, because its PR was opened, takes the save: nothing is overwritten.)
     if (typeof change.base === "string" && change.base !== now.rev && now.rev !== "" && (now.title !== change.title || now.body !== change.body)) {
       throw new ReviewError(409, "DRAFT_CHANGED", "This draft was changed in another tab or window");
@@ -154,7 +175,13 @@ export class DraftStore {
     // (There from the start, so a submit sees the upload: the stream opens the file later.)
     writeFileSync(partial, "");
     const size = await streamToFile(req, partial, kind, fileName);
-    renameSync(partial, join(dir, stored));
+    try {
+      renameSync(partial, join(dir, stored));
+    } catch {
+      // (The folder was moved aside that moment: \`pile submit\` was deleting the draft.)
+      rmSync(partial, { force: true });
+      throw new ReviewError(409, "DRAFT_MOVED", `${fileName} didn't go in: the draft was being submitted. Add it again`);
+    }
     return { name: stored, kind, size };
   }
 
@@ -198,8 +225,8 @@ export class DraftStore {
       rmSync(aside, { recursive: true, force: true });
       return true;
     }
-    // Changed: put back, unless a save has started the folder again meanwhile (its text is
-    // newer; the files come back beside it).
+    // Changed: put back, unless the folder was started again meanwhile (a save's text is
+    // newer and stays; everything else comes back beside it).
     if (!existsSync(folder)) renameSync(aside, folder);
     else {
       const assets = join(aside, "assets");
@@ -207,7 +234,10 @@ export class DraftStore {
         mkdirSync(join(folder, "assets"), { recursive: true });
         for (const name of readdirSync(assets)) if (!existsSync(join(folder, "assets", name))) renameSync(join(assets, name), join(folder, "assets", name));
       }
-      if (!existsSync(join(folder, "submitted.json")) && existsSync(join(aside, "submitted.json"))) renameSync(join(aside, "submitted.json"), join(folder, "submitted.json"));
+      for (const file of ["draft.json", "submitted.json"]) {
+        // (Restarted by a file going up, not a save: the text comes back too.)
+        if (!existsSync(join(folder, file)) && existsSync(join(aside, file))) renameSync(join(aside, file), join(folder, file));
+      }
       rmSync(aside, { recursive: true, force: true });
     }
     return false;
@@ -254,9 +284,9 @@ export class DraftStore {
   /** The PR this draft was opened as, when its files didn't all go up. */
   submitted(branch: string): Submitted | null {
     try {
-      const saved = JSON.parse(readFileSync(join(this.folder(branch), "submitted.json"), "utf8")) as { pr?: unknown; body?: unknown; title?: unknown; titleByFlag?: unknown; bodyByFlag?: unknown; uploaded?: unknown; sent?: unknown };
+      const saved = JSON.parse(readFileSync(join(this.folder(branch), "submitted.json"), "utf8")) as { pr?: unknown; body?: unknown; title?: unknown; titleByFlag?: unknown; bodyByFlag?: unknown; uploaded?: unknown; sent?: unknown; sending?: unknown };
       if (typeof saved.pr !== "number" || typeof saved.body !== "string") return null;
-      return { pr: saved.pr, body: saved.body, ...(typeof saved.title === "string" ? { title: saved.title } : {}), ...(saved.titleByFlag === true ? { titleByFlag: true } : {}), ...(saved.bodyByFlag === true ? { bodyByFlag: true } : {}), ...(saved.uploaded === true && typeof saved.sent === "string" ? { uploaded: true, sent: saved.sent } : {}) };
+      return { pr: saved.pr, body: saved.body, ...(typeof saved.title === "string" ? { title: saved.title } : {}), ...(saved.titleByFlag === true ? { titleByFlag: true } : {}), ...(saved.bodyByFlag === true ? { bodyByFlag: true } : {}), ...(saved.uploaded === true && typeof saved.sent === "string" ? { uploaded: true, sent: saved.sent } : {}), ...(typeof saved.sending === "string" ? { sending: saved.sending } : {}) };
     } catch {
       return null;
     }

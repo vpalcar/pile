@@ -17,7 +17,8 @@ import {
 } from "../utils/output.js";
 import { useFailureExitCode } from "../utils/exit-code.js";
 import { DraftStore } from "../utils/drafts.js";
-import { finishQueuedDraft, type DraftOutcome } from "../utils/draft-upload.js";
+import { finishQueuedDraft, queuedContent, type DraftOutcome } from "../utils/draft-upload.js";
+import { ghAttachProblem } from "../review/attachments.js";
 
 const CLEANUP_HINT = "Rerun with --yes to delete merged and closed branches without a prompt.";
 const CONFLICT_HINT =
@@ -138,8 +139,14 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
           // what changed since), before its op leaves the queue.
           const finished: NonNullable<QueueResult["drafts"]> = [];
           const notes: string[] = [];
+          // A queued PR whose draft shows files waits for a gh that can upload them, as
+          // \`pile submit\` does: opened without them, it would go out without its pictures.
+          const ops = pile.state.getPendingOps();
+          const needsGh = ops.operations.filter((op) => op.type === "create_pr" && (queuedContent(draftStore, op.payload as Record<string, unknown>)?.files ?? 0) > 0);
+          const gh = needsGh.length > 0 ? await ghAttachProblem() : null;
+          if (gh) notes.push(`${gh.message}: ${needsGh.map((op) => String((op.payload as { branch?: unknown }).branch)).join(", ")} stays queued until it can. ${gh.hint ?? ""}`.trim());
           const queueProcessResult = await processor.process(
-            pile.state.getPendingOps(),
+            gh ? { ...ops, operations: ops.operations.filter((op) => !needsGh.includes(op)) } : ops,
             (id, success) => {
               if (success) {
                 pile.state.removeOperation(id);

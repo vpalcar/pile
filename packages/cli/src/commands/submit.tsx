@@ -45,6 +45,8 @@ interface PRResult {
   created: boolean;
   /** What happened to the branch's draft, when it had one: spent, or kept (and why). */
   draft?: DraftOutcome;
+  /** Something asked for that didn't happen on this PR (and what became of it). */
+  warning?: string;
 }
 
 interface StackPR {
@@ -332,7 +334,10 @@ export function SubmitCommand({
             .reduce((n, op) => Math.max(n, queuedContent(drafts, op.payload as Record<string, unknown>)?.files ?? 0), 0);
         const needGh = plans.filter(({ branch, existingPR }) =>
           existingPR
-            ? (resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded && contentFor(branch).files > 0) || queuedFiles(branch) > 0
+            ? // (Not for a merged PR, nor with --body for it: nothing of the draft goes up there.)
+              !existingPR.merged &&
+              !(branch === current && body !== undefined) &&
+              ((resuming(branch, existingPR) && !drafts.submitted(branch)?.uploaded && contentFor(branch).files > 0) || queuedFiles(branch) > 0)
             : contentFor(branch).files > 0,
         );
         if (needGh.length > 0) {
@@ -407,9 +412,18 @@ export function SubmitCommand({
                   // (--body is for the PR however it was found, as on the existing-PR path; it
                   // replaces the description a draft would finish.)
                   const newBody = branch === current ? body : undefined;
-                  if (newBody !== undefined) await github.prs.update({ number: found.number, body: newBody });
+                  let warning: string | undefined;
+                  if (newBody !== undefined) {
+                    // (Best effort too; offline, queued like any update.)
+                    await github.prs.update({ number: found.number, body: newBody }).catch((error: unknown) => {
+                      if (isNetworkError(error)) {
+                        pile.state.queueOperation({ type: "update_pr", payload: { prNumber: found.number, body: newBody } });
+                        warning = `--body is queued for #${found.number} (GitHub didn't answer); \`pile sync\` sends it`;
+                      } else warning = `--body wasn't applied to #${found.number}: ${error instanceof Error ? error.message : String(error)}`;
+                    });
+                  }
                   const spent = newBody === undefined ? await finishOpen(branch, found, contentFor(branch)) : null;
-                  return { branch, prNumber: found.number, prUrl: found.html_url, created: false, ...(spent ? { draft: spent } : {}) };
+                  return { branch, prNumber: found.number, prUrl: found.html_url, created: false, ...(spent ? { draft: spent } : {}), ...(warning ? { warning } : {}) };
                 }
               }
               if (!isNetworkError(prErr)) throw prErr;
@@ -597,6 +611,7 @@ export function SubmitCommand({
             ))
           )}
           <StackSyncLine result={stackSync} />
+          {results.map((r) => r.warning && <WarningMessage key={`warn-${r.branch}`}>{r.warning}</WarningMessage>)}
           {results.map((r) =>
             r.draft?.kept ? (
               <WarningMessage key={`draft-${r.branch}`}>Draft for {r.branch} kept: {r.draft.kept}</WarningMessage>

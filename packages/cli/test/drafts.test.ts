@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -180,6 +180,46 @@ describe("DraftStore", () => {
     expect(drafts.get("a").assets.map((f) => f.name).sort()).toEqual(before.assets.map((f) => f.name).sort());
     expect(readdirSync(drafts.dir).filter((n) => n.includes(".removing-"))).toEqual([]);
     void shot;
+  });
+
+  it("keeps the text when the folder is started again by a file going up, not a save, during the delete", async () => {
+    const drafts = store();
+    drafts.save("a", { title: "t", body: "seen" });
+    const seen = drafts.get("a");
+    drafts.save("a", { title: "t", body: "typed during submit" });
+    expect(drafts.removeIfUnchanged("a", seen, () => mkdirSync(join(drafts.folder("a"), "assets"), { recursive: true }))).toBe(false);
+    expect(drafts.get("a").body).toBe("typed during submit");
+  });
+
+  it("refuses a stale tab's save over a draft moved aside to be deleted", () => {
+    const drafts = store();
+    const first = drafts.save("a", { title: "t", body: "one" });
+    drafts.save("a", { title: "t", body: "two" });
+    const seen = drafts.get("a");
+    let refused: unknown = null;
+    drafts.removeIfUnchanged("a", { ...seen, body: "not it" }, () => {
+      try {
+        drafts.save("a", { title: "t", body: "stale tab", base: first.rev });
+      } catch (error) {
+        refused = error;
+      }
+    });
+    expect(refused).toMatchObject({ status: 409 });
+    expect(drafts.get("a").body).toBe("two");
+  });
+
+  it("says a file finishing while the draft is moved aside to be deleted didn't go in", async () => {
+    const drafts = store();
+    drafts.save("a", { title: "t", body: "b" });
+    const slow = new PassThrough();
+    const pending = drafts.addAsset("a", "clip.mp4", slow as never);
+    await new Promise((r) => setTimeout(r, 10));
+    const aside = `${drafts.folder("a")}.removing-test`;
+    renameSync(drafts.folder("a"), aside);
+    slow.end(Buffer.alloc(4));
+    await expect(pending).rejects.toMatchObject({ status: 409, code: "DRAFT_MOVED" });
+    // (Nothing at the old place; the partial went with the folder, deleted or put back with it.)
+    expect(existsSync(drafts.folder("a"))).toBe(false);
   });
 
   it("notes the PR it was opened as, until the draft goes", () => {
@@ -459,7 +499,7 @@ describe("finishDraft (what becomes of a draft once its PR exists)", () => {
     expect(exists).toBe(true);
     expect(r.pr.body).toBe("Demo:\n\n");
     // Noted, for the next submit to finish.
-    expect(drafts.submitted("a")).toEqual({ pr: 9, body: "Demo:\n\n" });
+    expect(drafts.submitted("a")).toMatchObject({ pr: 9, body: "Demo:\n\n" });
   });
 
   it("keeps it when the editor saved while the PR was being opened", async () => {
@@ -620,7 +660,9 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
       upload: async () => "",
     });
     expect(updates.filter((u) => (u as { title?: string }).title)).toEqual([]);
-    expect(outcome).toEqual({ used: true });
+    // (The draft's own title never went in: it's kept, saying so, as on the first submit.)
+    expect(outcome?.kept).toMatch(/--title was given, so its title wasn't used/);
+    expect(drafts.exists("a")).toBe(true);
   });
 
   it("drops its note when the draft's description was emptied since (nothing left to finish)", async () => {
@@ -645,6 +687,19 @@ describe("resumeDraft (a later pile submit, after the files didn't all go up)", 
       upload: async () => "",
     });
     expect(outcome).toEqual({ used: true });
+  });
+
+  it("knows an upload that went through by what gh was handed, though the draft was edited since", async () => {
+    const { drafts, seen } = await setup();
+    const name = seen.assets[0].name;
+    drafts.markSubmitted("a", { pr: 4, body: "Look ", sending: `Look ![s](./${name})` });
+    drafts.save("a", { title: "T", body: `Look ![s](./${name}) and an edit` });
+    const now = drafts.get("a");
+    const outcome = await resumeDraft({
+      drafts, branch: "a", seen: now, content: chooseContent({ draft: now, template: "", fallbackTitle: "a" }), pr: { number: 4, title: "T", body: "Look ![s](https://github.com/user-attachments/assets/1)" }, repo: "o/r",
+      prs: { get: async () => ({ body: "" }), update: async () => {} },
+    });
+    expect(outcome?.kept).toMatch(/changed after its files went up/);
   });
 
   it("doesn't put the draft's title back over one changed on GitHub since", async () => {
@@ -848,7 +903,7 @@ describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)",
       upload: async () => Promise.reject(new Error("GitHub didn't take the attachment: connection reset")),
     });
     expect(done?.outcome.kept).toMatch(/connection reset/);
-    expect(drafts.submitted("a")).toEqual({ pr: 8, body: "", title: "T" });
+    expect(drafts.submitted("a")).toMatchObject({ pr: 8, body: "", title: "T" });
   });
 });
 
