@@ -61,6 +61,8 @@ describe("gh, for uploads", () => {
     expect(await withGh(null, ghAttachProblem)).toMatchObject({ code: "GH_MISSING" });
     expect(await withGh(`echo "Usage: gh pr edit [flags]"`, ghAttachProblem)).toMatchObject({ code: "GH_TOO_OLD" });
     expect(await withGh(`echo "  -a, --attach file   Attach a file"`, ghAttachProblem)).toBeNull();
+    // Logged out: the upload would fail after the PR is open.
+    expect(await withGh(`if [ "$1" = auth ]; then echo "not logged in" >&2; exit 1; fi; echo "  -a, --attach file"`, ghAttachProblem)).toMatchObject({ code: "GH_LOGGED_OUT" });
     // A gh that fails to answer isn't called too old: the upload says what's wrong.
     expect(await withGh(`exit 1`, ghAttachProblem)).toBeNull();
   });

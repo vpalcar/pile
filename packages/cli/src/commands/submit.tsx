@@ -312,7 +312,18 @@ export function SubmitCommand({
 
         // An open PR's draft: finished if pile opened the PR from it and didn't get to finish
         // (noted in the draft, or still queued for \`pile sync\`); otherwise left alone.
+        // Whether an open PR is pile's own, decided before finishing it (which changes what it
+        // says): it said what a queued create does, or the draft noted it.
+        const ownPR = new Map<string, boolean>();
         const finishOpen = async (branch: string, pr: { number: number; title: string; body: string | null; merged?: boolean }, content: ReturnType<typeof contentFor>) => {
+          ownPR.set(
+            branch,
+            drafts.submitted(branch)?.pr === pr.number ||
+              pile.state.getPendingOps().operations.some((op) => {
+                const q = op.payload as { branch?: string; title?: string; body?: string };
+                return op.type === "create_pr" && q.branch === branch && q.title === pr.title && (q.body ?? "") === (pr.body ?? "");
+              }),
+          );
           const saved = content.draft;
           if (!saved) return null;
           if (resuming(branch, pr)) return resumeDraft({ drafts, branch, seen: saved, content: content.content, pr, repo, prs: github.prs });
@@ -478,8 +489,10 @@ export function SubmitCommand({
           pile.state.removeOperation(op.id);
           const asked = Array.isArray(payload.reviewers) ? (payload.reviewers as string[]) : [];
           if (asked.length === 0) continue;
-          const pr = await github.prs.get(result.prNumber).catch(() => null);
-          const ours = !!pr && ((pr.title === payload.title && (pr.body ?? "") === (payload.body ?? "")) || drafts.submitted(result.branch)?.pr === result.prNumber || result.created);
+          // (Created now, or known for pile's before it was finished; else asked of GitHub as it is.)
+          const known = result.created || ownPR.get(result.branch);
+          const pr = known ? null : await github.prs.get(result.prNumber).catch(() => null);
+          const ours = known || (!!pr && pr.title === payload.title && (pr.body ?? "") === (payload.body ?? ""));
           const note = ours
             ? await github.prs.requestReviewers(result.prNumber, asked).then(
                 () => undefined,

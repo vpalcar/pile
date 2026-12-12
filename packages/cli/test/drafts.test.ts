@@ -199,7 +199,10 @@ describe("DraftStore", () => {
     drafts.save("a", { title: "t", body: "two" });
     const seen = drafts.get("a");
     let refused: unknown = null;
+    let read = "";
     drafts.removeIfUnchanged("a", { ...seen, body: "not it" }, () => {
+      // (The page reading it meanwhile sees it, not an empty draft.)
+      read = drafts.current("a").body;
       try {
         drafts.save("a", { title: "t", body: "stale tab", base: first.rev });
       } catch (error) {
@@ -207,6 +210,7 @@ describe("DraftStore", () => {
       }
     });
     expect(refused).toMatchObject({ status: 409 });
+    expect(read).toBe("two");
     expect(drafts.get("a").body).toBe("two");
   });
 
@@ -220,6 +224,8 @@ describe("DraftStore", () => {
     renameSync(drafts.folder("a"), aside);
     slow.end(Buffer.alloc(4));
     await expect(pending).rejects.toMatchObject({ status: 409, code: "DRAFT_MOVED" });
+    // (Its partial, moved with the folder, is gone too: not taken for an upload going on.)
+    expect(readdirSync(join(aside, "assets"))).toEqual([]);
     // (Nothing at the old place; the partial went with the folder, deleted or put back with it.)
     expect(existsSync(drafts.folder("a"))).toBe(false);
   });

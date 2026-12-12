@@ -156,9 +156,10 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
               pile.state.incrementOperationRetry(id);
             },
             async (operation, pr) => {
-              // (A draft's queued create says it itself, below.)
-              if (pr?.note && !(pr.existed && (operation.payload as { fromDraft?: unknown }).fromDraft)) notes.push(pr.note);
-              if (!pr || operation.type !== "create_pr") return;
+              if (!pr || operation.type !== "create_pr") {
+                if (pr?.note) notes.push(pr.note);
+                return;
+              }
               const branch = String((operation.payload as { branch?: unknown }).branch ?? "");
               try {
                 const done = await finishQueuedDraft({
@@ -169,7 +170,10 @@ export function SyncCommand({ options }: SyncCommandProps): React.ReactElement {
                   prs: github.prs,
                 });
                 if (done) finished.push({ branch: done.branch, pr: pr.number, draft: done.outcome });
+                // (Said once: the draft's line already says this PR was someone else's.)
+                if (pr.note && !(done && /was already open/.test(done.outcome.kept ?? "") && /was already open/.test(pr.note))) notes.push(pr.note);
               } catch (error) {
+                if (pr.note) notes.push(pr.note);
                 finished.push({ branch, pr: pr.number, draft: { used: false, kept: `${error instanceof Error ? error.message : String(error)}; the draft is kept in ${draftStore.folder(branch)}` } });
               }
             }

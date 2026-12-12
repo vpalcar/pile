@@ -135,7 +135,7 @@ export class DraftStore {
    * The draft a save must not overwrite unseen: the branch's, or, while \`pile submit\` has it
    * moved aside to delete it, that one (a save then can't skip the check for want of a folder).
    */
-  private current(branch: string): Draft {
+  current(branch: string): Draft {
     const draft = this.get(branch);
     if (draft.rev !== "") return draft;
     // (Only one being removed right now: one left from long ago is recovered by get().)
@@ -219,8 +219,10 @@ export class DraftStore {
     try {
       renameSync(partial, join(dir, stored));
     } catch {
-      // (The folder was moved aside that moment: \`pile submit\` was deleting the draft.)
+      // (The folder was moved aside that moment: \`pile submit\` was deleting the draft. The
+      // partial went with it: removed there, so it isn't taken for an upload going on.)
       rmSync(partial, { force: true });
+      for (const aside of this.asides(branch)) rmSync(join(aside.path, "assets", `.${stored}.part`), { force: true });
       throw new ReviewError(409, "DRAFT_MOVED", `${fileName} didn't go in: the draft was being submitted. Add it again`);
     }
     return { name: stored, kind, size };

@@ -166,7 +166,13 @@ export function ghAttachProblem(): Promise<ReviewError | null> {
       if (!/--attach\b/.test(stdout)) {
         return resolve(new ReviewError(501, "GH_TOO_OLD", "Uploading images and videos needs gh 2.99 or later", "Update the GitHub CLI (for example `brew upgrade gh`)."));
       }
-      resolve(null);
+      // (Installed and new enough, but it must be logged in to upload.)
+      execFile("gh", ["auth", "status", "--hostname", "github.com"], { timeout: 30_000 }, (authError) => {
+        if (authError && typeof (authError as { code?: unknown }).code === "number") {
+          return resolve(new ReviewError(501, "GH_LOGGED_OUT", "Uploading images and videos needs the GitHub CLI logged in", "Run `gh auth login`."));
+        }
+        resolve(null);
+      });
     });
   });
 }

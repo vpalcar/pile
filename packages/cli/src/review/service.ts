@@ -1679,7 +1679,8 @@ export class ReviewService {
   }
 
   async draft(branch: string): Promise<Draft> {
-    return (await this.drafts(branch)).get(branch);
+    // (The one saves are checked against: while \`pile submit\` has it moved aside, that one.)
+    return (await this.drafts(branch)).current(branch);
   }
 
   async saveDraft(branch: string, change: { title?: unknown; body?: unknown; base?: unknown; id?: unknown }): Promise<Draft> {
