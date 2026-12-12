@@ -91,7 +91,42 @@ export class DraftStore {
 
   /** The saved draft, or an empty one when the branch has none. */
   get(branch: string): Draft {
+    this.recover(branch);
     return this.readAt(this.folder(branch));
+  }
+
+  /** The folders \`pile submit\` moved aside for this branch, with how long ago. */
+  private asides(branch: string, now = Date.now()): Array<{ path: string; age: number }> {
+    const prefix = `${this.folder(branch).slice(this.dir.length + 1)}.removing-`;
+    try {
+      return readdirSync(this.dir)
+        .filter((name) => name.startsWith(prefix))
+        .flatMap((name) => {
+          try {
+            return [{ path: join(this.dir, name), age: now - statSync(join(this.dir, name)).mtimeMs }];
+          } catch {
+            return [];
+          }
+        });
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * A folder moved aside long ago was left by a submit that stopped half way (killed, or
+   * its put-back failed): the draft comes back, rather than lying where nothing reads it.
+   */
+  private recover(branch: string): void {
+    const folder = this.folder(branch);
+    if (existsSync(folder)) return;
+    const stale = this.asides(branch).filter((a) => a.age >= STALLED_UPLOAD_MS);
+    if (stale.length === 0) return;
+    try {
+      renameSync(stale[0].path, folder);
+    } catch {
+      // (Another process got there first.)
+    }
   }
 
   /**
@@ -101,15 +136,11 @@ export class DraftStore {
   private current(branch: string): Draft {
     const draft = this.get(branch);
     if (draft.rev !== "") return draft;
-    const folder = this.folder(branch);
-    const prefix = `${folder.slice(this.dir.length + 1)}.removing-`;
-    let aside: string[] = [];
-    try {
-      aside = readdirSync(this.dir).filter((name) => name.startsWith(prefix));
-    } catch {
-      return draft;
-    }
-    const moved = aside.map((name) => this.readAt(join(this.dir, name))).find((d) => d.rev !== "");
+    // (Only one being removed right now: one left from long ago is recovered by get().)
+    const moved = this.asides(branch)
+      .filter((a) => a.age < STALLED_UPLOAD_MS)
+      .map((a) => this.readAt(a.path))
+      .find((d) => d.rev !== "");
     return moved ?? draft;
   }
 
@@ -158,9 +189,17 @@ export class DraftStore {
     this.make(folder);
     const file = join(folder, "draft.json");
     const temp = `${file}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ branch, title: change.title, body: change.body, updatedAt: new Date().toISOString(), rev: `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`, saveIds: typeof change.id === "string" ? [...now.saveIds, change.id].slice(-SAVE_IDS) : now.saveIds }, null, 2)}\n`);
+    const written = {
+      title: change.title,
+      body: change.body,
+      updatedAt: new Date().toISOString(),
+      rev: `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`,
+      saveIds: typeof change.id === "string" ? [...now.saveIds, change.id].slice(-SAVE_IDS) : now.saveIds,
+    };
+    writeFileSync(temp, `${JSON.stringify({ branch, ...written }, null, 2)}\n`);
     renameSync(temp, file);
-    return this.get(branch);
+    // (What was written, not a read back: \`pile submit\` may have the folder aside that moment.)
+    return { ...written, assets: now.assets, updatedAt: written.updatedAt };
   }
 
   /** Copies an upload into the draft under a safe, unique name. */
@@ -222,25 +261,38 @@ export class DraftStore {
     aside_?.(); // (tests: a save landing just now)
     // (A file still going up isn't listed yet, but it is being added.)
     if (sameDraft(this.readAt(aside), seen) && !this.uploadingAt(join(aside, "assets"))) {
+      // (A save that landed meanwhile started the folder again: what it holds isn't on the PR.)
+      if (existsSync(folder)) {
+        this.mergeBack(aside, folder);
+        return false;
+      }
       rmSync(aside, { recursive: true, force: true });
       return true;
     }
     // Changed: put back, unless the folder was started again meanwhile (a save's text is
     // newer and stays; everything else comes back beside it).
-    if (!existsSync(folder)) renameSync(aside, folder);
-    else {
-      const assets = join(aside, "assets");
-      if (existsSync(assets)) {
-        mkdirSync(join(folder, "assets"), { recursive: true });
-        for (const name of readdirSync(assets)) if (!existsSync(join(folder, "assets", name))) renameSync(join(assets, name), join(folder, "assets", name));
-      }
-      for (const file of ["draft.json", "submitted.json"]) {
-        // (Restarted by a file going up, not a save: the text comes back too.)
-        if (!existsSync(join(folder, file)) && existsSync(join(aside, file))) renameSync(join(aside, file), join(folder, file));
-      }
-      rmSync(aside, { recursive: true, force: true });
+    try {
+      if (!existsSync(folder)) renameSync(aside, folder);
+      else this.mergeBack(aside, folder);
+    } catch {
+      // (Started again between the check and the rename.)
+      this.mergeBack(aside, folder);
     }
     return false;
+  }
+
+  /** Puts what's in `aside` back beside a folder started again meanwhile: newer files there win. */
+  private mergeBack(aside: string, folder: string): void {
+    const assets = join(aside, "assets");
+    if (existsSync(assets)) {
+      mkdirSync(join(folder, "assets"), { recursive: true });
+      for (const name of readdirSync(assets)) if (!existsSync(join(folder, "assets", name))) renameSync(join(assets, name), join(folder, "assets", name));
+    }
+    for (const file of ["draft.json", "submitted.json"]) {
+      // (Started again by a file going up, not a save: the text comes back too.)
+      if (!existsSync(join(folder, file)) && existsSync(join(aside, file))) renameSync(join(aside, file), join(folder, file));
+    }
+    rmSync(aside, { recursive: true, force: true });
   }
 
   /**

@@ -427,6 +427,13 @@ export function SubmitCommand({
                 }
               }
               if (!isNetworkError(prErr)) throw prErr;
+              // (This submit's create replaces one queued before for the branch: that one's base,
+              // flags and text are out of date.)
+              if (!existingPR) {
+                for (const op of pile.state.getPendingOps().operations) {
+                  if (op.type === "create_pr" && (op.payload as { branch?: string }).branch === branch) pile.state.removeOperation(op.id);
+                }
+              }
               pile.state.queueOperation({
                 type: existingPR ? "update_pr" : "create_pr",
                 payload: existingPR

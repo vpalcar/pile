@@ -163,9 +163,11 @@ describe("DraftStore", () => {
     const shot = await drafts.addAsset("a", "shot.png", upload(3));
     drafts.save("a", { title: "t", body: "b" });
     const seen = drafts.get("a");
-    // Unchanged when moved aside, then the editor's autosave lands: it starts the folder again.
-    expect(drafts.removeIfUnchanged("a", seen, () => drafts.save("a", { title: "t", body: "typed as it went" }))).toBe(true);
+    // Unchanged when moved aside, then the editor's autosave lands: it starts the folder again,
+    // isn't on the PR, so the draft is kept (and reported so), with its files.
+    expect(drafts.removeIfUnchanged("a", seen, () => drafts.save("a", { title: "t", body: "typed as it went" }))).toBe(false);
     expect(drafts.get("a").body).toBe("typed as it went");
+    expect(drafts.get("a").assets.map((f) => f.name)).toEqual([shot.name]);
     // Changed before it was moved: put back whole.
     const again = drafts.get("a");
     drafts.save("a", { title: "t", body: "more" });
@@ -220,6 +222,19 @@ describe("DraftStore", () => {
     await expect(pending).rejects.toMatchObject({ status: 409, code: "DRAFT_MOVED" });
     // (Nothing at the old place; the partial went with the folder, deleted or put back with it.)
     expect(existsSync(drafts.folder("a"))).toBe(false);
+  });
+
+  it("brings back a draft a submit left moved aside long ago, and doesn't check saves against it", () => {
+    const drafts = store();
+    const first = drafts.save("a", { title: "t", body: "kept" });
+    // A submit killed between moving the folder aside and deleting it, minutes ago.
+    const aside = `${drafts.folder("a")}.removing-dead`;
+    renameSync(drafts.folder("a"), aside);
+    const old = new Date(Date.now() - 5 * 60_000);
+    utimesSync(aside, old, old);
+    expect(drafts.get("a").body).toBe("kept");
+    expect(existsSync(aside)).toBe(false);
+    expect(drafts.save("a", { title: "t", body: "saves again", base: first.rev }).body).toBe("saves again");
   });
 
   it("notes the PR it was opened as, until the draft goes", () => {
@@ -495,7 +510,7 @@ describe("finishDraft (what becomes of a draft once its PR exists)", () => {
         throw new Error("Uploading images and videos needs the GitHub CLI");
       },
     );
-    expect(outcome.kept).toMatch(/^Uploading images and videos needs the GitHub CLI\. The PR is open without its file; the draft is kept in .*`pile submit` tries again$/);
+    expect(outcome.kept).toMatch(/^Uploading images and videos needs the GitHub CLI\. The PR is open without its file; the draft is kept in .*`pile submit` tries again\.$/);
     expect(exists).toBe(true);
     expect(r.pr.body).toBe("Demo:\n\n");
     // Noted, for the next submit to finish.
@@ -832,6 +847,8 @@ describe("finishQueuedDraft (pile sync, once an offline submit's PR is opened)",
     expect(ghBody).toMatch(/assets\/1/);
     expect(done?.outcome.kept).toMatch(/title couldn't be set \(HTTP 502\)/);
     expect(drafts.exists("a")).toBe(true);
+    // (Noted still: a later submit sets the title.)
+    expect(drafts.submitted("a")).toMatchObject({ pr: 7 });
   });
 
   it("notes a queued PR opened from a title-only draft too (a replay cut off later knows it for pile's)", async () => {

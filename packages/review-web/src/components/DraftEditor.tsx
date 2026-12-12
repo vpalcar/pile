@@ -51,7 +51,8 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
 
   // Text this tab couldn't save (a conflict, a failed save) when it left the draft is kept
   // in the browser, and offered again the next time the draft opens here.
-  const stashKey = `pile-draft-unsaved:${branch}`;
+  // (One entry per save id, so tabs on the same branch never overwrite each other's.)
+  const stashPrefix = `pile-draft-unsaved:${branch}:`;
   type Stash = { title: string; body: string; why: "changed" | "unsaved"; id: string };
   const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   /**
@@ -62,37 +63,51 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
   const nextId = useRef(newId());
   /** The stash this tab brought back (its id): settled or saved, it goes, whatever was typed since. */
   const restored = useRef<string | null>(null);
+  /** This tab's own entry, replaced when it stashes again. */
+  const mine = useRef<string | null>(null);
+  const drop = (id: string) => {
+    try {
+      localStorage.removeItem(stashPrefix + id);
+    } catch {
+      // (Storage off.)
+    }
+  };
   const stash = () => {
     try {
-      localStorage.setItem(stashKey, JSON.stringify({ ...wanted(), why: conflicted.current ? conflictWhy.current : "unsaved", id: nextId.current }));
+      if (mine.current && mine.current !== nextId.current) drop(mine.current);
+      localStorage.setItem(stashPrefix + nextId.current, JSON.stringify({ ...wanted(), why: conflicted.current ? conflictWhy.current : "unsaved", id: nextId.current }));
+      mine.current = nextId.current;
     } catch {
       // (Storage off: nothing more to do.)
     }
   };
-  const stashed = (): Stash | null => {
+  /** Every entry kept for this branch, oldest first. */
+  const stashedAll = (): Stash[] => {
     try {
-      const kept = JSON.parse(localStorage.getItem(stashKey) ?? "null") as { title?: unknown; body?: unknown; why?: unknown; id?: unknown } | null;
-      return kept && typeof kept.title === "string" && typeof kept.body === "string"
-        ? { title: kept.title, body: kept.body, why: kept.why === "unsaved" ? "unsaved" : "changed", id: typeof kept.id === "string" ? kept.id : "" }
-        : null;
+      const out: Stash[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key?.startsWith(stashPrefix)) continue;
+        const kept = JSON.parse(localStorage.getItem(key) ?? "null") as { title?: unknown; body?: unknown; why?: unknown } | null;
+        if (kept && typeof kept.title === "string" && typeof kept.body === "string") {
+          out.push({ title: kept.title, body: kept.body, why: kept.why === "unsaved" ? "unsaved" : "changed", id: key.slice(stashPrefix.length) });
+        }
+      }
+      return out.sort((x, y) => x.id.localeCompare(y.id));
     } catch {
-      return null;
+      return [];
     }
   };
   /**
-   * Drops the kept text once it's dealt with: `text` (saved, or chosen over it) is it, or it's
-   * the one this tab brought back. Another tab's is left alone.
+   * Drops kept text once it's dealt with: `text` (saved, or chosen over it) is it, or it's
+   * the one this tab brought back. Other tabs' entries are left alone.
    */
   const unstash = (text?: { title: string; body: string }) => {
-    const kept = stashed();
-    if (!kept) return;
-    const mine = restored.current !== null && kept.id === restored.current;
-    if (!mine && (!text || kept.title !== text.title || kept.body !== text.body)) return;
-    if (mine) restored.current = null;
-    try {
-      localStorage.removeItem(stashKey);
-    } catch {
-      // (Storage off.)
+    for (const kept of stashedAll()) {
+      const restoredHere = restored.current !== null && kept.id === restored.current;
+      if (!restoredHere && (!text || kept.title !== text.title || kept.body !== text.body)) continue;
+      if (restoredHere) restored.current = null;
+      drop(kept.id);
     }
   };
 
@@ -102,13 +117,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
    * ages out of the list.
    */
   const dropLanded = (saveIds: string[] | undefined) => {
-    const kept = stashed();
-    if (!kept || !kept.id || !(saveIds ?? []).includes(kept.id)) return;
-    try {
-      localStorage.removeItem(stashKey);
-    } catch {
-      // (Storage off.)
-    }
+    for (const kept of stashedAll()) if ((saveIds ?? []).includes(kept.id)) drop(kept.id);
   };
 
   /** Shows `draft` as the saved state, replacing what this tab has. */
@@ -130,12 +139,14 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
       .draft(branch)
       .then((draft: Draft) => {
         if (!live) return;
-        // Left unsaved here last time, and not what's saved: offered as this tab's version.
-        const kept = stashed();
+        // Left unsaved here last time, and not what's saved: offered as this tab's version
+        // (one at a time: another tab's waits for the next visit).
         adopt(draft);
-        // (Its save landed after all, a keepalive on the way out: nothing to bring back.)
-        const landed = kept && kept.id !== "" && (draft.saveIds ?? []).includes(kept.id);
-        if (kept && !landed && (kept.title !== draft.title || kept.body !== draft.body)) {
+        // (Its save landed after all, a keepalive on the way out, or it says what's saved: nothing to bring back.)
+        dropLanded(draft.saveIds);
+        for (const same of stashedAll().filter((k) => k.title === draft.title && k.body === draft.body)) drop(same.id);
+        const kept = stashedAll()[0];
+        if (kept) {
           restored.current = kept.id;
           latest.current = { title: kept.title, body: kept.body };
           setTitle(kept.title);
@@ -145,9 +156,6 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
           conflictWhy.current = kept.why;
           setConflict(kept.why);
           stateRef.current(kept.why === "unsaved" ? "kept" : "conflict");
-        } else if (kept) {
-          restored.current = kept.id;
-          unstash();
         }
         setLoaded(true);
       })

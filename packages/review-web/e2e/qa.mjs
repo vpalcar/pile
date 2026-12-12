@@ -1260,17 +1260,36 @@ await check("draft: two tabs on one draft: a tab coming back shows the other's t
     // Then another tab saved over it (it had loaded it first).
     const after = await (await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { headers: { "x-pile-token": token } })).json();
     await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { method: "PUT", headers: { "x-pile-token": token, "content-type": "application/json" }, body: JSON.stringify({ title: "Later, from another tab", body: after.body, base: after.rev, id: "other-1" }) });
-    localStorage.setItem(`pile-draft-unsaved:${branch}`, JSON.stringify({ title: "Landed on the way out", body: now.body, why: "unsaved", id: "landed-1" }));
+    localStorage.setItem(`pile-draft-unsaved:${branch}:landed-1`, JSON.stringify({ title: "Landed on the way out", body: now.body, why: "unsaved" }));
   }, TOKEN);
   await page.reload();
   await page.waitForSelector("[data-draft-editor] [data-draft-title]");
   await page.waitForTimeout(300);
   expect((await count("[data-draft-conflict]")) === 0 && (await page.locator("[data-draft-title]").inputValue()) === "Later, from another tab", "a landed save isn't brought back");
   // And any tab hearing the draft drops it at once (not left until its id ages out of the list).
-  await page.evaluate(() => localStorage.setItem("pile-draft-unsaved:spike/parser-errors", JSON.stringify({ title: "Landed on the way out", body: "", why: "unsaved", id: "landed-1" })));
+  await page.evaluate(() => localStorage.setItem("pile-draft-unsaved:spike/parser-errors:landed-1", JSON.stringify({ title: "Landed on the way out", body: "", why: "unsaved" })));
   await page.fill("[data-draft-title]", "One more save");
   await page.waitForSelector("[data-draft-state=saved]");
-  expect((await page.evaluate(() => localStorage.getItem("pile-draft-unsaved:spike/parser-errors"))) === null, "landed text dropped on the next save");
+  expect((await page.evaluate(() => localStorage.getItem("pile-draft-unsaved:spike/parser-errors:landed-1"))) === null, "landed text dropped on the next save");
+  // Two tabs that each left text unsaved: neither overwrote the other; each is offered in turn.
+  await page.evaluate(() => {
+    localStorage.setItem("pile-draft-unsaved:spike/parser-errors:a-1", JSON.stringify({ title: "From tab A", body: "", why: "changed" }));
+    localStorage.setItem("pile-draft-unsaved:spike/parser-errors:b-2", JSON.stringify({ title: "From tab B", body: "", why: "changed" }));
+  });
+  await page.reload();
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "From tab A", "first kept text offered");
+  await page.click("[data-draft-load-theirs]");
+  await page.waitForSelector("[data-draft-conflict]", { state: "detached" });
+  await page.reload();
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "From tab B", `the other tab's kept text offered next (${await page.locator("[data-draft-title]").inputValue()})`);
+  await page.click("[data-draft-load-theirs]");
+  await page.waitForSelector("[data-draft-conflict]", { state: "detached" });
+  await page.reload();
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(300);
+  expect((await count("[data-draft-conflict]")) === 0, "nothing left to offer");
 
   await page.bringToFront();
 });

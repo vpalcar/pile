@@ -100,6 +100,7 @@ export async function finishDraft(
   if (content.bodyFrom === "template" && seen.assets.length > 0) {
     reasons.push(`its description was empty, so its ${seen.assets.length} ${plural(seen.assets.length, "file wasn't", "files weren't")} added`);
   }
+  let titleFailed = false;
   // A queued PR was opened with the title of its day: the draft's may be newer, whatever
   // its description (not over a title someone changed on GitHub since).
   if (content.titleFrom === "draft" && content.title !== posted.title) {
@@ -113,7 +114,8 @@ export async function finishDraft(
         const mark = drafts.submitted(branch);
         if (mark?.pr === number) drafts.markSubmitted(branch, { ...mark, title: content.title });
       } catch (error) {
-        // (The rest is still tried; this keeps the draft.)
+        // (The rest is still tried; this keeps the draft, and its note, for a later submit.)
+        titleFailed = true;
         reasons.push(`its title couldn't be set (${error instanceof Error ? error.message : String(error)}), so the PR has the earlier one`);
       }
     }
@@ -144,10 +146,11 @@ export async function finishDraft(
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       const missing = used.length > 0 ? `without ${plural(used.length, "its file", `its ${used.length} files`)}` : "with the draft's earlier text";
-      return { used: true, kept: `${why}. The PR is open ${missing}; ${where}, and \`pile submit\` tries again` };
+      const also = reasons.length > 0 ? ` Also: ${reasons.join("; ")}.` : "";
+      return { used: true, kept: `${why}. The PR is open ${missing}; ${where}, and \`pile submit\` tries again.${also}` };
     }
-    // (On the PR now: a later submit has nothing to pick up.)
-    drafts.unmarkSubmitted(branch);
+    // (On the PR now: a later submit has nothing to pick up, unless the title is still to set.)
+    if (!titleFailed) drafts.unmarkSubmitted(branch);
     const unused = seen.assets.filter((a) => !used.includes(a));
     if (unused.length > 0) {
       reasons.push(`${unused.map((a) => a.name).join(", ")} ${plural(unused.length, "isn't", "aren't")} in its description, so ${plural(unused.length, "it wasn't", "they weren't")} added`);
