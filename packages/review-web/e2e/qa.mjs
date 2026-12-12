@@ -1023,6 +1023,21 @@ await check("approved PR with unpushed local commits and a huge diff", async () 
   expect((await text("[data-page=detail] header")).includes("Approved"), "badge");
   await shot("approved unpushed");
 });
+await check("a hunk that starts inside a docstring highlights the code after it as code", async () => {
+  await page.goto(`${server.url}/#/pr/113`);
+  await detailReady();
+  const report = page.locator("[data-path='scripts/report.py']");
+  await report.scrollIntoViewIfNeeded();
+  // `def` gets its own (keyword) color, not the docstring's: read with the whole file.
+  await page.waitForFunction(() => [...document.querySelectorAll("[data-path='scripts/report.py'] span")].some((s) => s.textContent === "def"), null, { timeout: 5000 });
+  const colors = await report.evaluate((el) => {
+    const spans = [...el.querySelectorAll("span")];
+    const color = (text) => spans.find((s) => s.textContent?.trim() === text)?.style.getPropertyValue("--shiki-dark");
+    return { def: color("def"), quotes: color('"""') };
+  });
+  expect(colors.def && colors.def !== colors.quotes, `def colored as code (${colors.def} vs ${colors.quotes})`);
+  await shot("docstring hunk");
+});
 await check("PR with nothing filled in", async () => {
   await page.goto(`${server.url}/#/pr/110`);
   await detailReady();

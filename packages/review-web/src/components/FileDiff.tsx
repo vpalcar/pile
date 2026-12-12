@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, ChevronDown, ChevronsUpDown, Copy, ExternalLink, FileCode2, Plus } from "lucide-react";
 import type { AgentNote, DiffFile, InlineComment } from "../api";
-import { gapLines, gaps, languageFor, parsePatch, toSplitRows, wordDiff, type DiffLine, type Gap, type Hunk } from "../lib/diff";
+import { agreesWithPatch, gapLines, gaps, languageFor, parsePatch, toSplitRows, wordDiff, type DiffLine, type Gap, type Hunk } from "../lib/diff";
 import { highlightBlocks, highlightLines, type Token } from "../lib/highlight";
 import { api } from "../lib/client";
 import { copy, timeAgo } from "../lib/util";
@@ -9,6 +9,11 @@ import { Avatar, Button, buttonClass, cx, DiffStat, Pill, StatusLetter, useToast
 import { Composer } from "./Composer";
 import { NoteCard, TargetSwitch, useNotes } from "./Notes";
 import { Markdown } from "./Markdown";
+
+
+/** Files longer than this are highlighted hunk by hunk (a whole one would be slow). */
+const WHOLE_FILE_MAX_LINES = 5000;
+
 
 export type Side = "LEFT" | "RIGHT";
 export interface PendingComment {
@@ -222,30 +227,57 @@ function DiffBody(props: Props) {
   const wholeFile = file.status === "added" || file.status === "removed";
   const allGaps = useMemo(() => (wholeFile ? [] : gaps(hunks, fileLines?.length ?? null)), [hunks, fileLines, wholeFile]);
 
-  // Syntax tokens: each hunk highlighted on its own (the lines between hunks aren't here, so
-  // a comment closed in a hidden gap mustn't color what follows); the whole new file once loaded.
+  // The whole files, for highlighting with what's above each hunk (as GitHub's view does):
+  // a hunk can start inside a string or comment opened above it (a docstring's closing
+  // quotes), which on its own it would read as opening one, coloring the code after it.
+  // Used only where they agree with the patch (the base may have moved since the diff).
+  const [whole, setWhole] = useState<{ old: string[] | null; new: string[] | null } | null>(null);
+  useEffect(() => {
+    if (!lang) return;
+    let cancelled = false;
+    const read = (sha: string, path: string, side: "old" | "new") =>
+      api.file(sha, path).then(
+        ({ lines }) => (lines.length <= WHOLE_FILE_MAX_LINES && agreesWithPatch(hunks, lines, side) ? lines : null),
+        () => null,
+      );
+    void Promise.all([
+      file.status === "added" ? null : read(props.baseSha, file.previousPath ?? file.path, "old"),
+      file.status === "removed" ? null : read(props.headSha, file.path, "new"),
+    ]).then(([oldLines, newLines]) => !cancelled && setWhole({ old: oldLines, new: newLines }));
+    return () => {
+      cancelled = true;
+    };
+  }, [hunks, lang, file.status, file.path, file.previousPath, props.baseSha, props.headSha]);
+
+  // Syntax tokens: from the whole file where there is one; else each hunk on its own (the
+  // lines between hunks aren't here, so a comment closed in a hidden gap mustn't color
+  // what follows).
   const [tokens, setTokens] = useState<{ old: Map<number, Token[]>; new: Map<number, Token[]> }>({ old: new Map(), new: new Map() });
   useEffect(() => {
     let cancelled = false;
     const oldBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "add"));
     const newBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "del"));
+    const oldWhole = whole?.old ?? null;
+    const newWhole = fileLines ?? whole?.new ?? null;
     Promise.all([
-      highlightBlocks(oldBlocks.map((b) => b.map((l) => l.text)), lang),
-      fileLines ? highlightLines(fileLines, lang) : null,
-      fileLines ? null : highlightBlocks(newBlocks.map((b) => b.map((l) => l.text)), lang),
-    ]).then(([oldTokens, wholeNew, newTokens]) => {
+      oldWhole ? highlightLines(oldWhole, lang) : null,
+      oldWhole ? null : highlightBlocks(oldBlocks.map((b) => b.map((l) => l.text)), lang),
+      newWhole ? highlightLines(newWhole, lang) : null,
+      newWhole ? null : highlightBlocks(newBlocks.map((b) => b.map((l) => l.text)), lang),
+    ]).then(([wholeOld, oldTokens, wholeNew, newTokens]) => {
       if (cancelled) return;
       const oldMap = new Map<number, Token[]>();
       const newMap = new Map<number, Token[]>();
-      oldTokens.forEach((block, b) => block?.forEach((t, i) => oldMap.set(oldBlocks[b][i].oldNumber!, t)));
-      if (wholeNew) wholeNew.forEach((t, i) => newMap.set(i + 1, t));
+      wholeOld?.forEach((t, i) => oldMap.set(i + 1, t));
+      oldTokens?.forEach((block, b) => block?.forEach((t, i) => oldMap.set(oldBlocks[b][i].oldNumber!, t)));
+      wholeNew?.forEach((t, i) => newMap.set(i + 1, t));
       newTokens?.forEach((block, b) => block?.forEach((t, i) => newMap.set(newBlocks[b][i].newNumber!, t)));
       setTokens({ old: oldMap, new: newMap });
     });
     return () => {
       cancelled = true;
     };
-  }, [hunks, lang, fileLines]);
+  }, [hunks, lang, fileLines, whole]);
 
   const expand = async (key: string, gap: Gap, all: boolean) => {
     let lines = fileLines;
