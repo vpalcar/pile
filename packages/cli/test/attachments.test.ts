@@ -62,7 +62,9 @@ describe("gh, for uploads", () => {
     expect(await withGh(`echo "Usage: gh pr edit [flags]"`, ghAttachProblem)).toMatchObject({ code: "GH_TOO_OLD" });
     expect(await withGh(`echo "  -a, --attach file   Attach a file"`, ghAttachProblem)).toBeNull();
     // Logged out: the upload would fail after the PR is open.
-    expect(await withGh(`if [ "$1" = auth ]; then echo "not logged in" >&2; exit 1; fi; echo "  -a, --attach file"`, ghAttachProblem)).toMatchObject({ code: "GH_LOGGED_OUT" });
+    expect(await withGh(`if [ "$1" = auth ]; then echo "You are not logged into any GitHub hosts. To log in, run: gh auth login" >&2; exit 1; fi; echo "  -a, --attach file"`, ghAttachProblem)).toMatchObject({ code: "GH_LOGGED_OUT" });
+    // Failing to check (offline, or another account's bad token) isn't "logged out": the upload says what's wrong.
+    expect(await withGh(`if [ "$1" = auth ]; then echo "X Failed to log in to github.com: dial tcp: lookup api.github.com: no such host" >&2; exit 1; fi; echo "  -a, --attach file"`, ghAttachProblem)).toBeNull();
     // A gh that fails to answer isn't called too old: the upload says what's wrong.
     expect(await withGh(`exit 1`, ghAttachProblem)).toBeNull();
   });

@@ -133,8 +133,13 @@ async function finishDraftUnguarded(
           previous: resume?.uploaded ? resume.openedWith : posted.body,
           alreadyUploaded: resume?.uploaded,
           onUploaded: () => {
-            const mark = drafts.submitted(branch);
-            if (mark?.pr === number) drafts.markSubmitted(branch, { ...mark, uploaded: true, sent: content.body });
+            // (The files are up either way: a note the disk won't take doesn't make them not so.)
+            try {
+              const mark = drafts.submitted(branch);
+              if (mark?.pr === number) drafts.markSubmitted(branch, { ...mark, uploaded: true, sent: content.body });
+            } catch {
+              // (A later submit tells gh's rewrite by its look: isUploadOf.)
+            }
           },
         });
       } else if (content.body !== posted.body) {

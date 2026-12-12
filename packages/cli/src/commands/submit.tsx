@@ -411,7 +411,7 @@ export function SubmitCommand({
               // (The PR exists: a reviewer request that fails is said, not taken for a failed create.)
               if (reviewers && reviewers.length > 0) {
                 await github.prs.requestReviewers(pr.number, reviewers).catch((error: unknown) => {
-                  warning = `Couldn't request ${reviewers.join(", ")} on #${pr.number}: ${error instanceof Error ? error.message : String(error)}`;
+                  warning = `${warning ? `${warning}; ` : ""}Couldn't request ${reviewers.join(", ")} on #${pr.number}: ${error instanceof Error ? error.message : String(error)}`;
                 });
               }
               github.cache.cachePR(pr);
