@@ -39,7 +39,7 @@ function autoMergeError(error: unknown): unknown {
   // Seen when the last required check had just passed: GitHub was merging it already.
   // (Turning off what's already off isn't refused: GitHub answers with it off.)
   if (/can.?t disable auto.?merge/i.test(message)) {
-    return new PileGitHubError("CANT_DISABLE", "GitHub wouldn't turn it off: it's likely merging the PR right now", undefined, { cause: error });
+    return new PileGitHubError("CANT_DISABLE", "GitHub wouldn't turn it off (it may be merging the PR right now)", undefined, { cause: error });
   }
   if ((error as { errors?: unknown }).errors) return new PileGitHubError("AUTO_MERGE_FAILED", message, undefined, { cause: error });
   return error;

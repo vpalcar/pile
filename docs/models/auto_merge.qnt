@@ -23,8 +23,8 @@
 //               caches and lags), the page and the inbox show exactly GitHub's state;
 //   ownShown    our own change shows at once and stays, if nobody else changed it since;
 //   offerExact  pile offers it exactly where GitHub would take it (never where GitHub
-//               refuses, nor hides it where GitHub would take it), and never over REST
-//               (turning it on needs GraphQL);
+//               refuses, nor hides it where GitHub would take it), and never where GraphQL
+//               is blocked (turning it on needs GraphQL);
 //   afterRefusal once GitHub refuses a request, the next read that has caught up is shown as is.
 //
 //   quint run    docs/models/auto_merge.qnt --main=fixed --invariant=safe --max-steps=16 --max-samples=50000
@@ -38,8 +38,8 @@
 module auto_merge {
   const SERVE_TIME: bool
   const OFFER_DIRTY: bool
-  // true: any refusal drops our own change (the bug); false: only GitHub refusing to turn
-  // off what we turned on (the PR merged), which contradicts it.
+  // true: a refusal drops our own change (an earlier version); false: it's kept (no refusal
+  // contradicts it).
   const DROP_ANY: bool
 
   pure val W = 3       // overlay: a minute
@@ -83,28 +83,29 @@ module auto_merge {
   // GitHub takes "enable" (blocked or conflicting: something to wait for; setting on).
   pure def accepts(s: Snap): bool = not(s.on) and (s.st == "blocked" or s.st == "dirty") and s.allowed
   // pile's autoMergeOption on a read (GraphQL also gives GitHub's own viewerCanEnableAutoMerge,
-  // false while it's on). graphql: whether that flag came with the read.
+  // false while it's on). mode: "graphql" (the flag came with the read), "rest" (GraphQL
+  // failed for a moment: no flag) or "blocked" (GraphQL refused outright here).
   // (It ignores the flag on a read that has it on: that false isn't a refusal, and the read
   // may be from before our own cancel.)
-  def offers(s: Snap, graphql: bool): bool = and {
+  def offers(s: Snap, mode: str): bool = and {
     s.st != "merged",
     s.st != "clean",
     OFFER_DIRTY or s.st != "dirty",
     s.allowed,
-    // Turning it on is a GraphQL mutation: over REST (GraphQL failing) it isn't offered.
-    graphql,
-    not(not(s.on) and not(accepts(s))),
+    // Turning it on is a GraphQL mutation: not where GraphQL is blocked.
+    mode != "blocked",
+    not(mode == "graphql" and not(s.on) and not(accepts(s))),
   }
 
   pure def max(a: int, b: int): int = if (a > b) a else b
   def readAt(lag: int): Snap = hist[max(0, now - lag)]
 
   // The page offers "Merge when ready" where it doesn't show it on and the read allows it.
-  def button(graphql: bool): bool = not(pageShown) and offers(page.read, graphql)
+  def button(mode: str): bool = not(pageShown) and offers(page.read, mode)
   // Offered exactly where GitHub would take it, by the state the page shows.
   val offerExact = page.set implies and {
-    button(true) == accepts(page.read.with("on", pageShown)),
-    not(button(false)),
+    Set("graphql", "rest").forall(m => button(m) == accepts(page.read.with("on", pageShown))),
+    not(button("blocked")),
   }
   val settles = and {
     (page.set and now - page.at <= CACHE and now - lastChange > max(W, CACHE + LAG)) implies pageShown == truth,
@@ -175,7 +176,7 @@ module auto_merge {
   // (it may lag), checks it's offered, then asks GitHub. Refused or not, the page is read anew.
   action ourEnable = {
     nondet lag = 0.to(LAG).oneOf()
-    nondet graphql = Set(true, false).oneOf()
+    nondet graphql = Set("graphql", "rest", "blocked").oneOf()
     all {
       page.set,
       button(graphql),
@@ -196,7 +197,7 @@ module auto_merge {
 
   // setAutoMerge(false): GitHub turns it off unless the PR has merged.
   // GitHub turns it off (already off: a no-op it answers with "off", as seen live); only a
-  // merged PR is refused ("Can't disable auto-merge"), which drops our own change.
+  // merged (merging) PR is refused ("Can't disable auto-merge").
   action ourCancel = all {
     page.set, pageShown,
     if (cur.st != "merged") all {
@@ -204,7 +205,8 @@ module auto_merge {
       ov' = { set: true, on: false, at: now }, othersSince' = false, refused' = false, changedSince' = changedSince, mine' = { set: true, at: now },
     } else all {
       hist' = hist, now' = now, lastChange' = lastChange, othersSince' = othersSince, refused' = true, changedSince' = false, mine' = mine,
-      ov' = if (ov.on) ov.with("set", false) else ov,
+      // ("Can't disable": it's on, and merging. Nothing against our own change: kept.)
+      ov' = if (DROP_ANY) ov.with("set", false) else ov,
     },
     page' = page.with("set", false),
     inbox' = inbox,

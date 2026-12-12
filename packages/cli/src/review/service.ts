@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import type { Octokit } from "@octokit/rest";
 import { mapLimit, type PileInstance } from "@pile/core";
-import { blockingReasons, disableAutoMerge, enableAutoMerge, fetchRequiredChecks, mergeWarnings, PileGitHubError, type GitHubInstance, type MergeSignals } from "@pile/github";
+import { blockingReasons, disableAutoMerge, enableAutoMerge, fetchRequiredChecks, isGraphQLUnavailable, mergeWarnings, PileGitHubError, type GitHubInstance, type MergeSignals } from "@pile/github";
 import type {
   AutoMerge,
   Detail,
@@ -109,6 +109,8 @@ export class ReviewService {
   /** GraphQL reads (fewer, richer queries); off when unavailable, until `graphqlOffUntil`. */
   private graphqlOffUntil = 0;
   private graphqlOffReason: string | null = null;
+  /** GraphQL refused outright (blocked here), not just failing for a moment. */
+  private graphqlBlocked = false;
   /** The inbox query's PRs, by number: inbox rows and stack entries come from these. */
   private inboxNodes = new Map<number, InboxNode>();
   private graphqlViewer: { login: string; avatar_url: string } | null = null;
@@ -298,6 +300,7 @@ export class ReviewService {
   /** GraphQL failed (blocked in a sandbox, its own rate limit, an outage): REST for a while. */
   private graphqlFailed(error: unknown): void {
     this.graphqlOffReason = error instanceof Error ? error.message : String(error);
+    this.graphqlBlocked = isGraphQLUnavailable(error);
     this.graphqlOffUntil = Date.now() + GRAPHQL_RETRY_MS;
     this.inboxNodes.clear();
   }
@@ -1505,8 +1508,9 @@ export class ReviewService {
     const state = pr.mergeable_state;
     if (state === "clean" || state === "unstable" || state === "has_hooks") return { possible: false, reason: "It can be merged now" };
     if (!(await this.autoMergeAllowed(pr))) return { possible: false, reason: "Merge when ready is off for this repository (Settings → General → Allow auto-merge)", explain: true };
-    // Turning it on is a GraphQL mutation: not while GraphQL is failing (REST for a while).
-    if (!this.graphql()) return { possible: false, reason: "Merge when ready needs GitHub's GraphQL API, which isn't answering right now", explain: true };
+    // Turning it on is a GraphQL mutation: not where GraphQL is blocked. (One that failed
+    // for a moment may well work: it's offered, and says why if it doesn't.)
+    if (!this.graphql() && this.graphqlBlocked) return { possible: false, reason: "Merge when ready needs GitHub's GraphQL API, which is blocked here", explain: true };
     // (GitHub says no while it's already on: that's not a refusal, and the read may be one
     // from before our own cancel.)
     // (Nor while GitHub is still working out the merge state, or the read is one from before
@@ -1562,9 +1566,8 @@ export class ReviewService {
       request = enabled ? await enableAutoMerge(this.octokit!, nodeId, detail.merge.method) : await disableAutoMerge(this.octokit!, nodeId);
     } catch (error) {
       // GitHub knew better than our read (it can be merged now, say): the page reads it anew.
-      // Where its refusal contradicts our own earlier change (it won't turn off what we
-      // turned on: it's merging), that no longer overrides reads.
-      if (error instanceof PileGitHubError && error.code === "CANT_DISABLE" && this.autoMerges.get(number)?.autoMerge) this.autoMerges.delete(number);
+      // Our own earlier change still stands over lagging reads: no refusal contradicts it
+      // ("can't disable" means it's on, and merging; turning off what's off isn't refused).
       this.invalidate({ kind: "pr", number });
       throw cleanGitHubError(error);
     }

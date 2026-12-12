@@ -585,11 +585,11 @@ describe("auto-merge", () => {
     expect((await inboxItem(4))!.autoMerge).toBeUndefined();
   });
 
-  it("shows it over REST, but doesn't offer it while GraphQL (which turns it on) is failing", async () => {
+  it("shows it over REST, but doesn't offer it where GraphQL (which turns it on) is blocked", async () => {
     const fake = fakeGitHub({ prs: 12, graphql: false, required: ["test"] });
     const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
     // (#1's required check is still running: GitHub's merge state is blocked.)
-    expect((await service.detail({ kind: "pr", number: 1 })).merge!.auto).toEqual({ possible: false, reason: "Merge when ready needs GitHub's GraphQL API, which isn't answering right now", explain: true });
+    expect((await service.detail({ kind: "pr", number: 1 })).merge!.auto).toEqual({ possible: false, reason: "Merge when ready needs GitHub's GraphQL API, which is blocked here", explain: true });
     fake.prs[0].autoMerge = { method: "MERGE", by: "dev1", at: "2026-11-01T00:00:00Z" };
     service.invalidate({ kind: "pr", number: 1 });
     expect((await service.detail({ kind: "pr", number: 1 })).autoMerge).toMatchObject({ method: "merge", enabledBy: "dev1" });
@@ -730,7 +730,7 @@ describe("auto-merge", () => {
     refuse("Pull request is in unstable status");
     await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "ALREADY_CLEAN", message: "It can be merged now" });
     refuse("Can’t disable auto-merge for this pull request.");
-    await expect(service.setAutoMerge(4, false)).rejects.toMatchObject({ code: "CANT_DISABLE", message: "GitHub wouldn't turn it off: it's likely merging the PR right now" });
+    await expect(service.setAutoMerge(4, false)).rejects.toMatchObject({ code: "CANT_DISABLE", message: "GitHub wouldn't turn it off (it may be merging the PR right now)" });
     refuse("Something odd");
     await expect(service.setAutoMerge(4, true)).rejects.toMatchObject({ code: "AUTO_MERGE_FAILED", message: "Something odd" });
     expect(fake.prs[3].autoMerge).toBeUndefined();
@@ -795,11 +795,13 @@ describe("auto-merge", () => {
     expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: false, reason: "It can be merged now" });
   });
 
-  it("lets go of its own word when GitHub refuses, so the page shows what GitHub has", async () => {
+  it("keeps its word when GitHub won't turn it off (it's merging), over reads that lag", async () => {
     const { fake, service } = await setup();
     await service.setAutoMerge(4, true);
-    // Turned off elsewhere within the minute; our cancel is then refused.
+    // Reads trail our enable from here.
     fake.prs[3].autoMerge = null;
+    fake.freezeSearch({ reads: true });
+    fake.prs[3].autoMerge = { method: "SQUASH", by: "me", at: "2026-11-01T00:00:00Z" };
     const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;
     const real = octokit.graphql as (q: string, v: Record<string, unknown>) => Promise<unknown>;
     octokit.graphql = Object.assign((q: string, v: Record<string, unknown>) => {
@@ -808,7 +810,13 @@ describe("auto-merge", () => {
       return Promise.reject(Object.assign(new Error(message), { errors: [{ message }] }));
     }, real);
     await expect(service.setAutoMerge(4, false)).rejects.toMatchObject({ code: "CANT_DISABLE" });
-    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).toBeNull();
+    expect((await service.detail({ kind: "pr", number: 4 })).autoMerge).not.toBeNull();
+  });
+
+  it("offers it while GraphQL has only failed for a moment", async () => {
+    const { service } = await setup();
+    (service as unknown as { graphqlFailed: (e: unknown) => void }).graphqlFailed(new Error("timeout"));
+    expect((await service.detail({ kind: "pr", number: 4 })).merge!.auto).toEqual({ possible: true });
   });
 
   it("keeps its word over lagging reads when GitHub refuses something else", async () => {
