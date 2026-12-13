@@ -17,6 +17,7 @@ const RULES: { [K in keyof Preferences]-?: (value: unknown) => value is Preferen
   diffMode: (v): v is Preferences["diffMode"] => v === "split" || v === "unified",
   diffWrap: (v): v is boolean => typeof v === "boolean",
   treeOpen: (v): v is boolean => typeof v === "boolean",
+  look: (v): v is Preferences["look"] => v === "original" || v === "signal" || v === "paper" || v === "colour",
 };
 
 /** Only known keys with valid values; anything else in the file is ignored. */

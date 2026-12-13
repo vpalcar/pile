@@ -116,6 +116,22 @@ describe("review server", () => {
     expect(await page("")).not.toContain("data-inbox-variant");
   });
 
+  it("writes the look into the page: the saved one, else PILE_LOOK, only when it's a plain name", async () => {
+    const page = async (look: string | undefined, saved: Record<string, unknown> = {}) => {
+      const server = await startReviewServer({ service: stub(), initial: null, token: "secret", webRoot: webRoot(), look, preferences: { read: () => saved, write: () => saved } });
+      try {
+        return (await get(server.port, "/")).body;
+      } finally {
+        await server.close();
+      }
+    };
+    expect(await page("signal")).toContain('data-look="signal"');
+    expect(await page("signal", { look: "paper" })).toContain('data-look="paper"');
+    expect(await page("signal", { look: "original" })).not.toContain("data-look");
+    expect(await page('"><script>')).not.toContain("data-look");
+    expect(await page(undefined)).not.toContain("data-look");
+  });
+
   it("rejects other host names (DNS rebinding)", async () => {
     const server = await startReviewServer({ service: stub(), initial: null, token: "secret", webRoot: webRoot() });
     try {

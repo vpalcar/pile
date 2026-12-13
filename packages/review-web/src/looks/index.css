@@ -1,0 +1,13 @@
+/* ----------------------------------------------------------------------------
+   Looks: alternative visual styles over the same layout, chosen in the account
+   menu, with ?look=name or PILE_LOOK (see lib/look.ts). Without data-look on
+   <html> the page is the original. Each look lives in its own file below: delete
+   the file and its import to remove it (and its entry in lib/look.ts). */
+
+
+/* The swatches in the account menu's Look picker. */
+.look-swatch { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent); }
+.look-swatch[data-swatch="original"] { background: linear-gradient(135deg, #6b8cff, #a48bfa); }
+.look-swatch[data-swatch="signal"] { background: radial-gradient(circle, #c8ff2e 0 45%, #100e0c 50%); }
+.look-swatch[data-swatch="paper"] { background: linear-gradient(135deg, #f3eee3 50%, #1c1913 50%); }
+.look-swatch[data-swatch="colour"] { background: conic-gradient(#3ee08f, #ffbf3c, #ff5a5f, #b394ff, #6f93ff, #3ee08f); }

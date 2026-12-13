@@ -168,10 +168,12 @@ export function startMockServer(port = 0) {
     if (path === "/__state") {
       Object.assign(state, Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : Number.isNaN(Number(v)) ? v : Number(v)])));
       // (revoke: every signature handed out so far runs out, now.)
+      // (clearLook: as if no look were saved.)
+      if (url.searchParams.has("clearLook")) delete state.preferences.look;
       if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
       // (#113's head moving or moving back: its page isn't answered from the cache.)
       if (url.searchParams.has("rebase113") || url.searchParams.has("push113") || url.searchParams.has("midPush113") || url.searchParams.has("headUnread113")) delete state.served[113];
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0, notesReadDelay: 0, notesReadsStarted: 0, rebase113: false, push113: false, fileDelayMs: 0, picDown: false, midPush113: false, headUnread113: false, draftSaveDelayMs: 0 });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", look: "", autoMergeOff: 0, dirty: 0, notesReadDelay: 0, notesReadsStarted: 0, rebase113: false, push113: false, fileDelayMs: 0, picDown: false, midPush113: false, headUnread113: false, draftSaveDelayMs: 0 });
       return json(res, 200, { ok: true });
     }
 
@@ -439,10 +441,11 @@ export function startMockServer(port = 0) {
     res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream" });
     // Like pile's server: the saved theme is written into the page, and so is
     // /__state?inboxVariant=NAME (the server's PILE_INBOX_VARIANT).
+    // The look: the saved one, else /__state?look=NAME (the server's PILE_LOOK).
     const theme = state.preferences.theme;
     // (Its media is signed as GitHub's is: the page is told so.)
     if (file.endsWith("index.html")) {
-      const attributes = `data-signed-hosts="${req.headers.host}"${theme === "light" || theme === "dark" ? ` data-theme="${theme}"` : ""}${state.inboxVariant ? ` data-inbox-variant="${state.inboxVariant}"` : ""}`;
+      const attributes = `data-signed-hosts="${req.headers.host}"${theme === "light" || theme === "dark" ? ` data-theme="${theme}"` : ""}${state.inboxVariant ? ` data-inbox-variant="${state.inboxVariant}"` : ""}${(state.preferences.look ?? state.look) && (state.preferences.look ?? state.look) !== "original" ? ` data-look="${state.preferences.look ?? state.look}"` : ""}`;
       return res.end(readFileSync(file, "utf8").replace("<html", `<html ${attributes}`));
     }
     res.end(readFileSync(file));

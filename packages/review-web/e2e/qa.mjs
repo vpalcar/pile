@@ -2394,6 +2394,64 @@ for (const width of [1100, 900]) {
 }
 await page.setViewportSize({ width: 1440, height: 900 });
 
+// =============================================================================
+section = "looks";
+log("\nLooks");
+const lookOf = () => page.evaluate(() => document.documentElement.dataset.look ?? "original");
+const prefs = () => fetch(`${server.url}/api/preferences`, { headers: { "x-pile-token": TOKEN } }).then((r) => r.json());
+for (const look of ["signal", "paper", "colour"]) {
+  await check(`${look}: ?look= applies it, inbox and PR page render`, async () => {
+    await page.goto(`${server.url}/?look=${look}#/`);
+    await page.waitForSelector("[data-page=inbox]:not([data-partial])");
+    expect((await lookOf()) === look, `look is ${await lookOf()}`);
+    expect(await noHorizontalScroll(), "inbox scrolls sideways");
+    await shot(`${look} inbox`);
+    await page.click('[data-row="pr-101"]');
+    await detailReady();
+    expect((await lookOf()) === look, "kept on the PR page");
+    expect((await page.locator("[data-page=detail]").getAttribute("data-tone")) === "red", "the page knows its state");
+    await shot(`${look} detail`);
+  });
+}
+await check("looks: chosen in the account menu, saved, and kept after a reload", async () => {
+  await page.goto(`${server.url}/?look=signal#/`);
+  await page.waitForSelector("[data-page=inbox]");
+  await page.click('[aria-label="Account and settings"]');
+  await page.locator("[data-look-picker] [role=radio]", { hasText: "Paper" }).click();
+  expect((await lookOf()) === "paper", "applied at once");
+  expect(!page.url().includes("look="), "the URL no longer overrides it");
+  for (let i = 0; i < 20 && (await prefs()).look !== "paper"; i++) await page.waitForTimeout(100);
+  expect((await prefs()).look === "paper", "saved");
+  await shot("menu with the look picker");
+  // (A real reload: the query string makes it one even though the fragment is the same.)
+  await load("#/");
+  await page.waitForSelector("[data-page=inbox]");
+  expect((await page.evaluate(() => document.documentElement.outerHTML.slice(0, 300))).includes('data-look="paper"'), "the server writes it into the page");
+  expect((await lookOf()) === "paper", "kept after a reload");
+  await page.click('[aria-label="Account and settings"]');
+  await page.locator("[data-look-picker] [role=radio]", { hasText: "Original" }).click();
+  expect((await lookOf()) === "original", "back to the original");
+  for (let i = 0; i < 20 && (await prefs()).look !== "original"; i++) await page.waitForTimeout(100);
+  await page.keyboard.press("Escape");
+});
+await check("looks: PILE_LOOK applies when none is saved; a saved one wins", async () => {
+  const reload = async (q = "") => {
+    await page.goto(`${server.url}/?reload=${++loads}${q}#/`);
+    await page.waitForSelector("[data-page=inbox]");
+  };
+  await setState("clearLook=1&look=colour");
+  await reload();
+  expect((await lookOf()) === "colour", `PILE_LOOK applies, got ${await lookOf()}`);
+  await fetch(`${server.url}/api/preferences`, { method: "PATCH", headers: { "x-pile-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ look: "original" }) });
+  await reload();
+  expect((await lookOf()) === "original", `a saved look wins, got ${await lookOf()}`);
+  await setState("clearLook=1&look=");
+  await reload();
+  expect((await lookOf()) === "original", "no look without the flag");
+  await reload("&look=nope");
+  expect((await lookOf()) === "original", "an unknown name falls through");
+});
+
 await check("no console errors during the run", async () => {
   expect(consoleErrors.length === 0, consoleErrors.slice(0, 5).join(" | "));
 });

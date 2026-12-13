@@ -90,7 +90,7 @@ const TONES: Record<Tone, string> = {
 
 export function Pill({ tone = "gray", children, className, ...rest }: { tone?: Tone; children: ReactNode; className?: string } & Omit<HTMLAttributes<HTMLSpanElement>, "className" | "children">) {
   return (
-    <span {...rest} className={cx("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-2 text-[11px] font-medium leading-none", TONES[tone], className)}>
+    <span data-pill={tone} {...rest} className={cx("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-2 text-[11px] font-medium leading-none", TONES[tone], className)}>
       {children}
     </span>
   );
@@ -105,6 +105,7 @@ export function StatusBadge({ status, size = "md" }: { status: Readiness; size?:
         size === "sm" ? "h-5 px-2 text-[11px]" : "h-[22px] px-2.5 text-[11.5px]",
         TONES[status.tone],
       )}
+      data-status={status.tone}
       data-tip={status.detail.replace(/`/g, "")}
     >
       <i className={cx("size-1.5 shrink-0 rounded-full", status.tone === "gray" ? "bg-fg-3" : "bg-current", status.tone === "blue" && "shadow-[0_0_0_3px_var(--accent-soft)]")} />

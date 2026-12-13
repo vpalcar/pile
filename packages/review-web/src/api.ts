@@ -55,6 +55,8 @@ export interface Preferences {
   diffMode?: "split" | "unified";
   diffWrap?: boolean;
   treeOpen?: boolean;
+  /** The visual style (src/looks); unset is the original. */
+  look?: "original" | "signal" | "paper" | "colour";
 }
 
 /** Identifies something reviewable: a pull request, or a local branch without one. */

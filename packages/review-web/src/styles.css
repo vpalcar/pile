@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./looks/index.css";
 @source "./";
 
 @font-face {

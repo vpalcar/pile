@@ -385,6 +385,7 @@ const Row = memo(function Row({
   return (
     <a
       data-row={recent ? undefined : item.id}
+      data-tone={itemReadiness(item).tone}
       data-recent-row={recent ? item.id : undefined}
       href={item.ref.kind === "pr" ? `#/pr/${item.ref.number}` : `#/branch/${encodeURIComponent(item.ref.name)}`}
       style={rail && rail.lanes > 1 ? rowColumns(rail.lanes) : undefined}

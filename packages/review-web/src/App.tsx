@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, CircleAlert, CircleHelp, Gauge, Inbox as Inb
 import type { Inbox, InboxItem, Person } from "./api";
 import { api, RequestError } from "./lib/client";
 import { keys, prefetchDetail, queryClient, refKey, useDetail, useInbox, usePreference, useSession } from "./lib/queries";
+import { applyLook, LOOKS, resolveLook, type Look } from "./lib/look";
 import { modKey, navigate, sameRef, useRoute, useShortcuts } from "./lib/util";
 import { DetailView } from "./components/Detail";
 import { flatItems } from "./components/Inbox";
@@ -11,6 +12,10 @@ import { Palette, ShortcutsSheet } from "./components/Palette";
 import { Avatar, Button, Centered, cx, Kbd, PRStateIcon, TooltipLayer, ToastProvider, useDismiss } from "./components/ui";
 
 type Theme = "system" | "dark" | "light";
+
+// What the server wrote into the page (the saved look, or PILE_LOOK), read before
+// anything changes it.
+const serverLook = document.documentElement.dataset.look ?? "";
 
 export function App() {
   return (
@@ -38,6 +43,22 @@ function Shell() {
     if (theme === "system") delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = theme;
   }, [theme]);
+
+  // The look: ?look= in the URL, else the saved one, else the server's.
+  const [savedLook, saveLook] = usePreference("look", resolveLook({ env: serverLook }));
+  const [urlLook, setUrlLook] = useState(() => new URLSearchParams(location.search).get("look"));
+  const look = resolveLook({ search: urlLook ? `look=${urlLook}` : "", saved: savedLook, env: serverLook });
+  useLayoutEffect(() => applyLook(look), [look]);
+  const chooseLook = (next: Look) => {
+    // Choosing one saves it, and a ?look= in the URL no longer overrides it.
+    if (urlLook) {
+      const url = new URL(location.href);
+      url.searchParams.delete("look");
+      history.replaceState(history.state, "", url);
+      setUrlLook(null);
+    }
+    saveLook(next);
+  };
 
   // `pile review <target>` opens straight on that item.
   const openedInitial = useRef(false);
@@ -207,7 +228,7 @@ function Shell() {
           <Button variant="ghost" icon aria-label="Refresh" data-tip="Refresh" data-kbd="⇧ R" onClick={refresh} className={refreshing ? "[&_svg]:animate-spin" : ""}>
             <RefreshCw size={14} />
           </Button>
-          <AccountMenu viewer={session.data?.viewer ?? null} theme={theme} onTheme={setTheme} onShortcuts={() => setShortcuts(true)} />
+          <AccountMenu viewer={session.data?.viewer ?? null} theme={theme} onTheme={setTheme} look={look} onLook={chooseLook} onShortcuts={() => setShortcuts(true)} />
         </div>
         {refreshing && <div className="refreshing top-full" />}
       </nav>
@@ -253,7 +274,21 @@ function Shell() {
 }
 
 /** The viewer's avatar; opens app settings (theme, shortcuts). */
-function AccountMenu({ viewer, theme, onTheme, onShortcuts }: { viewer: Person | null; theme: Theme; onTheme: (t: Theme) => void; onShortcuts: () => void }) {
+function AccountMenu({
+  viewer,
+  theme,
+  onTheme,
+  look,
+  onLook,
+  onShortcuts,
+}: {
+  viewer: Person | null;
+  theme: Theme;
+  onTheme: (t: Theme) => void;
+  look: Look;
+  onLook: (l: Look) => void;
+  onShortcuts: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useDismiss(open, () => setOpen(false));
   const themes: Array<[Theme, string, ReactNode]> = [
@@ -285,6 +320,21 @@ function AccountMenu({ viewer, theme, onTheme, onShortcuts }: { viewer: Person |
                 className={cx("flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[12.5px]", theme === value ? "bg-panel-3 text-fg shadow-sm" : "text-fg-3 hover:bg-hover hover:text-fg-2")}
               >
                 {icon}
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="px-2 pb-1.5 pt-0.5 text-[11.5px] font-medium text-fg-3">Look</div>
+          <div className="mx-1 mb-2 grid grid-cols-2 gap-1 rounded-[10px] border border-line bg-bg p-1" role="radiogroup" aria-label="Look" data-look-picker>
+            {LOOKS.map(({ id, label }) => (
+              <button
+                key={id}
+                role="radio"
+                aria-checked={look === id}
+                onClick={() => onLook(id)}
+                className={cx("flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[12.5px]", look === id ? "bg-panel-3 text-fg shadow-sm" : "text-fg-3 hover:bg-hover hover:text-fg-2")}
+              >
+                <i className="look-swatch size-2.5 shrink-0 rounded-full" data-swatch={id} />
                 {label}
               </button>
             ))}

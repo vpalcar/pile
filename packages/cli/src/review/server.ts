@@ -61,6 +61,8 @@ export async function startReviewServer(options: {
   webRoot?: string;
   /** Which experimental inbox to show (tests); PILE_INBOX_VARIANT otherwise. */
   inboxVariant?: string;
+  /** Which look to show when none is saved (tests); PILE_LOOK otherwise. */
+  look?: string;
 }): Promise<ReviewServer> {
   const { service, initial } = options;
   const host = options.host ?? "127.0.0.1";
@@ -273,12 +275,16 @@ export async function startReviewServer(options: {
     });
     if (file.endsWith("index.html")) {
       // The saved theme goes straight into the page, so it never flashes the other one.
-      const theme = preferences.read().theme;
+      const saved = preferences.read();
+      const theme = saved.theme;
+      // The saved look, or else PILE_LOOK: written in too, so the page starts in it.
+      const look = (saved.look ?? options.look ?? process.env.PILE_LOOK ?? "").trim().toLowerCase();
       // So does the inbox design under trial (PILE_INBOX_VARIANT); the page checks the name.
       const variant = (options.inboxVariant ?? process.env.PILE_INBOX_VARIANT ?? "").trim();
       const attributes = [
         theme === "light" || theme === "dark" ? `data-theme="${theme}"` : "",
         /^[\w-]{1,32}$/.test(variant) ? `data-inbox-variant="${variant}"` : "",
+        /^[a-z]{1,32}$/.test(look) && look !== "original" ? `data-look="${look}"` : "",
       ].filter(Boolean);
       const html = readFileSync(file, "utf8");
       res.end(attributes.length ? html.replace("<html", `<html ${attributes.join(" ")}`) : html);

@@ -212,7 +212,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
           </TopbarSlot>
         )}
 
-        <div data-page="detail" className="mx-auto grid max-w-[1240px] grid-cols-[minmax(0,1fr)_272px] gap-10 px-9 pb-2 pt-9 max-[1080px]:grid-cols-1">
+        <div data-page="detail" data-tone={status.tone} className="mx-auto grid max-w-[1240px] grid-cols-[minmax(0,1fr)_272px] gap-10 px-9 pb-2 pt-9 max-[1080px]:grid-cols-1">
           <div className="min-w-0">
             <Header detail={detail} status={status} onSaveTitle={(title) => update.mutateAsync({ change: { title }, optimistic: (d) => ({ ...d, title }), done: "Title saved" })} />
             {detail.state === "local" && (
@@ -522,7 +522,7 @@ function Section({ title, right, children, defaultOpen = true }: { title: ReactN
   const [open, setOpen] = useState(defaultOpen);
   return (
     <section className="mt-7">
-      <div className="mb-2.5 flex h-6 items-center gap-2 text-xs font-medium leading-none text-fg-2">
+      <div className="mb-2.5 flex h-6 items-center gap-2 text-xs font-medium leading-none text-fg-2" data-section-head>
         <button className="flex items-center gap-1.5 [&_svg]:shrink-0" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
           <ChevronDown size={13} className={cx("transition-transform duration-150", !open && "-rotate-90")} />
           {title}
@@ -1225,7 +1225,7 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
 
   const menuItem = "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg-2 no-underline hover:bg-hover hover:text-fg [&_svg]:shrink-0";
   return (
-    <div className="rounded-xl border border-line bg-panel p-3" data-status-card>
+    <div className="rounded-xl border border-line bg-panel p-3" data-status-card data-tone={status.tone}>
       <div className="flex h-[22px] items-center">
         <StatusBadge status={status} />
         <span className="flex-1" />
