@@ -6,7 +6,7 @@
 
 Pile is a command-line tool for stacked pull requests on GitHub, with a review app built for a world where AI agents write a lot of the code. The agent is a first-class author; you keep the final say.
 
-I used Graphite every day at work and liked it a lot, but its per-seat pricing is unnecessarily expensive, and it doesn't work with cloud agents running in sandboxes. GitHub's own stacks, which pile builds on, can't branch into a tree, make reordering painful, and are hard to review on github.com. Now that agents write a lot of my code, review is where my time goes, so I wanted a tool an agent can drive and take my review as instructions, while I still decide what gets merged.
+I used Graphite every day at work and liked it a lot, but its per-seat pricing is unnecessarily expensive, and it isn't a good experience with cloud agents running in sandboxes. GitHub's own stacks, which pile builds on, can't branch into a tree, make reordering painful, and are hard to review on github.com. Now that agents write a lot of my code, review is where my time goes, so I wanted a tool an agent can drive and take my review as instructions, while I still decide what gets merged.
 
 <p align="center">
   <a href="#install">Install</a> ·
