@@ -16,7 +16,7 @@ import type { PendingComment } from "./FileDiff";
 import { Markdown, MediaExpired } from "./Markdown";
 import { atMostEvery } from "../lib/media";
 import { Picker, type PickerItem } from "./Picker";
-import { NotesProvider, NotesSection, PrNotes } from "./Notes";
+import { CopyNotesCommand, NoteCard, NotesProvider, NotesSection, TargetSwitch, useNotes } from "./Notes";
 import { RailCell, railWidth } from "./StackRail";
 import { layoutTree, type TreeNode } from "../lib/stack-tree";
 import { Avatar, Button, buttonClass, CheckIcon, cx, DiffStat, Kbd, Label, Pill, RichText, Spinner, StatusBadge, useDismiss, useToast } from "./ui";
@@ -214,7 +214,6 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
         <div data-page="detail" className="mx-auto grid max-w-[1240px] grid-cols-[minmax(0,1fr)_272px] gap-10 px-9 pb-2 pt-9 max-[1080px]:grid-cols-1">
           <div className="min-w-0">
             <Header detail={detail} status={status} onSaveTitle={(title) => update.mutateAsync({ change: { title }, optimistic: (d) => ({ ...d, title }), done: "Title saved" })} />
-            <PrNotes local={detail.state === "local"} />
             {detail.state === "local" && (
               <Banner>
                 Local branch{detail.local?.unpushed ? ", not on GitHub yet" : ""}. Run <code>pile submit</code> to open a pull request.
@@ -786,30 +785,48 @@ function DiscussionSection({ detail, inputRef, onCommented }: { detail: DetailDa
     return out;
   }, [detail.timeline]);
 
+  const notes = useNotes();
+  const published = detail.number !== null;
+  // (A branch not on GitHub yet has nowhere to comment: what's written there is a note.)
+  const toAgent = !!notes && (!published || notes.target === "agent");
+  const general = notes?.notes.filter((n) => !n.path) ?? [];
   const comments = detail.timeline.filter((t) => t.kind !== "commit").length;
   return (
     <Section
       title={
         <>
-          {detail.number ? "Discussion" : "Commits"}
+          {published || notes ? "Discussion" : "Commits"}
           {comments > 0 && <span className="font-normal text-fg-3 tabular">{comments}</span>}
         </>
       }
+      right={notes && (general.length > 0 || !published) ? <CopyNotesCommand /> : undefined}
     >
       <div className="relative flex flex-col before:absolute before:bottom-3 before:left-[11px] before:top-3 before:w-px before:bg-line">
         {groups.map((g, i) => (Array.isArray(g) ? <CommitGroup key={i} commits={g} url={detail.url} /> : <Event key={g.id} entry={g} />))}
         {groups.length === 0 && <div className="pl-[34px] text-fg-3">No activity yet.</div>}
       </div>
-      {detail.can.comment && detail.number !== null && (
+      {/* Notes for your agent about the whole PR or branch, in the discussion where they're written. */}
+      {general.length > 0 && (
+        <div className="mt-3 overflow-hidden rounded-xl border border-line bg-panel" data-pr-notes>
+          {general.map((note) => (
+            <NoteCard key={note.id} note={note} />
+          ))}
+        </div>
+      )}
+      {/* One composer: a comment on GitHub, or a note for your agent (the switch underneath, as
+          inline). Not on GitHub yet (a local branch): notes only. */}
+      {(published ? detail.can.comment : !!notes) && (
         <div className="mt-3">
           <Composer
             compact
             inputRef={inputRef}
-            draftKey={`discussion:${detail.number}`}
-            placeholder="Add to the discussion…"
-            submitLabel="Comment"
-            attachments
+            draftKey={`discussion:${detail.number ?? detail.branch}`}
+            placeholder={toAgent ? "Note for your agent about the whole branch…" : "Add to the discussion…"}
+            submitLabel={toAgent ? "Save note" : "Comment"}
+            attachments={!toAgent}
+            footerStart={notes ? <TargetSwitch /> : undefined}
             onSubmit={async (body, attachments) => {
+              if (toAgent) return notes!.add({ body });
               try {
                 await api.comment(detail.number!, body, attachments);
                 toast(
