@@ -40,7 +40,8 @@ describe("gh, for uploads", () => {
       chmodSync(join(bin, "gh"), 0o755);
     }
     const path = process.env.PATH;
-    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    // (No gh: only the empty folder. CI runners install gh in /usr/bin.)
+    process.env.PATH = script === null ? bin : `${bin}:/usr/bin:/bin`;
     try {
       return await fn();
     } finally {
