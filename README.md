@@ -23,28 +23,11 @@ final say.
 
 ## Why I built it
 
-At work I use Graphite every day, and I like it a lot. Stacking changed how I ship: a big change
-becomes a few small PRs that build on each other, each one easy to review, and I keep working on
-the next while the first is in review. But two things kept bugging me. Graphite is a paid,
-per-seat product, which is a lot for side projects and small teams. And it was designed before
-agents opened most PRs. It has added agent support since, but working with cloud agents in it
-never felt natural to me.
-
-GitHub now has stacked pull requests of its own, and pile builds on them. On their own, though,
-they miss the ergonomics I'm used to: a stack can't branch into a tree, reordering it is painful,
-and reviewing a stack on github.com is hard work.
-
-The bigger shift is that agents now write a lot of my code, so most of my time goes into reviewing
-it. Review became the bottleneck, and the tools didn't follow. I wanted one where an agent can
-drive every command and take my review as instructions, while I still decide what's right and
-what gets merged.
-
-So pile does the stack bookkeeping. `pile create` adds a branch on top of the one you're on,
-`pile submit --stack` opens or updates every PR, and `pile sync` keeps the whole tree rebased on
-your trunk, branches and all. `pile review` opens a review app with an inbox, diffs, comments and
-merging. On the lines an agent got wrong you leave notes, and `pile notes` hands them back as
-instructions.
-
+I use Graphite every day at work and like it a lot, but it's paid per seat and was designed before
+agents opened most PRs. GitHub's own stacks, which pile builds on, can't branch into a tree, make
+reordering painful, and are hard to review on github.com. Now that agents write a lot of my code,
+review is where my time goes, so I wanted a tool an agent can drive and take my review as
+instructions, while I still decide what gets merged.
 
 https://github.com/user-attachments/assets/5361df7b-2b36-41d7-ac35-524da4ac6597
 
