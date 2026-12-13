@@ -23,7 +23,7 @@ final say.
 
 ## Why I built it
 
-I use Graphite every day at work and like it a lot, but it's paid per seat and was designed before
+I used Graphite every day at work and liked it a lot, but it's paid per seat and was designed before
 agents opened most PRs. GitHub's own stacks, which pile builds on, can't branch into a tree, make
 reordering painful, and are hard to review on github.com. Now that agents write a lot of my code,
 review is where my time goes, so I wanted a tool an agent can drive and take my review as
