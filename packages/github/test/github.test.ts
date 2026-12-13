@@ -584,6 +584,30 @@ describe("auto-merge", () => {
     expect(sent[1].variables).toEqual({ id: "PR_1" });
   });
 
+  it("in a GitHub stack, asks for the stack (GitHub refuses a stacked PR's own), and only there", async () => {
+    const sent: Array<{ query: string; variables: Record<string, unknown> }> = [];
+    await enableAutoMerge(octokitAnswering(null, sent), "PR_2", "squash", { stack: true });
+    await disableAutoMerge(octokitAnswering(null, sent), "PR_1", { stack: true });
+    await enableAutoMerge(octokitAnswering(null, sent), "PR_3", "merge", { stack: false });
+    await disableAutoMerge(octokitAnswering(null, sent), "PR_3");
+    expect(sent[0].query).toMatch(/enablePullRequestAutoMerge\(input: \{[^}]*includeStack: \$includeStack/);
+    expect(sent[0].variables).toEqual({ id: "PR_2", mergeMethod: "SQUASH", includeStack: true });
+    expect(sent[1].query).toMatch(/disablePullRequestAutoMerge\(input: \{[^}]*includeStack: \$includeStack/);
+    expect(sent[1].variables).toEqual({ id: "PR_1", includeStack: true });
+    // (Elsewhere as before: GitHub Enterprise versions without stacks don't know the field.)
+    for (const other of sent.slice(2)) {
+      expect(other.query).not.toContain("includeStack");
+      expect(other.variables).not.toHaveProperty("includeStack");
+    }
+  });
+
+  it("says a stack can be merged now, and a stack busy with another change, in plain words (as answered live)", async () => {
+    const clean = await enableAutoMerge(octokitAnswering(["Auto-merge is not needed because all requested pull requests are already mergeable"]), "PR_2", "squash", { stack: true }).catch((e) => e);
+    expect(clean).toMatchObject({ code: "ALREADY_CLEAN", message: "The stack can be merged now" });
+    const busy = await enableAutoMerge(octokitAnswering(["Another stack operation is in progress. Please try again."]), "PR_3", "squash", { stack: true }).catch((e) => e);
+    expect(busy).toMatchObject({ code: "STACK_BUSY", message: "GitHub is still busy with another change to this stack: try again in a moment" });
+  });
+
   it("answers with what GitHub says the PR's auto-merge is now", async () => {
     const answering = (data: unknown) =>
       new Octokit({ auth: "token", request: { fetch: async () => new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } }) } });
