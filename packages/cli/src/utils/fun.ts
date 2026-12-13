@@ -275,24 +275,10 @@ export function getStatusEmoji(status: string): string {
 export function getSecretPileMessage(): string {
   const wisdom = getPileWisdom();
   return `
-    ╔════════════════════════════════════════════════╗
-    ║            🗑️  THE PILE  🗑️                   ║
-    ╠════════════════════════════════════════════════╣
-    ║                                                ║
-    ║   "Every masterpiece starts as                 ║
-    ║    a pile of rough drafts"                     ║
-    ║                                                ║
-    ╚════════════════════════════════════════════════╝
+  pile wisdom
 
-    🥠 ${wisdom}
+  "Every masterpiece starts as a pile of rough drafts."
 
-    You found the secret pile wisdom!
-
-    Fun facts:
-    • PRs merged today: You'll never know
-    • Code quality: Schrödinger's pile
-    • Estimated bugs: ¯\\_(ツ)_/¯
-
-    Now get back to work! 🚀
+  ${wisdom}
 `;
 }

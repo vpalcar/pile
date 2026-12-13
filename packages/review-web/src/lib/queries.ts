@@ -152,6 +152,8 @@ export function usePreference<K extends keyof Preferences>(key: K, fallback: Pre
     (next: Pref<K> | ((current: Pref<K>) => Pref<K>)) => {
       const current = (queryClient.getQueryData<Preferences>(keys.preferences)?.[key] ?? fallback) as Pref<K>;
       const resolved = typeof next === "function" ? (next as (c: Pref<K>) => Pref<K>)(current) : next;
+      // A read still on its way (the page just opened) would land after this and undo it.
+      void queryClient.cancelQueries({ queryKey: keys.preferences });
       queryClient.setQueryData<Preferences>(keys.preferences, (p) => ({ ...p, [key]: resolved }));
       api.setPreferences({ [key]: resolved } as Preferences).catch(() => {});
     },

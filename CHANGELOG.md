@@ -25,7 +25,9 @@
 - **Merging** one PR, or a stack up to a PR, with the same rules as `pile merge`. When a stack
   merge is blocked it says why once per reason, with the PRs it's about, not once per PR.
 - **Merge when ready**: turn on GitHub's auto-merge from the PR page (shown in the inbox too),
-  following GitHub's own answer on whether it can, and saying why when it can't.
+  following GitHub's own answer on whether it can, and saying why when it can't. On a GitHub
+  stack it becomes **Merge stack when ready**, covering the PR and every one below it; each
+  covered PR shows it and can cancel it.
 - **Required checks**: a PR is ready when the trunk's required checks pass, as GitHub decides;
   optional failing checks are shown but don't block. Required checks that haven't reported show
   as expected, and checks that couldn't be read never show as ready.
@@ -43,7 +45,8 @@
 - **Inbox designs**: seven alternative layouts to try, behind `PILE_INBOX_VARIANT` or `?inbox=`.
 - Fast: the inbox answers in about 150 ms and PRs open from a warm cache; statuses never flash
   back to "Open" while data refreshes.
-- Light and dark themes; preferences saved in `~/.config/pile/review.json`.
+- Light and dark themes, picked from the account menu; preferences saved in
+  `~/.config/pile/review.json`.
 - Local only: listens on 127.0.0.1 behind a per-run access token.
 
 ### Notes for your agent

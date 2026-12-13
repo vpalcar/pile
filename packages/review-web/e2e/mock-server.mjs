@@ -392,10 +392,16 @@ export function startMockServer(port = 0) {
         // /__state?autoMergeRefused=true: GitHub refuses (the repository doesn't allow it).
         if (state.autoMergeRefused && body.enabled) return json(res, 422, { error: "Merge when ready is off for this repository (Settings → General → Allow auto-merge)", code: "AUTO_MERGE_NOT_ALLOWED" });
         if (body.enabled && !detail.merge?.auto.possible) return json(res, 409, { error: detail.merge?.auto.reason ?? "Auto-merge isn't possible", code: "AUTO_MERGE_UNAVAILABLE" });
-        const autoMerge = body.enabled ? { method: detail.merge.method, enabledBy: "you", enabledAt: new Date().toISOString() } : null;
-        (state.edits[detail.number] ??= {}).autoMerge = autoMerge;
-        delete state.served[detail.number];
-        return json(res, 200, { autoMerge });
+        // In a GitHub stack: on for this PR and every one below it (held by this one), or off
+        // for every PR the request covering this one covers. (As the server: see setAutoMerge.)
+        if (body.enabled && detail.autoMerge?.heldBy) return json(res, 409, { error: `Already on: #${detail.autoMerge.heldBy} merges the stack up to it, this PR included, once all are ready`, code: "AUTO_MERGE_ON" });
+        const covered = (body.enabled ? detail.merge?.auto.stack : detail.autoMerge?.stack) ?? [detail.number];
+        const autoMerge = body.enabled ? { method: detail.merge.method, enabledBy: "you", enabledAt: new Date().toISOString(), ...(detail.nativeStack && { stack: covered }) } : null;
+        for (const n of covered) {
+          (state.edits[n] ??= {}).autoMerge = n === detail.number || !autoMerge ? autoMerge : { method: autoMerge.method, enabledBy: null, enabledAt: null, stack: covered, heldBy: detail.number };
+          delete state.served[n];
+        }
+        return json(res, 200, { autoMerge, ...(detail.nativeStack && { prs: covered }) });
       }
       if (req.method === "POST" && (m = api.match(/^\/pr\/(\d+)\/checks\/rerun$/))) {
         const body = await readBody(req);
