@@ -6,35 +6,52 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-339933)](https://nodejs.org)
 
-Big pull requests are slow to review and painful to land. Stacking fixes that: you split a change
-into small PRs that build on each other, and keep working on the next one while the first is in
-review. Git doesn't make that easy. Every fix to the bottom branch means rebasing everything above
-it, and every PR needs the right base.
-
-Pile does that bookkeeping for you. You create branches with `pile create`, open or update every PR
-in the stack with `pile submit --stack`, and `pile sync` keeps the whole stack rebased on your
-trunk. When it's time to review, `pile review` opens a local review app with an inbox, diffs,
-comments and merging, for your own stacks and everyone else's.
-
-Pile is built for working with AI agents as much as with people. You review an agent's work like a
-colleague's, leaving notes on the lines that need changing, and `pile notes` hands them back as
-instructions. Every command also runs non-interactively with JSON output, so agents can drive pile
-themselves.
+Pile is a command-line tool for stacked pull requests on GitHub, with a review app built for a
+world where AI agents write a lot of the code. The agent is a first-class author; you keep the
+final say.
 
 <p align="center">
+  <a href="#why-i-built-it">Why</a> ·
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#the-review-app">Review app</a> ·
   <a href="#notes-for-your-agent">Notes for your agent</a> ·
   <a href="#commands">Commands</a> ·
-  <a href="#scripting-and-ai-agents">Scripting</a>
+  <a href="#scripting-and-ai-agents">Scripting</a> ·
+  <a href="#status-and-limits">Limits</a>
 </p>
+
+## Why I built it
+
+At work I use Graphite every day, and I like it a lot. Stacking changed how I ship: a big change
+becomes a few small PRs that build on each other, each one easy to review, and I keep working on
+the next while the first is in review. But two things kept bugging me. Graphite is a paid,
+per-seat product, which is a lot for side projects and small teams. And it was designed before
+agents opened most PRs. It has added agent support since, but working with cloud agents in it
+never felt natural to me.
+
+GitHub now has stacked pull requests of its own, and pile builds on them. On their own, though,
+they miss the ergonomics I'm used to: a stack can't branch into a tree, reordering it is painful,
+and reviewing a stack on github.com is hard work.
+
+The bigger shift is that agents now write a lot of my code, so most of my time goes into reviewing
+it. Review became the bottleneck, and the tools didn't follow. I wanted one where an agent can
+drive every command and take my review as instructions, while I still decide what's right and
+what gets merged.
+
+So pile does the stack bookkeeping. `pile create` adds a branch on top of the one you're on,
+`pile submit --stack` opens or updates every PR, and `pile sync` keeps the whole tree rebased on
+your trunk, branches and all. `pile review` opens a review app with an inbox, diffs, comments and
+merging. On the lines an agent got wrong you leave notes, and `pile notes` hands them back as
+instructions.
+
 
 https://github.com/user-attachments/assets/5361df7b-2b36-41d7-ac35-524da4ac6597
 
 ## Features
 
-- **Stacked branches**: create branches that build on each other, in a line or branching.
+- **Stacked branches**: create branches that build on each other, in a line or as a tree, and
+  move one onto another parent with `pile move`.
 - **Automatic rebasing**: `pile sync` fetches, updates the trunk, restacks every branch and cleans
   up what merged.
 - **GitHub stacks**: `pile submit` opens and updates the PRs and registers them as a native
@@ -254,6 +271,22 @@ git config --get-regexp 'branch\..*\.pile-' # each branch's parent, base commit,
 Set them with `pile init --trunk main --remote origin --merge-method squash`. Caches and the
 offline queue live in `.git/pile/`. The review app's preferences, such as theme and diff layout,
 live in `~/.config/pile/review.json`.
+
+## Status and limits
+
+Pile is young (started in March 2026) and mostly built by one person, so expect rough edges. What
+it doesn't do yet:
+
+- **The review app only runs locally.** You can't review from your phone, and to share a PR with
+  a teammate in pile, they have to run `pile review` themselves. A version you can open anywhere
+  and share with a link is what I'm working on next.
+- **GitHub only.** Switching a PR between draft and ready needs GitHub's GraphQL API, so it fails
+  where GraphQL is blocked.
+- **GitHub stacks can't branch.** Pile keeps your whole tree locally, but only one line of it is
+  registered as the GitHub stack.
+- **It's not a team platform.** There's no merge queue, insights or team management like
+  Graphite has. Pile is shaped around one workflow: stacking, reviewing and handing feedback back
+  to an agent.
 
 ## Contributing
 
