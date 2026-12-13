@@ -2398,6 +2398,11 @@ await page.setViewportSize({ width: 1440, height: 900 });
 section = "looks";
 log("\nLooks");
 const lookOf = () => page.evaluate(() => document.documentElement.dataset.look ?? "original");
+/** The look once it settles on `want` (a choice applies on the next render), or what it is after 2s. */
+const lookBecomes = async (want) => {
+  for (let i = 0; i < 20 && (await lookOf()) !== want; i++) await page.waitForTimeout(100);
+  return lookOf();
+};
 const prefs = () => fetch(`${server.url}/api/preferences`, { headers: { "x-pile-token": TOKEN } }).then((r) => r.json());
 for (const look of ["signal", "paper", "colour"]) {
   await check(`${look}: ?look= applies it, inbox and PR page render`, async () => {
@@ -2418,7 +2423,7 @@ await check("looks: chosen in the account menu, saved, and kept after a reload",
   await page.waitForSelector("[data-page=inbox]");
   await page.click('[aria-label="Account and settings"]');
   await page.locator("[data-look-picker] [role=radio]", { hasText: "Paper" }).click();
-  expect((await lookOf()) === "paper", "applied at once");
+  expect((await lookBecomes("paper")) === "paper", "applied at once");
   expect(!page.url().includes("look="), "the URL no longer overrides it");
   for (let i = 0; i < 20 && (await prefs()).look !== "paper"; i++) await page.waitForTimeout(100);
   expect((await prefs()).look === "paper", "saved");
@@ -2430,7 +2435,7 @@ await check("looks: chosen in the account menu, saved, and kept after a reload",
   expect((await lookOf()) === "paper", "kept after a reload");
   await page.click('[aria-label="Account and settings"]');
   await page.locator("[data-look-picker] [role=radio]", { hasText: "Original" }).click();
-  expect((await lookOf()) === "original", "back to the original");
+  expect((await lookBecomes("original")) === "original", "back to the original");
   for (let i = 0; i < 20 && (await prefs()).look !== "original"; i++) await page.waitForTimeout(100);
   await page.keyboard.press("Escape");
 });
