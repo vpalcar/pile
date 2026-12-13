@@ -21,11 +21,11 @@ export const cx = (...classes: Array<string | false | null | undefined>) => clas
 
 type Variant = "default" | "primary" | "ghost" | "success" | "danger";
 const VARIANTS: Record<Variant, string> = {
-  default: "border-line-2 bg-panel-2 text-fg hover:bg-panel-3 hover:border-line-3",
+  default: "border-line-2 bg-panel text-fg hover:bg-panel-2 hover:border-line-3",
   primary: "border-transparent bg-primary text-on-primary hover:opacity-90",
   ghost: "border-transparent bg-transparent text-fg-2 hover:bg-hover hover:text-fg",
   success: "border-transparent bg-ok text-on-ok hover:opacity-90",
-  danger: "border-bad/35 bg-bad-soft text-bad hover:bg-bad/20",
+  danger: "border-bad/30 bg-transparent text-bad hover:bg-bad-soft",
 };
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -38,7 +38,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 export const buttonClass = ({ variant = "default", size = "md", icon = false, block = false }: Omit<ButtonProps, "children">) =>
   cx(
     "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border font-medium leading-none",
-    "transition-[background,border-color,color,opacity,transform] duration-100 active:translate-y-px",
+    "transition-[background,border-color,color,opacity] duration-100",
     "disabled:pointer-events-none disabled:opacity-45 [&_svg]:shrink-0",
     size === "sm" ? "h-6 rounded-md text-xs" : "h-7 rounded-lg text-[12.5px]",
     icon ? (size === "sm" ? "w-6" : "w-7") : size === "sm" ? "px-2" : "px-2.5",
@@ -55,7 +55,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] border border-b-[1.5px] border-line-2 bg-panel px-1 font-sans text-[10.5px] font-medium leading-none text-fg-3">
+    <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] border border-line-2 px-1 font-sans text-[10.5px] font-medium leading-none text-fg-3">
       {children}
     </kbd>
   );
@@ -79,18 +79,20 @@ export function Avatar({ person, size = "md" }: { person: Person | null; size?: 
 // -----------------------------------------------------------------------------
 // Pills and badges
 
+// Quiet by default: a hairline outline, the colour carried by the text alone.
 const TONES: Record<Tone, string> = {
-  green: "bg-ok-soft text-ok",
-  red: "bg-bad-soft text-bad",
-  amber: "bg-warn-soft text-warn",
-  blue: "bg-accent-soft text-accent",
-  purple: "bg-merged-soft text-merged",
-  gray: "bg-panel-2 text-fg-2 border-line",
+  green: "text-ok",
+  red: "text-bad",
+  amber: "text-warn",
+  blue: "text-accent",
+  purple: "text-merged",
+  gray: "text-fg-3",
 };
+const DOTS: Record<Tone, string> = { green: "bg-ok", red: "bg-bad", amber: "bg-warn", blue: "bg-accent", purple: "bg-merged", gray: "bg-fg-3" };
 
 export function Pill({ tone = "gray", children, className, ...rest }: { tone?: Tone; children: ReactNode; className?: string } & Omit<HTMLAttributes<HTMLSpanElement>, "className" | "children">) {
   return (
-    <span {...rest} className={cx("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-2 text-[11px] font-medium leading-none", TONES[tone], className)}>
+    <span {...rest} className={cx("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap text-[11.5px] font-medium leading-none", TONES[tone], className)}>
       {children}
     </span>
   );
@@ -101,13 +103,14 @@ export function StatusBadge({ status, size = "md" }: { status: Readiness; size?:
   return (
     <span
       className={cx(
-        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent font-medium leading-none",
+        // A coloured dot and plain text: the colour says how it's going, the words say what.
+        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line-2 font-medium leading-none text-fg-2",
         size === "sm" ? "h-5 px-2 text-[11px]" : "h-[22px] px-2.5 text-[11.5px]",
-        TONES[status.tone],
       )}
+      data-tone={status.tone}
       data-tip={status.detail.replace(/`/g, "")}
     >
-      <i className={cx("size-1.5 shrink-0 rounded-full", status.tone === "gray" ? "bg-fg-3" : "bg-current", status.tone === "blue" && "shadow-[0_0_0_3px_var(--accent-soft)]")} />
+      <i className={cx("size-1.5 shrink-0 rounded-full", DOTS[status.tone])} />
       {status.label}
     </span>
   );
@@ -125,7 +128,8 @@ export function PRStateIcon({ state, size = 15 }: { state: PRState | "local"; si
     case "local":
       return <GitBranch {...props} color="var(--text-3)" />;
     default:
-      return <GitPullRequest {...props} color="var(--green)" />;
+      // Open is the usual case, so it stays neutral; merged and closed carry colour.
+      return <GitPullRequest {...props} color="var(--text-2)" />;
   }
 }
 
@@ -274,7 +278,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={t.id}
             className={cx(
-              "pointer-events-auto flex h-10 animate-toast-in items-center gap-2.5 rounded-xl border border-line-2 bg-panel-2 pl-3 pr-3 font-medium text-fg shadow-pop transition-opacity duration-200 [&:has(button)]:pr-1.5 [&_code]:text-xs [&_svg]:shrink-0",
+              "pointer-events-auto flex h-10 animate-toast-in items-center gap-2.5 rounded-lg border border-line-2 bg-panel pl-3 pr-3 text-fg shadow-pop transition-opacity duration-200 [&:has(button)]:pr-1.5 [&_code]:text-xs [&_svg]:shrink-0",
               t.leaving && "opacity-0",
             )}
           >
@@ -344,8 +348,8 @@ export function Centered({ icon, title, children }: { icon: ReactNode; title: st
   return (
     <div className="grid h-full place-items-center p-10 text-center text-fg-2">
       <div>
-        <div className="mx-auto mb-3.5 grid size-14 place-items-center rounded-2xl border border-line bg-panel-2 text-fg-3">{icon}</div>
-        <h2 className="mb-1 text-[15px] font-semibold text-fg">{title}</h2>
+        <div className="mx-auto mb-4 grid size-12 place-items-center rounded-full border border-line text-fg-3">{icon}</div>
+        <h2 className="mb-1 text-[15px] font-medium tracking-[-0.01em] text-fg">{title}</h2>
         <p className="mx-auto max-w-sm">{children}</p>
       </div>
     </div>
