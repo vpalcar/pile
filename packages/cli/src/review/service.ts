@@ -144,6 +144,34 @@ export class ReviewService {
   private lastRules = new Map<string, RequiredChecks | null>();
   /** The nodes behind those: reviews and check counts for others' stack entries. */
   private stackNodes = new Map<number, InboxNode>();
+
+  /** GitHub's last review verdict per PR, from GraphQL, and the PR's updatedAt it's for. */
+  private verdicts = new Map<number, { decision: string | null; updatedAt: string | undefined }>();
+
+  /**
+   * The PR with GitHub's own review verdict. REST reads (pulls.get, search, the stack
+   * lookups, and everything while GraphQL is failing) don't carry it: then it's the latest
+   * GraphQL read's (the inbox's or the stack's), else the last one seen while the PR hasn't
+   * changed since (a review or a request changes its updatedAt). Without this, a page or
+   * stack entry judged reviews itself ("a reviewer is still requested") while the inbox
+   * showed GitHub's "approved", and a PR into the trunk that GitHub blocks for want of a
+   * review didn't block a stack merge.
+   */
+  private withDecision<T extends { number: number }>(pr: T): T {
+    const own = (pr as { review_decision?: string | null }).review_decision;
+    const updatedAt = (pr as { updated_at?: string }).updated_at;
+    if (own !== undefined) {
+      this.verdicts.delete(pr.number); // (re-inserted: the oldest go first)
+      this.verdicts.set(pr.number, { decision: own, updatedAt });
+      if (this.verdicts.size > 2000) this.verdicts.delete(this.verdicts.keys().next().value!);
+      return pr;
+    }
+    const node = this.inboxNodes.get(pr.number) ?? this.stackNodes.get(pr.number);
+    if (node?.reviewDecision !== undefined) return { ...pr, review_decision: node.reviewDecision };
+    const known = this.verdicts.get(pr.number);
+    return known && known.updatedAt !== undefined && known.updatedAt === updatedAt ? { ...pr, review_decision: known.decision } : pr;
+  }
+
   private memo = new Map<string, { at: number; value: Promise<unknown>; pending?: boolean }>();
   /** The newest state seen per PR, laid over reads that lag behind it (see writes.ts). */
   private writes = new Writes();
@@ -285,7 +313,7 @@ export class ReviewService {
           const n = byNumber.get(pr.number)!;
           const { autoMerge: _, ...item } = this.basicPRItem(pr);
           const autoMerge = this.autoMerges.apply(pr.number, pr.auto_merge ? true : null, at, SEARCH_LAG_MS);
-          return { ...item, ...(autoMerge ? { autoMerge: true } : {}), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), pr, viewer?.login ?? null) };
+          return { ...item, ...(autoMerge ? { autoMerge: true } : {}), comments: n.totalCommentsCount ?? 0, reviewDecision: decisionFor(reviewsFromNode(n), this.withDecision(pr), viewer?.login ?? null) };
         });
       } catch (error) {
         this.graphqlFailed(error);
@@ -333,6 +361,8 @@ export class ReviewService {
     // doesn't make it merely failing.)
     this.graphqlBlocked = isGraphQLUnavailable(error) || (!this.graphql() && this.graphqlBlocked);
     this.graphqlOffUntil = Date.now() + GRAPHQL_RETRY_MS;
+    // (Their review verdicts are kept: REST reads have none, and they hold while a PR is unchanged.)
+    for (const node of this.inboxNodes.values()) this.withDecision({ number: node.number, review_decision: node.reviewDecision ?? null, updated_at: node.updatedAt });
     this.inboxNodes.clear();
   }
 
@@ -746,7 +776,8 @@ export class ReviewService {
       updatedAt: pr.updated_at,
       additions: null,
       deletions: null,
-      reviewDecision: (pr.requested_reviewers?.length ?? 0) > 0 ? "review_required" : null,
+      // (GitHub's verdict when one is known for the PR as it is; else whether anyone was asked.)
+      reviewDecision: decisionFor([], this.withDecision(pr), null),
       checks: null,
       stack: null,
       local: null,
@@ -780,7 +811,7 @@ export class ReviewService {
         additions: node.additions ?? null,
         deletions: node.deletions ?? null,
         comments: node.totalCommentsCount ?? 0,
-        reviewDecision: decisionFor(reviewsFromNode(node), pr, viewer),
+        reviewDecision: decisionFor(reviewsFromNode(node), this.withDecision(pr), viewer),
         checks: await this.namedInboxChecks(pr, inboxChecks(checksFromNode(node), node, rules, trunk), required, trunk, node.mergeStateStatus),
         local: await localState(this.pile, pr.head.ref, refs, currentBranch),
       });
@@ -901,7 +932,7 @@ export class ReviewService {
       updatedAt: pr.updated_at,
       additions: full.additions,
       deletions: full.deletions,
-      reviewDecision: decisionFor(reviews, pr, viewer),
+      reviewDecision: decisionFor(reviews, this.withDecision(pr), viewer),
       // (Not every check read: unjudged, every check counting.)
       checks: unreadIf(!read.complete && !!required, summarizeChecks(read.checks, read.complete ? required : null, pr.base.ref === trunk)),
       stack: full.stack ? { index: full.stack.position, size: full.stack.size, nativeStack: full.stack.number } : null,
@@ -1158,7 +1189,7 @@ export class ReviewService {
       assignees: (pr.assignees ?? []).map((a) => person(a)!),
       mergeable: pr.mergeable,
       mergeableState: pr.mergeable_state,
-      reviewDecision: decisionFor(reviews, pr, viewer?.login ?? null),
+      reviewDecision: decisionFor(reviews, this.withDecision(pr), viewer?.login ?? null),
       files,
       local,
       can: {
@@ -1208,12 +1239,12 @@ export class ReviewService {
     const native = !!pr.stack;
     // A stack merge lands every PR on the trunk, so each must meet the trunk's review
     // rule, even while GitHub judges the upper ones against their (unprotected) bases.
-    const trunkReview = trunkNeedsReview([...byNumber.values()], trunk);
+    const trunkReview = trunkNeedsReview([...byNumber.values()].map((p) => this.withDecision(p)), trunk);
     this.trunkReview.delete(pr.number); // (re-inserted: the oldest are dropped first)
     this.trunkReview.set(pr.number, trunkReview);
     if (this.trunkReview.size > 500) this.trunkReview.delete(this.trunkReview.keys().next().value!);
     const needsApproval = (p: ListedPR | FullPR, decision: InboxItem["reviewDecision"]) =>
-      githubDecision(p) === "REVIEW_REQUIRED" || (trunkReview && p.base.ref !== trunk && decision !== "approved");
+      githubDecision(this.withDecision(p)) === "REVIEW_REQUIRED" || (trunkReview && p.base.ref !== trunk && decision !== "approved");
     // A stack merge lands every PR on the trunk, so each entry's checks are judged by the
     // trunk's required ones. Telling them apart needs check names, which the inbox's
     // counts don't have: those entries read their checks (ETag-cached) when any are required.
@@ -1242,7 +1273,7 @@ export class ReviewService {
         // From the inbox query: no requests.
         const reviews = reviewsFromNode(node);
         const summary = checksFromNode(node);
-        const decision = decisionFor(reviews, listed, viewer?.login ?? null);
+        const decision = decisionFor(reviews, this.withDecision(listed), viewer?.login ?? null);
         // The quick pass has no checks yet: leave them to the inbox rather than guess.
         if (!summary) return { ...entry, reviewDecision: decision };
         const signals = entrySignals(listed, summary, changesRequested(reviews), decision);
@@ -1257,7 +1288,7 @@ export class ReviewService {
       // with every check counting: unjudged either way.)
       const onTrunk = listed.base.ref === trunk || native;
       const summary = !checks ? null : checks.complete ? summarizeChecks(checks.checks, required, onTrunk) : ((node && checksFromNode(node)) ?? summarizeChecks(checks.checks, null, onTrunk));
-      const decision = reviews ? decisionFor(reviews as Parameters<typeof decisionFor>[0], listed, viewer?.login ?? null) : entry.reviewDecision;
+      const decision = reviews ? decisionFor(reviews as Parameters<typeof decisionFor>[0], this.withDecision(listed), viewer?.login ?? null) : entry.reviewDecision;
       const changes = !!reviews && changesRequested(reviews as Parameters<typeof changesRequested>[0]);
       const signals = entrySignals(listed, summary ?? { state: "pending", total: 0, passed: 0, failed: 0, pending: 0 }, changes, decision);
       // (Rules known but not every check read: whether its required ones ran can't be
@@ -1618,9 +1649,9 @@ export class ReviewService {
       mergeable: pr.mergeable,
       mergeableState: pr.mergeable_state,
       reviewRequired:
-        githubDecision(pr) === "REVIEW_REQUIRED" ||
+        githubDecision(this.withDecision(pr)) === "REVIEW_REQUIRED" ||
         // Merged with the stack it lands on the trunk, under the trunk's rule.
-        (!!this.trunkReview.get(pr.number) && pr.base.ref !== trunk && decisionFor(reviews, pr, null) !== "approved"),
+        (!!this.trunkReview.get(pr.number) && pr.base.ref !== trunk && decisionFor(reviews, this.withDecision(pr), null) !== "approved"),
     };
     const own = blockingReasons(signals).map((r) => r.message);
     const ownWarnings = mergeWarnings(signals);

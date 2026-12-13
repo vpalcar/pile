@@ -179,7 +179,7 @@ export function fakeGitHub(options: {
     additions: 10,
     deletions: 2,
     totalCommentsCount: 0,
-    reviewDecision: p.decision ?? null,
+    reviewDecision: p.reviewRequired ? "REVIEW_REQUIRED" : (p.decision ?? null),
     mergeStateStatus: mergeState(p),
     headRefName: p.head,
     headRefOid: p.sha,
@@ -312,7 +312,7 @@ export function fakeGitHub(options: {
   let remaining = 5000;
   const fetch = async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    if (url.pathname === "/graphql") {
+    if (url.pathname === "/graphql" && !failures.has("/graphql")) {
       if (!graphqlEnabled) return new Response(JSON.stringify({ message: options.graphqlOutage ? "Bad gateway" : "GraphQL is blocked here" }), { status: options.graphqlOutage ? 502 : 403, headers: { "content-type": "application/json" } });
       const { query, variables } = JSON.parse(String(init?.body));
       return new Response(JSON.stringify(graphql(query, variables)), { status: 200, headers: { "content-type": "application/json" } });
