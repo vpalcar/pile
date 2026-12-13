@@ -8,3 +8,6 @@ dist/
 .test-dist/
 **/e2e/out/
 _apalache-out/
+
+# The npm README is the repo README, copied in when the package is packed.
+packages/cli/README.md

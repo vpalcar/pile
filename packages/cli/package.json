@@ -1,12 +1,12 @@
 {
   "name": "pile-cli",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "description": "The AI-native stacked PR CLI for humans",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/vpalcar/pile.git"
+    "url": "git+https://github.com/vpalcar/pile.git"
   },
   "homepage": "https://github.com/vpalcar/pile",
   "bugs": {
@@ -25,7 +25,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "pile": "./dist/bin/pile.js"
+    "pile": "dist/bin/pile.js"
   },
   "exports": {
     ".": {
@@ -39,14 +39,15 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "scripts": {
     "build": "tsup && node scripts/copy-review-web.mjs",
     "dev": "tsup --watch",
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "tsup",
+    "prepublishOnly": "npm run build",
+    "prepack": "cp ../../README.md README.md",
     "test": "vitest run"
   },
   "dependencies": {

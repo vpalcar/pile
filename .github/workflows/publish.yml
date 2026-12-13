@@ -1,0 +1,116 @@
+# Publishes pile-cli to npm. Run by hand: Actions → Publish to npm → Run workflow.
+#
+# Logs in with npm trusted publishing (OIDC), so no token is stored here. One-time setup
+# on npmjs.com: pile-cli → Settings → Trusted publisher → GitHub Actions, repository
+# vpalcar/pile, workflow publish.yml. Provenance is added automatically.
+#
+# Dry run (the default) builds, tests and packs everything and shows what would be
+# published, without publishing. A real publish only runs from main, and then also tags
+# vX.Y.Z and creates the GitHub release, with that version's CHANGELOG.md section as notes.
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Dry run (build, test and pack, but don't publish)
+        type: boolean
+        default: true
+      tag:
+        description: npm dist-tag
+        type: string
+        default: latest
+
+permissions:
+  contents: write # the tag and the GitHub release
+  id-token: write # npm trusted publishing
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: A real publish only runs from main
+        if: ${{ !inputs.dry-run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Publishing runs from main only (this run is on ${GITHUB_REF}). Use a dry run to try other branches."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      # (Node 24 comes with npm 11, which trusted publishing needs.)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # (Tests make commits in scratch repositories.)
+      - name: Git identity for the tests
+        run: |
+          git config --global user.name "pile CI"
+          git config --global user.email "ci@users.noreply.github.com"
+          git config --global init.defaultBranch main
+
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+
+      - name: Version not yet released
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./packages/cli/package.json').version")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Releasing pile-cli@${version} as '${{ inputs.tag }}'"
+          if npm view "pile-cli@${version}" version >/dev/null 2>&1; then
+            echo "::error::pile-cli@${version} is already on npm. Bump the version first."
+            exit 1
+          fi
+          if gh release view "v${version}" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/v${version}" >/dev/null; then
+            echo "::error::v${version} is already tagged or released."
+            exit 1
+          fi
+
+      - name: Release notes from the changelog
+        run: |
+          awk -v head="## ${{ steps.version.outputs.version }}" '$0 == head { found = 1; next } /^## / { if (found) exit } found' CHANGELOG.md \
+            | sed -E "s#\]\((docs/[^)]*)\)#](${{ github.server_url }}/${{ github.repository }}/blob/${GITHUB_SHA}/\1)#g" > "$RUNNER_TEMP/notes.md"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "::error::CHANGELOG.md has no '## ${{ steps.version.outputs.version }}' section."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Package includes the review app
+        working-directory: packages/cli
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            const files = require("./pack.json")[0].files.map((f) => f.path);
+            for (const need of ["dist/bin/pile.js", "dist/review-web/index.html", "README.md", "LICENSE"])
+              if (!files.includes(need)) { console.error(`::error::${need} is missing from the package`); process.exit(1); }
+            console.log(`${files.length} files, all present`);
+          '
+          rm pack.json
+
+      - name: Publish
+        working-directory: packages/cli
+        run: npm publish --access public --tag "${{ inputs.tag }}" ${{ inputs.dry-run && '--dry-run' || '' }}
+
+      - name: Tag and GitHub release
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ steps.version.outputs.version }}" --target "$GITHUB_SHA" \
+            --title "v${{ steps.version.outputs.version }}" --notes-file "$RUNNER_TEMP/notes.md" \
+            ${{ inputs.tag != 'latest' && '--prerelease' || '' }}

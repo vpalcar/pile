@@ -2,6 +2,8 @@
 
 **The AI-native stacked PR CLI for humans.**
 
+https://github.com/user-attachments/assets/5361df7b-2b36-41d7-ac35-524da4ac6597
+
 Pile is a command-line tool for managing stacked pull requests on GitHub. It helps you break down large changes into small, reviewable PRs that stack on top of each other.
 
 ```
