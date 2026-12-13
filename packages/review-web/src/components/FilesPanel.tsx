@@ -422,7 +422,7 @@ const FileTree = memo(function FileTree({
         <label className="relative flex h-7 items-center">
           <Search size={13} className="pointer-events-none absolute left-2.5 text-fg-3" />
           <input
-            className="h-7 w-full rounded-lg border border-line bg-panel pl-8 pr-2 text-[12.5px] text-fg outline-none transition-[border-color,box-shadow] placeholder:text-fg-3 focus:border-line-3 focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+            className="h-7 w-full rounded-lg border border-line bg-panel pl-8 pr-2 text-[12.5px] text-fg outline-none transition-[border-color] placeholder:text-fg-3 focus:border-line-3"
             placeholder="Filter files"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -463,7 +463,7 @@ function ThreadsBadge({ open, total, onClick }: { open: number; total: number; o
       role={onClick ? "button" : undefined}
       className={cx(
         "inline-flex shrink-0 items-center gap-[3px] rounded-full px-1.5 py-[3px] text-[10.5px] font-medium leading-none tabular",
-        done ? "text-fg-3" : "bg-accent-soft text-accent",
+        done ? "text-fg-3" : "text-accent",
         onClick && "cursor-pointer hover:brightness-110",
       )}
       data-tip={done ? `All ${total} comment ${total === 1 ? "thread" : "threads"} resolved` : `${open} open · ${total - open} of ${total} resolved — click to jump`}

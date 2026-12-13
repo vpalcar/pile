@@ -301,7 +301,7 @@ await check("j / k move the selection, Enter opens it", async () => {
   await page.locator("body").click({ position: { x: 5, y: 300 } });
   await page.keyboard.press("j");
   await page.keyboard.press("j");
-  const active = await page.locator("[data-row].border-accent\\/55, [data-row].bg-accent-soft").first().getAttribute("data-row");
+  const active = await page.locator("[data-row][data-active]").first().getAttribute("data-row");
   await shot("cursor");
   await page.keyboard.press("Enter");
   await detailReady();
@@ -1995,7 +1995,7 @@ await check("diverging stack in the inbox: one card, every branch on its own lan
   const more = page.locator('[data-section="mine"]').getByRole("button", { name: /Show all/ });
   await page.waitForSelector("[data-page=inbox]:not([data-partial])");
   await more.click();
-  const card = page.locator("div.rounded-\\[14px\\]", { hasText: "Index documents for search" });
+  const card = page.locator("[data-stack-card]", { hasText: "Index documents for search" });
   const header = (await card.innerText()).replace(/\s+/g, " ");
   expect(header.includes("Stack of 6 on main · 3 branches"), header.slice(0, 80));
   const order = await card.locator("[data-row]").evaluateAll((rows) => rows.map((r) => r.dataset.row));

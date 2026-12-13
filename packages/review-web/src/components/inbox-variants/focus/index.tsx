@@ -78,7 +78,7 @@ function Card({ entry, active, onSelect }: { entry: Entry; active: boolean; onSe
       onSelect={onSelect}
       className={cx(
         "relative block overflow-hidden rounded-2xl border bg-panel p-6 pl-7 text-fg transition-[border-color,background] duration-150",
-        active ? "border-accent/50 bg-accent-soft" : "border-line hover:border-line-2",
+        active ? "border-line-2 bg-active" : "border-line hover:border-line-2",
       )}
     >
       <i className={cx("absolute inset-y-0 left-0 w-1.5", ACCENT[bucket])} aria-hidden />
@@ -119,7 +119,7 @@ function Quiet({ entry, active, onSelect }: { entry: Entry; active: boolean; onS
   const { item } = entry;
   const status = itemReadiness(item);
   return (
-    <ItemLink item={item} onSelect={onSelect} className={cx("flex h-11 items-center gap-3 rounded-xl border px-4 text-[13px] text-fg-2", active ? "border-accent/50 bg-accent-soft" : "border-line bg-panel/60 hover:bg-hover")}>
+    <ItemLink item={item} onSelect={onSelect} className={cx("flex h-11 items-center gap-3 rounded-xl border px-4 text-[13px] text-fg-2", active ? "border-line-2 bg-active" : "border-line bg-panel/60 hover:bg-hover")}>
       <i className={cx("size-2 shrink-0 rounded-full", TONE_BG[status.tone])} />
       <span className="shrink-0 text-xs text-fg-3 tabular">{labelOf(item)}</span>
       <span className="truncate text-fg">{item.title}</span>

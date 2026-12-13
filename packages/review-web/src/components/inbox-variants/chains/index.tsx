@@ -75,7 +75,7 @@ export default function ChainsPage({ inbox, session, loading, onSearch }: Varian
               </h2>
               <div className="grid gap-px p-1.5">
                 {loose.map((e) => (
-                  <ItemLink key={e.item.id} item={e.item} onSelect={nav.select} className={cx("flex h-9 items-center gap-3 rounded-lg px-2.5 text-[13px] text-fg", active === e.item.id ? "bg-accent-soft" : "hover:bg-hover")}>
+                  <ItemLink key={e.item.id} item={e.item} onSelect={nav.select} className={cx("flex h-9 items-center gap-3 rounded-lg px-2.5 text-[13px] text-fg", active === e.item.id ? "bg-active" : "hover:bg-hover")}>
                     <i className={cx("size-2 shrink-0 rounded-full", TONE_BG[itemReadiness(e.item).tone])} />
                     <span className="w-14 shrink-0 text-xs text-fg-3 tabular">{labelOf(e.item)}</span>
                     <span className="truncate">{e.item.title}</span>
@@ -134,7 +134,7 @@ function Node({ item, active, onSelect }: { item: InboxItem; active: boolean; on
       item={item}
       onSelect={onSelect}
       data-tip={status.detail.replace(/`/g, "")}
-      className={cx("block w-[188px] shrink-0 rounded-xl border p-2.5 text-fg transition-colors", active ? "border-accent/60 bg-accent-soft" : "border-line bg-panel hover:border-line-2 hover:bg-panel-2")}
+      className={cx("block w-[188px] shrink-0 rounded-xl border p-2.5 text-fg transition-colors", active ? "border-line-2 bg-active" : "border-line bg-panel hover:border-line-2 hover:bg-panel-2")}
     >
       <div className="flex items-center gap-1.5 text-[11px] text-fg-3">
         <i className={cx("size-2 shrink-0 rounded-full", TONE_BG[status.tone])} />

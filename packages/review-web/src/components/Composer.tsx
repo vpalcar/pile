@@ -21,6 +21,8 @@ interface Props {
    * radius so the corners stay concentric with the container's.
    */
   inset?: boolean;
+  /** Already framed by its container (an inline thread): no border or fill of its own. */
+  bare?: boolean;
   /** Starts with this text, to edit something already written. */
   initialText?: string;
   /** Persist the unsent text under this key. */
@@ -28,7 +30,7 @@ interface Props {
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
-export function Composer({ placeholder, submitLabel, footerStart, onSubmit, onCancel, autoFocus, initialText, compact, inset, draftKey, inputRef, attachments: canAttach }: Props) {
+export function Composer({ placeholder, submitLabel, footerStart, onSubmit, onCancel, autoFocus, initialText, compact, inset, bare, draftKey, inputRef, attachments: canAttach }: Props) {
   const [text, setText] = useState(() => (draftKey ? readDraft(draftKey) : (initialText ?? "")));
   const [busy, setBusy] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -79,9 +81,10 @@ export function Composer({ placeholder, submitLabel, footerStart, onSubmit, onCa
     <div
       ref={box}
       className={cx(
-        "scroll-my-6 border border-line bg-panel transition-[border-color,box-shadow] duration-150 focus-within:border-line-3 focus-within:shadow-[0_0_0_3px_var(--accent-soft)]",
+        "scroll-my-6 border transition-[border-color] duration-150",
+        bare ? "border-transparent" : "border-line bg-panel focus-within:border-line-3",
         inset ? "rounded-lg" : "rounded-xl",
-        files.dragging && "border-accent shadow-[0_0_0_3px_var(--accent-soft)]",
+        files.dragging && "border-accent",
       )}
       {...(canAttach ? files.handlers : {})}
     >

@@ -40,7 +40,7 @@ export default function SplitPage({ inbox, loading, onSearch }: VariantProps) {
                     item={item}
                     onPick={nav.select}
                     onDoubleClick={() => navigate(item.ref)}
-                    className={cx("flex items-start gap-3 border-b border-line px-4 py-2.5 text-fg", active ? "bg-accent-soft shadow-[inset_2px_0_0_var(--accent)]" : "hover:bg-hover")}
+                    className={cx("flex items-start gap-3 border-b border-line px-4 py-2.5 text-fg", active ? "bg-active shadow-[inset_2px_0_0_var(--text-3)]" : "hover:bg-hover")}
                   >
                     <i className={cx("mt-[7px] size-2 shrink-0 rounded-full", TONE_BG[status.tone])} data-tip={status.label} />
                     <span className="grid min-w-0 flex-1 gap-1">

@@ -68,7 +68,7 @@ function Tile({ entry, active, onSelect }: { entry: Entry; active: boolean; onSe
     <ItemLink
       item={item}
       onSelect={onSelect}
-      className={cx("block rounded-lg border p-3 text-fg transition-colors", active ? "border-accent/50 bg-accent-soft" : "border-line bg-panel hover:border-line-2 hover:bg-panel-2")}
+      className={cx("block rounded-lg border p-3 text-fg transition-colors", active ? "border-line-2 bg-active" : "border-line bg-panel hover:border-line-2 hover:bg-panel-2")}
     >
       <div className="line-clamp-2 text-[13px] font-medium leading-[18px] tracking-[-0.005em]">{item.title}</div>
       <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-fg-3">

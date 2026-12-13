@@ -57,9 +57,9 @@ export default function FeedPage({ inbox, session, loading, onSearch }: VariantP
                   return (
                     <li key={entry.item.id} className="relative pb-3 pl-6 last:pb-0">
                       <span className="absolute -left-[5px] top-4 grid size-[9px] place-items-center rounded-full bg-bg ring-4 ring-bg">
-                        <i className={cx("size-[9px] rounded-full border-2 bg-bg", active ? "border-accent bg-accent" : "border-fg-4")} />
+                        <i className={cx("size-[9px] rounded-full border-2 bg-bg", active ? "border-fg bg-fg" : "border-fg-4")} />
                       </span>
-                      <ItemLink item={entry.item} onSelect={nav.select} className={cx("block rounded-xl border px-4 py-3 text-fg", active ? "border-accent/50 bg-accent-soft" : "border-line bg-panel hover:border-line-2 hover:bg-panel-2")}>
+                      <ItemLink item={entry.item} onSelect={nav.select} className={cx("block rounded-xl border px-4 py-3 text-fg", active ? "border-line-2 bg-active" : "border-line bg-panel hover:border-line-2 hover:bg-panel-2")}>
                         <div className="flex items-center gap-2 text-[12.5px] text-fg-2">
                           <Avatar person={change.who ?? entry.item.author} size="sm" />
                           <span className="min-w-0 truncate">

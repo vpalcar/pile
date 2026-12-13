@@ -381,7 +381,7 @@ export function DraftEditor({ branch, fallbackTitle, preview, onState }: { branc
 
   return (
     <div
-      className={cx("rounded-xl border border-line-2 bg-panel focus-within:border-accent", dragging && "border-accent shadow-[0_0_0_3px_var(--accent-soft)]")}
+      className={cx("rounded-xl border border-line-2 bg-panel focus-within:border-line-3", dragging && "border-accent")}
       data-draft-editor
       onPaste={(e) => {
         if (e.clipboardData.files.length === 0) return;

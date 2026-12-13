@@ -149,7 +149,7 @@ export function Picker({ title, items, initial, onApply, onClose, create, empty 
                 cursor === index && "bg-hover",
               )}
             >
-              <span className={cx("grid size-4 shrink-0 place-items-center rounded-[5px] border", on ? "border-accent bg-accent text-white" : "border-line-3")}>
+              <span className={cx("grid size-4 shrink-0 place-items-center rounded-[5px] border", on ? "border-fg bg-fg text-bg" : "border-line-3")}>
                 {on && <Check size={11} strokeWidth={3} />}
               </span>
               {item.icon}

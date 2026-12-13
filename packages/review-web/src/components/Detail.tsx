@@ -204,7 +204,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
             <div className="relative">
               <Button variant={reviewOpen ? "default" : "primary"} onClick={() => setReviewOpen(!reviewOpen)} data-kbd="r" data-tip="Submit a review">
                 {detail.can.review ? "Review" : "Comment"}
-                {pending.length > 0 && <Pill tone="amber" className="h-4 px-1.5">{pending.length}</Pill>}
+                {pending.length > 0 && <Pill tone="amber" className="h-4 rounded-full border border-line-2 px-1.5">{pending.length}</Pill>}
                 <ChevronDown size={13} />
               </Button>
               {reviewOpen && <ReviewPopover detail={detail} pendingCount={pending.length} onClose={() => setReviewOpen(false)} onSubmit={submitReview} />}
@@ -271,7 +271,7 @@ function TopbarSlot({ children }: { children: ReactNode }) {
 
 function Banner({ children }: { children: ReactNode }) {
   return (
-    <div className="mt-4 flex min-h-10 items-center gap-2.5 rounded-[10px] border border-warn/25 bg-warn-soft px-3 py-2 text-fg [&_code]:text-[11.5px]">
+    <div className="mt-4 flex min-h-10 items-center gap-2.5 rounded-xl border border-line bg-panel px-3 py-2 text-fg [&_code]:text-[11.5px]">
       <UploadCloud size={15} className="shrink-0 text-warn" />
       <span>{children}</span>
     </div>
@@ -284,7 +284,7 @@ function Header({ detail, status, onSaveTitle }: { detail: DetailData; status: R
   const toast = useToast();
   // Branch names are often long: they shrink (with an ellipsis) so the row never wraps;
   // short ones like main keep their own width.
-  const chip = "block h-[22px] min-w-0 max-w-[300px] shrink truncate rounded-md border border-line bg-panel-2 px-2 font-mono text-[11.5px] leading-5 text-fg-2";
+  const chip = "block h-[22px] min-w-0 max-w-[300px] shrink truncate rounded-md border border-line-2 px-2 font-mono text-[11.5px] leading-5 text-fg-2";
   return (
     <header>
       <div className="flex h-[22px] items-center gap-2 text-xs leading-none text-fg-3">
@@ -340,7 +340,7 @@ function Title({ detail, onSave }: { detail: DetailData; onSave: (title: string)
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  const type = "text-[27px] font-semibold leading-[34px] tracking-[-0.028em]";
+  const type = "text-[26px] font-medium leading-[34px] tracking-[-0.025em]";
   useLayoutEffect(() => {
     const el = input.current;
     if (!el) return;
@@ -386,7 +386,7 @@ function Title({ detail, onSave }: { detail: DetailData; onSave: (title: string)
           }}
           aria-label="Pull request title"
           disabled={saving}
-          className={cx(type, "-mx-2 -my-1 block w-[calc(100%+16px)] resize-none overflow-hidden rounded-lg border border-line-2 bg-panel px-2 py-1 text-fg outline-none focus:border-accent")}
+          className={cx(type, "-mx-2 -my-1 block w-[calc(100%+16px)] resize-none overflow-hidden rounded-lg border border-line-2 bg-panel px-2 py-1 text-fg outline-none focus:border-line-3")}
         />
         <div className="mt-2 flex items-center gap-2 text-[12px] text-fg-3">
           <span>
@@ -460,13 +460,13 @@ function ReviewPopover({ detail, pendingCount, onClose, onSubmit }: { detail: De
           submit();
         }
       }}
-      className="popover absolute right-0 top-[calc(100%+14px)] z-50 w-[420px] origin-top-right animate-pop-in rounded-[14px] bg-panel p-3 shadow-pop">
+      className="popover absolute right-0 top-[calc(100%+14px)] z-50 w-[420px] origin-top-right animate-pop-in rounded-xl bg-panel p-3 shadow-pop">
       <textarea
         autoFocus
         placeholder={event === "APPROVE" || pendingCount > 0 ? "Leave a summary (optional)" : "Leave a summary (required)"}
         value={body}
         onChange={(e) => setBody(e.target.value)}
-        className="block min-h-24 w-full resize-none rounded-lg border border-line-2 bg-bg px-3 py-2.5 text-fg outline-none placeholder:text-fg-3 focus:border-line-3 focus:shadow-[0_0_0_3px_var(--accent-soft)]"
+        className="block min-h-24 w-full resize-none rounded-lg border border-line-2 bg-bg px-3 py-2.5 text-fg outline-none placeholder:text-fg-3 focus:border-line-3"
       />
       <div className="my-2.5 grid gap-1" role="radiogroup">
         {choices.map(([value, label, help]) => {
@@ -484,8 +484,8 @@ function ReviewPopover({ detail, pendingCount, onClose, onSubmit }: { detail: De
                 on ? "border-line-2 bg-panel-2" : "border-transparent hover:bg-hover",
               )}
             >
-              <span className={cx("mt-0.5 grid size-4 place-items-center rounded-full border-[1.5px]", on ? "border-accent" : "border-fg-3")}>
-                {on && <i className="size-1.5 rounded-full bg-accent" />}
+              <span className={cx("mt-0.5 grid size-4 place-items-center rounded-full border-[1.5px]", on ? "border-fg" : "border-fg-3")}>
+                {on && <i className="size-1.5 rounded-full bg-fg" />}
               </span>
               <span className="grid gap-0.5">
                 <b className="font-medium leading-5">{label}</b>
@@ -585,7 +585,7 @@ function StackSection({ stack, native, trunk, items, current }: { stack: StackEn
     <i
       className={cx(
         "block size-[9px] rounded-full border-[1.5px]",
-        entry.isCurrent ? "border-accent bg-accent shadow-[0_0_0_3px_var(--accent-soft)]" : entry.state === "merged" ? "border-merged bg-merged" : "border-fg-3 bg-bg",
+        entry.isCurrent ? "border-fg bg-fg" : entry.state === "merged" ? "border-merged bg-merged" : "border-fg-3 bg-bg",
       )}
     />
   );
@@ -728,7 +728,7 @@ function DescriptionSection({ detail, onSave }: { detail: DetailData; onSave: (b
       }
     >
       {editing ? (
-        <div className={cx("rounded-xl border border-line-2 bg-panel focus-within:border-accent", attachments.dragging && "border-accent shadow-[0_0_0_3px_var(--accent-soft)]")} data-description-editor {...attachments.handlers}>
+        <div className={cx("rounded-xl border border-line-2 bg-panel focus-within:border-line-3", attachments.dragging && "border-accent")} data-description-editor {...attachments.handlers}>
           <textarea
             ref={input}
             value={text}
@@ -1121,7 +1121,7 @@ function Rail({ detail, status, actions }: { detail: DetailData; status: Readine
                 ) : r.state === "changes_requested" ? (
                   <Pill tone="red">Changes requested</Pill>
                 ) : r.state === "requested" ? (
-                  <Pill tone="blue">Requested</Pill>
+                  <Pill>Requested</Pill>
                 ) : (
                   <Pill>Commented</Pill>
                 )}

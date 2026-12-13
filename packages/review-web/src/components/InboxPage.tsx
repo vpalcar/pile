@@ -136,7 +136,7 @@ export function InboxPage({ inbox, session, loading, onSearch }: { inbox: Inbox 
     <div data-page="inbox" data-partial={inbox?.partial ? "" : undefined} className="mx-auto max-w-[1100px] px-8 pb-20 pt-11">
       <header>
         <div className="font-mono text-[11.5px] leading-3 text-fg-3">{session?.repo ? `${session.repo.owner} / ${session.repo.name}` : "Local repository"}</div>
-        <h1 className="mb-2 mt-3 text-[30px] font-semibold leading-[38px] tracking-[-0.03em]">
+        <h1 className="mb-2 mt-3 text-[28px] font-medium leading-[36px] tracking-[-0.025em]">
           {greeting()}
           {viewer ? `, ${viewer}` : ""}
         </h1>
@@ -178,7 +178,7 @@ export function InboxPage({ inbox, session, loading, onSearch }: { inbox: Inbox 
               <span
                 className={cx(
                   "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-md px-1 text-[11px] leading-none tabular",
-                  filter === id ? "bg-accent-soft text-accent" : "bg-panel-2 text-fg-3",
+                  filter === id ? "text-fg-2" : "text-fg-3",
                 )}
               >
                 {counts[id] ?? 0}
@@ -287,7 +287,7 @@ function RecentSection({ items, collapsed, onToggle }: { items: InboxItem[]; col
 /** A section's title and count; click to fold the section away. */
 function SectionHeader({ title, count, collapsed, onToggle, children }: { title: string; count: number; collapsed: boolean; onToggle: () => void; children?: ReactNode }) {
   return (
-    <h2 className={cx("ml-0.5 flex h-6 items-center gap-2 text-[13px] font-semibold leading-none tracking-[-0.005em]", collapsed ? "mb-0" : "mb-2")}>
+    <h2 className={cx("ml-0.5 flex h-6 items-center gap-2 text-[13px] font-medium leading-none", collapsed ? "mb-0" : "mb-2")}>
       <button
         className="-ml-2 inline-flex h-6 items-center gap-1.5 rounded-md pl-1 pr-2 transition-colors hover:bg-hover"
         aria-expanded={!collapsed}
@@ -316,7 +316,7 @@ function StackCluster({ cluster, cursor, onHover, loading }: { cluster: Cluster;
   const bottom = top[top.length - 1];
   const branches = cluster.lanes > 1 ? ` · ${cluster.lanes} branches` : "";
   return (
-    <div className="overflow-hidden rounded-[14px] border border-line bg-panel/60">
+    <div className="overflow-hidden rounded-xl border border-line" data-stack-card>
       <div className="flex h-10 items-center gap-2 border-b border-line px-4 text-xs leading-none text-fg-2">
         <Layers size={13} className="shrink-0" />
         <span className="inline-flex items-center gap-1">
@@ -385,6 +385,7 @@ const Row = memo(function Row({
   return (
     <a
       data-row={recent ? undefined : item.id}
+      data-active={active ? "" : undefined}
       data-recent-row={recent ? item.id : undefined}
       href={item.ref.kind === "pr" ? `#/pr/${item.ref.number}` : `#/branch/${encodeURIComponent(item.ref.name)}`}
       style={rail && rail.lanes > 1 ? rowColumns(rail.lanes) : undefined}
@@ -393,12 +394,12 @@ const Row = memo(function Row({
         "group relative min-h-[58px] py-2.5 text-fg no-underline transition-[background,border-color] duration-150",
         // Stacked rows sit 7px inside their card; matching padding keeps every column
         // (icon, title, status, size, time) on the same x as standalone rows.
-        stacked ? "rounded-[10px] px-[9px]" : "rounded-xl px-4",
+        stacked ? "rounded-lg px-[9px]" : "rounded-xl px-4",
         active
-          ? "border border-accent/50 bg-accent-soft"
+          ? "border border-line-2 bg-active"
           : stacked
             ? "border border-transparent hover:bg-hover"
-            : "border border-line bg-panel hover:border-line-2 hover:bg-panel-2",
+            : "border border-line hover:border-line-2 hover:bg-hover",
       )}
       onClick={(e) => {
         e.preventDefault();
@@ -415,7 +416,7 @@ const Row = memo(function Row({
           lanes={rail.lanes}
           // Lines bridge the row's 10px padding and 1px border on each side, plus half the 4px gap.
           gap={26}
-          node={<i className={cx("block size-2.5 rounded-full border-2 bg-bg", active ? "border-accent bg-accent shadow-[0_0_0_4px_var(--accent-soft)]" : "border-fg-3")} />}
+          node={<i className={cx("block size-2.5 rounded-full border-2 bg-bg", active ? "border-fg bg-fg" : "border-fg-3")} />}
         />
       ) : (
         <span className="grid place-items-center">{item.state === "local" ? <GitBranch size={15} className="shrink-0 text-fg-3" /> : <PRStateIcon state={item.state} />}</span>
@@ -436,7 +437,7 @@ const Row = memo(function Row({
             </>
           )}
           {item.autoMerge && (
-            <Pill tone="blue" className="h-4 px-1.5 text-[10.5px]" data-auto-merge data-tip="Merges by itself once checks and reviews pass">
+            <Pill tone="blue" className="h-4 rounded-full border border-line-2 px-1.5 text-[10.5px]" data-auto-merge data-tip="Merges by itself once checks and reviews pass">
               Auto-merge
             </Pill>
           )}
@@ -467,9 +468,9 @@ const Row = memo(function Row({
       <span className="flex items-center justify-end gap-2" data-tip={item.additions !== null ? `+${item.additions} −${item.deletions}` : undefined}>
         {item.additions !== null ? (
           <>
-            <span className="inline-flex h-1.5 overflow-hidden rounded-full bg-panel-3">
-              <i className="h-full bg-ok" style={{ width: `${sizeWidth(total) * ((item.additions ?? 0) / Math.max(1, total))}px` }} />
-              <i className="h-full bg-bad" style={{ width: `${sizeWidth(total) * ((item.deletions ?? 0) / Math.max(1, total))}px` }} />
+            <span className="inline-flex h-1 overflow-hidden rounded-full bg-panel-3">
+              <i className="h-full bg-ok/75" style={{ width: `${sizeWidth(total) * ((item.additions ?? 0) / Math.max(1, total))}px` }} />
+              <i className="h-full bg-bad/75" style={{ width: `${sizeWidth(total) * ((item.deletions ?? 0) / Math.max(1, total))}px` }} />
             </span>
             <span className="w-8 text-right text-xs leading-none text-fg-3 tabular">{compact(total)}</span>
           </>
@@ -498,7 +499,7 @@ function InboxSkeleton() {
   return (
     <div className="mt-7 flex flex-col gap-2" aria-busy>
       {[0, 1, 2, 3, 4].map((i) => (
-        <div key={i} className={cx(ROW_GRID, "min-h-[58px] rounded-xl border border-line bg-panel px-4")}>
+        <div key={i} className={cx(ROW_GRID, "min-h-[58px] rounded-xl border border-line px-4")}>
           <span className="skeleton size-4 rounded-full" />
           <span className="grid gap-2">
             <span className="skeleton h-3" style={{ width: `${60 - i * 7}%` }} />

@@ -203,7 +203,7 @@ export const FileDiff = memo(function FileDiff(props: Props) {
           data-kbd="v"
           className={cx(
             "inline-flex h-6 items-center gap-1.5 rounded-md border pl-1.5 pr-2 text-xs font-medium leading-none transition-colors",
-            viewed ? "border-ok/40 bg-ok-soft text-fg" : "border-line-2 text-fg-2 hover:border-line-3 hover:text-fg",
+            viewed ? "border-line-2 text-fg" : "border-line-2 text-fg-2 hover:border-line-3 hover:text-fg",
           )}
         >
           <span className={cx("grid size-3.5 place-items-center rounded-[4px] border-[1.5px] transition-colors", viewed ? "animate-check border-ok bg-ok text-bg" : "border-fg-3")}>
@@ -601,7 +601,7 @@ function DiffBody(props: Props) {
     );
   };
 
-  const expandButton = "inline-flex h-6 items-center gap-1.5 rounded-md px-2 font-sans text-[11.5px] leading-none text-[var(--hunk-text)] hover:bg-accent-soft hover:text-accent disabled:opacity-60 [&_svg]:shrink-0";
+  const expandButton = "inline-flex h-6 items-center gap-1.5 rounded-md px-2 font-sans text-[11.5px] leading-none text-[var(--hunk-text)] hover:bg-hover hover:text-fg disabled:opacity-60 [&_svg]:shrink-0";
   const gapRow = (row: Extract<Row, { type: "gap" }>) => (
     <tr className="hunk" key={row.key}>
       <td colSpan={colSpan}>
@@ -816,7 +816,7 @@ function Thread(props: {
     );
   }
   return (
-    <div className="thread-box max-w-[780px] animate-pop-in overflow-hidden rounded-[14px] border border-line-2 bg-bg">
+    <div className="thread-box max-w-[780px] animate-pop-in overflow-hidden rounded-xl border border-line-2 bg-bg">
       {props.comments.map((c, i) => (
         <div className="border-b border-line px-3.5 py-3 last:border-b-0" key={c.id}>
           <div className="mb-1.5 flex h-5 items-center gap-2 leading-none text-fg-3">
@@ -853,10 +853,11 @@ function Thread(props: {
         <NoteCard key={n.id} note={n} />
       ))}
       {props.composing || replying ? (
-        <div className={cx("p-1.5", hasComments && "border-t border-line")}>
+        <div className={cx(hasComments && "border-t border-line")}>
           <Composer
             autoFocus
             inset
+            bare
             placeholder={toAgent ? "Tell your agent what to change" : "Leave a comment"}
             submitLabel={toAgent ? "Save note" : "Add to review"}
             footerStart={notesApi ? <TargetSwitch /> : undefined}

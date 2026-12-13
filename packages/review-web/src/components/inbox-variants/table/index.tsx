@@ -134,7 +134,7 @@ export default function TablePage({ inbox, session, loading, onSearch }: Variant
                 onSelect={nav.select}
                 role="row"
                 style={{ gridTemplateColumns: GRID }}
-                className={cx("grid h-9 items-center gap-x-3 border-b border-line px-3 text-[13px] text-fg last:border-b-0", active ? "bg-accent-soft" : "hover:bg-hover")}
+                className={cx("grid h-9 items-center gap-x-3 border-b border-line px-3 text-[13px] text-fg last:border-b-0", active ? "bg-active" : "hover:bg-hover")}
               >
                 <PRStateIcon state={item.state} size={14} />
                 <span className="flex min-w-0 items-center gap-2">

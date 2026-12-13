@@ -90,7 +90,7 @@ export default function CompositePage({ inbox, loading, onSearch }: VariantProps
                     item={item}
                     onPick={nav.select}
                     onDoubleClick={() => navigate(item.ref)}
-                    className={cx("block border-b border-line px-4 py-2.5 text-fg", active ? "bg-accent-soft shadow-[inset_2px_0_0_var(--accent)]" : "hover:bg-hover")}
+                    className={cx("block border-b border-line px-4 py-2.5 text-fg", active ? "bg-active shadow-[inset_2px_0_0_var(--text-3)]" : "hover:bg-hover")}
                   >
                     <span className="flex items-center gap-2">
                       <span className="shrink-0 text-xs text-fg-3 tabular">{labelOf(item)}</span>
