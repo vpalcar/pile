@@ -1,0 +1,77 @@
+/* ----------------------------------------------------------------------------
+   Look: Colour-coded. The page takes the colour of where the PR stands: a band
+   across the top of the PR page and the merge panel are green when it's ready, red
+   when it's failing, amber when it waits, blue in review, purple once merged. Inbox
+   rows carry the same colour as a bar on the left. Delete this file (and its
+   import) to remove it. */
+
+/* Dark (the default). */
+:root[data-look="colour"] {
+  --band: 26%;
+  --card: 16%;
+  --row: 9%;
+  --badge: 24%;
+  --green: #3ee08f;
+  --red: #ff5a5f;
+  --amber: #ffbf3c;
+  --purple: #b394ff;
+  --accent: #6f93ff;
+}
+
+/* Light: from the system, unless the toggle says dark; or from the toggle. */
+@media (prefers-color-scheme: light) {
+  :root[data-look="colour"]:not([data-theme="dark"]) {
+    --band: 18%;
+    --card: 10%;
+    --row: 7%;
+    --badge: 16%;
+    --green: #12955a;
+    --red: #dc3238;
+    --amber: #c27c00;
+    --purple: #7446e6;
+    --accent: #3157e0;
+  }
+}
+:root[data-look="colour"][data-theme="light"] {
+  --band: 18%;
+  --card: 10%;
+  --row: 7%;
+  --badge: 16%;
+  --green: #12955a;
+  --red: #dc3238;
+  --amber: #c27c00;
+  --purple: #7446e6;
+  --accent: #3157e0;
+}
+
+[data-look="colour"] :is([data-tone="green"], [data-status="green"], [data-pill="green"]) { --tone: var(--green); }
+[data-look="colour"] :is([data-tone="red"], [data-status="red"], [data-pill="red"]) { --tone: var(--red); }
+[data-look="colour"] :is([data-tone="amber"], [data-status="amber"], [data-pill="amber"]) { --tone: var(--amber); }
+[data-look="colour"] :is([data-tone="blue"], [data-status="blue"], [data-pill="blue"]) { --tone: var(--accent); }
+[data-look="colour"] :is([data-tone="purple"], [data-status="purple"], [data-pill="purple"]) { --tone: var(--purple); }
+[data-look="colour"] :is([data-tone="gray"], [data-status="gray"], [data-pill="gray"]) { --tone: var(--text-3); }
+[data-look="colour"] .glow { display: none; }
+
+/* The PR page wears its state: a coloured rule and wash across the top. */
+[data-look="colour"] [data-page="detail"] { position: relative; isolation: isolate; }
+[data-look="colour"] [data-page="detail"]::before {
+  content: ""; position: absolute; z-index: -1; left: 50%; width: 100vw; margin-left: -50vw; top: 0; height: 420px; pointer-events: none;
+  border-top: 3px solid var(--tone);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--tone) var(--band), transparent), transparent);
+}
+[data-look="colour"] [data-page="detail"] h1 { text-shadow: none; }
+
+/* The merge panel, in the same colour. */
+[data-look="colour"] [data-status-card] {
+  background: color-mix(in srgb, var(--tone) var(--card), var(--surface));
+  border-color: color-mix(in srgb, var(--tone) 55%, transparent);
+  box-shadow: inset 0 3px 0 var(--tone);
+}
+
+/* Badges: vivid, with a coloured edge. */
+[data-look="colour"] [data-status] { background: color-mix(in srgb, var(--tone) var(--badge), transparent); color: var(--tone); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 50%, transparent); font-weight: 600; }
+[data-look="colour"] [data-status="gray"] { color: var(--text-2); }
+[data-look="colour"] [data-pill]:not([data-pill="gray"]) { padding-inline: 8px; border-radius: 999px; background: color-mix(in srgb, var(--tone) var(--badge), transparent); }
+
+/* Inbox rows: a strong bar in the row's colour, and a wash fading from it. */
+[data-look="colour"] a[data-tone] { box-shadow: inset 4px 0 0 var(--tone); background-image: linear-gradient(90deg, color-mix(in srgb, var(--tone) var(--row), transparent), transparent 45%); }
