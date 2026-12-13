@@ -330,14 +330,20 @@ function mergeInfo(item, stack) {
   }
   const optional = item.checks?.required ? item.checks.failed - item.checks.required.failing.length : 0;
   // GitHub refuses "merge when ready" for a PR that can be merged now, a draft, or one not into main.
+  // In a GitHub stack (which lands on main), it's for the PR and every open one below it, at once.
+  const native = !!item.nativeStack;
+  const covers = [...below.filter((e) => e.state === "open" || e.state === "draft").map((e) => e.ref.number), item.ref.number];
+  const stackBlocked = own.length > 0 || below.some((e) => e.blockers?.length);
   const auto =
     item.state === "draft"
       ? { possible: false, reason: "PR is still a draft" }
-      : item.base !== "main"
+      : item.base !== "main" && !native
         ? { possible: false, reason: `Based on ${item.base}, not main` }
-        : own.length === 0
-          ? { possible: false, reason: "It can be merged now" }
-          : { possible: true };
+        : !(native ? stackBlocked : own.length > 0)
+          ? { possible: false, reason: native && covers.length > 1 ? "The stack can be merged now" : "It can be merged now" }
+          : native
+            ? { possible: true, stack: covers }
+            : { possible: true };
   return {
     method: "squash",
     auto,

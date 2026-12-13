@@ -141,12 +141,15 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
   // "Merge when ready": GitHub merges the PR itself once checks and reviews pass.
   const autoMerge = useMutation({
     mutationFn: (enabled: boolean) => api.autoMerge(detail.number!, enabled),
-    onSuccess: ({ autoMerge: on }) => {
+    onSuccess: ({ autoMerge: on, prs }) => {
       queryClient.setQueryData<DetailData>(key, (d) => d && { ...d, autoMerge: on });
+      // (In a GitHub stack, every PR it covers turns on or off with it.)
+      const changed = new Set(prs ?? [detail.number!]);
       queryClient.setQueryData<Inbox>(keys.inbox, (inbox) =>
-        inbox && { ...inbox, groups: inbox.groups.map((g) => ({ ...g, items: g.items.map((i) => (i.ref.kind === "pr" && i.ref.number === detail.number ? { ...i, autoMerge: on ? true : undefined } : i)) })) },
+        inbox && { ...inbox, groups: inbox.groups.map((g) => ({ ...g, items: g.items.map((i) => (i.ref.kind === "pr" && changed.has(i.ref.number) ? { ...i, autoMerge: on ? true : undefined } : i)) })) },
       );
-      toast(on ? `Auto-merge on for #${detail.number}` : `Auto-merge off for #${detail.number}`, { key: "auto-merge" });
+      const which = changed.size > 1 ? `the stack (${prList([...changed].sort((a, b) => a - b))})` : `#${detail.number}`;
+      toast(on ? `Auto-merge on for ${which}` : `Auto-merge off for ${which}`, { key: "auto-merge" });
     },
     // Refused: the page was behind GitHub (it can be merged now, say), so read it again now.
     // (Not waited for: the button isn't held busy while the server reads the page.)
@@ -1206,6 +1209,8 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
     task().finally(() => setBusy(false));
   };
   const merge = detail.merge;
+  // In a GitHub stack, "merge when ready" is for the stack: this PR and every open one below it.
+  const stackWide = (merge?.auto.stack?.length ?? 0) > 1;
   const options = merge
     ? ([merge.single.possible && { stack: false, label: `Merge #${detail.number}`, ...merge.single }, merge.stack && { stack: true, label: `Merge stack (${merge.stack.count})`, ...merge.stack }].filter(
         Boolean,
@@ -1390,10 +1395,24 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
       )}
       {/* Not tied to the merge option above: it's offered whenever GitHub would take it. */}
       {!confirming && !detail.autoMerge && merge?.auto.possible && (
-        <Button block className="mt-2" disabled={busy} data-tip="Merges by itself once checks and reviews pass" onClick={() => run(() => actions.autoMerge(true))}>
-          {busy && <Spinner size={12} />}
-          Merge when ready
-        </Button>
+        <>
+          <Button
+            block
+            className="mt-2"
+            disabled={busy}
+            data-tip={stackWide ? "GitHub merges them as one once every one's checks and reviews pass" : "Merges by itself once checks and reviews pass"}
+            onClick={() => run(() => actions.autoMerge(true))}
+          >
+            {busy && <Spinner size={12} />}
+            {stackWide ? "Merge stack when ready" : "Merge when ready"}
+          </Button>
+          {/* (GitHub takes it in a stack only for this PR and every one below it.) */}
+          {stackWide && (
+            <p className="mt-1.5 text-[11.5px] leading-4 text-fg-3" data-auto-merge-covers>
+              Merges {prList(merge.auto.stack!)} together, once all are ready
+            </p>
+          )}
+        </>
       )}
       {!confirming && !detail.autoMerge && merge?.auto.explain && (
         <p className="mt-2 text-[11.5px] leading-4 text-fg-3" data-auto-merge-off>
@@ -1404,7 +1423,14 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
       {detail.autoMerge && (
         <div className="mt-3 flex items-start gap-2 text-[11.5px] leading-4 text-fg-2" data-auto-merge-on>
           <span className="min-w-0 flex-1">
-            Auto-merge on: will {detail.autoMerge.method} when {detail.mergeableState === "dirty" ? "the conflicts are resolved and " : ""}checks and reviews pass
+            {(detail.autoMerge.stack?.length ?? 0) > 1 ? (
+              <>
+                Stack auto-merge on: will {detail.autoMerge.method} {prList(detail.autoMerge.stack!)} together when every one&apos;s {detail.mergeableState === "dirty" ? "conflicts are resolved and " : ""}checks and reviews pass
+                {detail.autoMerge.heldBy ? ` (turned on from #${detail.autoMerge.heldBy})` : ""}
+              </>
+            ) : (
+              <>Auto-merge on: will {detail.autoMerge.method} when {detail.mergeableState === "dirty" ? "the conflicts are resolved and " : ""}checks and reviews pass</>
+            )}
             {detail.autoMerge.enabledBy && ` (by @${detail.autoMerge.enabledBy})`}
           </span>
           <Button size="sm" disabled={busy} onClick={() => run(() => actions.autoMerge(false))}>
@@ -1488,6 +1514,12 @@ function ChecksList({ checks, row, busy, onRerun }: { checks: CheckRun[]; row: s
       )}
     </div>
   );
+}
+
+/** "#1", "#1 and #2", "#1, #2 and #3". */
+export function prList(numbers: number[]): string {
+  const names = numbers.map((n) => `#${n}`);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
 }
 
 function formatDuration(seconds: number): string {

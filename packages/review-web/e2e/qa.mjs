@@ -1949,6 +1949,56 @@ await check("merge when ready: the inbox marks PRs with it on", async () => {
   await shot("inbox auto-merge badge");
   await setState("reset=1");
 });
+await check("merge stack when ready: in a GitHub stack, for the PR and every one below it, shown on each, and cancelled from any", async () => {
+  await setState("reset=1");
+  // #124 is fifth in GitHub stack 140 (#120 → #127); #123 below it waits on changes.
+  await open("#/pr/124");
+  await detailReady();
+  const card = page.locator("[data-status-card]");
+  const offer = card.getByRole("button", { name: "Merge stack when ready" });
+  await offer.waitFor();
+  const covers = (await card.locator("[data-auto-merge-covers]").innerText()).replace(/\s+/g, " ");
+  expect(covers === "Merges #120, #121, #122, #123 and #124 together, once all are ready", covers);
+  expect((await card.getByRole("button", { name: "Merge when ready" }).count()) === 0, "not offered for the PR alone");
+  await shot("merge stack when ready offered");
+  await offer.click();
+  await toast("Auto-merge on for the stack (#120, #121, #122, #123 and #124)");
+  const on = card.locator("[data-auto-merge-on]");
+  await on.waitFor();
+  const line = (await on.innerText()).replace(/\s+/g, " ");
+  expect(line.startsWith("Stack auto-merge on: will squash #120, #121, #122, #123 and #124 together when every one's checks and reviews pass (by @you)"), line);
+  expect(JSON.stringify(await lastCall("auto-merge")) === JSON.stringify({ type: "auto-merge", pr: 124, enabled: true }), JSON.stringify(await lastCall("auto-merge")));
+  await shot("merge stack when ready on");
+  // Still there after the page reads it again.
+  await page.reload();
+  await detailReady();
+  await on.waitFor();
+  // The inbox marks every PR it covers, and none above.
+  await open();
+  await page.locator('[data-row="pr-120"] [data-auto-merge]').waitFor();
+  const more = page.getByRole("button", { name: /more in this stack/ });
+  if (await more.count()) await more.first().click();
+  await page.locator('[data-row="pr-124"] [data-auto-merge]').waitFor();
+  const rows = await page.locator("[data-row]:has([data-auto-merge])").evaluateAll((els) => els.map((e) => e.getAttribute("data-row")).sort());
+  expect(JSON.stringify(rows) === JSON.stringify(["pr-120", "pr-121", "pr-122", "pr-123", "pr-124"]), `badges on ${rows.join(", ")}`);
+  // A PR it covers says where it's from, and cancels it for the whole stack.
+  await open("#/pr/121");
+  await detailReady();
+  await on.waitFor();
+  const covered = (await on.innerText()).replace(/\s+/g, " ");
+  expect(covered.includes("together when every one's checks and reviews pass (turned on from #124)"), covered);
+  expect((await card.getByRole("button", { name: /when ready/ }).count()) === 0, "not offered again where it's on");
+  await shot("merge stack when ready on, from a PR it covers");
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await toast("Auto-merge off for the stack (#120, #121, #122, #123 and #124)");
+  expect(JSON.stringify(await lastCall("auto-merge")) === JSON.stringify({ type: "auto-merge", pr: 121, enabled: false }), JSON.stringify(await lastCall("auto-merge")));
+  await on.waitFor({ state: "detached" });
+  await open("#/pr/124");
+  await detailReady();
+  await card.getByRole("button", { name: "Merge stack when ready" }).waitFor();
+  expect((await on.count()) === 0, "off for the PR it was turned on from too");
+  await setState("reset=1");
+});
 await check("merge when ready: shown, and can be cancelled, where the card has no merge option", async () => {
   // #122 is built on other open PRs (only the stack could be merged); #112 is your draft (it shows "Ready for review").
   // (Neither is offered "Merge when ready": not into main, a draft. But if it's on, it shows and cancels.)

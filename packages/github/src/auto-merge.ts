@@ -39,24 +39,39 @@ function autoMergeError(error: unknown): unknown {
   if (/(clean|unstable|has.?hooks) status/i.test(message)) {
     return new PileGitHubError("ALREADY_CLEAN", "It can be merged now", undefined, { cause: error });
   }
+  // The same for a stack (seen live): every PR it would cover can be merged now.
+  if (/not needed because all requested pull requests are already mergeable/i.test(message)) {
+    return new PileGitHubError("ALREADY_CLEAN", "The stack can be merged now", undefined, { cause: error });
+  }
   // Seen when the last required check had just passed: GitHub was merging it already.
   // (Turning off what's already off isn't refused: GitHub answers with it off.)
   if (/(can.?t|cannot|could not) disable auto.?merge/i.test(message)) {
     return new PileGitHubError("CANT_DISABLE", "GitHub wouldn't turn it off (it may be merging the PR right now)", undefined, { cause: error });
   }
+  // Seen live when two changes to one stack's auto-merge come close together.
+  if (/another stack operation is in progress/i.test(message)) {
+    return new PileGitHubError("STACK_BUSY", "GitHub is still busy with another change to this stack: try again in a moment", undefined, { cause: error });
+  }
   if ((error as { errors?: unknown }).errors) return new PileGitHubError("AUTO_MERGE_FAILED", message, undefined, { cause: error });
   return error;
 }
 
-/** Turns on "merge when ready": GitHub merges the PR once its checks and reviews pass. Says how it stands. */
-export async function enableAutoMerge(octokit: Octokit, prNodeId: string, method: AutoMergeMethod): Promise<AutoMergeRequest | null> {
+/**
+ * Turns on "merge when ready": GitHub merges the PR once its checks and reviews pass. Says how it stands.
+ *
+ * `stack`: the PR is in a native GitHub stack. GitHub refuses plain auto-merge there ("Auto-merge
+ * is not supported for stacked pull requests"); with `includeStack` it turns it on for the PR and
+ * every open PR below it, merged together once all are ready. A stack has one such request, held
+ * by the topmost PR it covers: turned on higher up, it moves there; lower down, nothing changes.
+ */
+export async function enableAutoMerge(octokit: Octokit, prNodeId: string, method: AutoMergeMethod, { stack = false }: { stack?: boolean } = {}): Promise<AutoMergeRequest | null> {
   try {
     const data = await withGraphQL("Turning on auto-merge", () =>
       octokit.graphql<{ enablePullRequestAutoMerge?: Answer | null }>(
-        `mutation($id: ID!, $mergeMethod: PullRequestMergeMethod!) {
-          enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $mergeMethod }) { ${REQUEST} }
+        `mutation($id: ID!, $mergeMethod: PullRequestMergeMethod!${stack ? ", $includeStack: Boolean" : ""}) {
+          enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $mergeMethod${stack ? ", includeStack: $includeStack" : ""} }) { ${REQUEST} }
         }`,
-        { id: prNodeId, mergeMethod: method.toUpperCase() },
+        { id: prNodeId, mergeMethod: method.toUpperCase(), ...(stack && { includeStack: true }) },
       ),
     );
     return requestOf(data.enablePullRequestAutoMerge);
@@ -65,13 +80,19 @@ export async function enableAutoMerge(octokit: Octokit, prNodeId: string, method
   }
 }
 
-/** Turns auto-merge off again. Says how it stands (null: off). */
-export async function disableAutoMerge(octokit: Octokit, prNodeId: string): Promise<AutoMergeRequest | null> {
+/**
+ * Turns auto-merge off again. Says how it stands (null: off).
+ *
+ * `stack`: the PR is in a native GitHub stack: turns off the stack's request covering it, held
+ * by this PR or one above, for every PR it covers. (Without it, GitHub turns off only a request
+ * this PR itself holds, and answers "off" either way: from a PR it covers, it stays on.)
+ */
+export async function disableAutoMerge(octokit: Octokit, prNodeId: string, { stack = false }: { stack?: boolean } = {}): Promise<AutoMergeRequest | null> {
   try {
     const data = await withGraphQL("Turning off auto-merge", () =>
       octokit.graphql<{ disablePullRequestAutoMerge?: Answer | null }>(
-        `mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { ${REQUEST} } }`,
-        { id: prNodeId },
+        `mutation($id: ID!${stack ? ", $includeStack: Boolean" : ""}) { disablePullRequestAutoMerge(input: { pullRequestId: $id${stack ? ", includeStack: $includeStack" : ""} }) { ${REQUEST} } }`,
+        { id: prNodeId, ...(stack && { includeStack: true }) },
       ),
     );
     return requestOf(data.disablePullRequestAutoMerge);

@@ -111,6 +111,6 @@ export const api = {
   setPreferences: (change: Preferences) => request<Preferences>("PATCH", "/preferences", change),
   update: (number: number, change: PRUpdate) => request<Detail>("PATCH", `/pr/${number}`, change),
   merge: (number: number, merge: MergeRequest) => request<MergeResult>("POST", `/pr/${number}/merge`, merge),
-  autoMerge: (number: number, enabled: boolean) => request<{ autoMerge: AutoMerge | null }>("POST", `/pr/${number}/auto-merge`, { enabled }),
+  autoMerge: (number: number, enabled: boolean) => request<{ autoMerge: AutoMerge | null; prs?: number[] }>("POST", `/pr/${number}/auto-merge`, { enabled }),
   rerun: (number: number, rerun: RerunRequest) => request<Detail>("POST", `/pr/${number}/checks/rerun`, rerun),
 };

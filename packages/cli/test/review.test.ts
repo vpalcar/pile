@@ -980,6 +980,100 @@ describe("auto-merge", () => {
     expect((await service.search("PR 1")).find((i) => i.ref.kind === "pr" && i.ref.number === 1)?.autoMerge).toBe(true);
   });
 
+  describe("in a GitHub stack", () => {
+    // GitHub stack #1 → #2 → #3, all yours; #1's required check is still running.
+    const stackSetup = async () => {
+      const fake = fakeGitHub({ prs: 12, nativeStacks: [[1, 2, 3]], required: ["test"] });
+      fake.prs[1].author = fake.prs[2].author = "me";
+      const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+      const page = async (number: number) => (service.invalidate({ kind: "pr", number }), service.detail({ kind: "pr", number }));
+      const rows = async () => {
+        const items = (await service.inbox({ fresh: true })).groups.flatMap((g) => g.items);
+        return [1, 2, 3].map((n) => !!items.find((i) => i.ref.kind === "pr" && i.ref.number === n)?.autoMerge);
+      };
+      return { fake, service, page, rows };
+    };
+
+    it("is offered for the stack up to the PR, not refused for being based on the PR below", async () => {
+      const { page } = await stackSetup();
+      expect((await page(1)).merge!.auto).toEqual({ possible: true, stack: [1] });
+      expect((await page(2)).merge!.auto).toEqual({ possible: true, stack: [1, 2] });
+      expect((await page(3)).merge!.auto).toEqual({ possible: true, stack: [1, 2, 3] });
+    });
+
+    it("turns on for the PR and every one below it, shown on each of their pages and rows, and off from any of them", async () => {
+      const { fake, service, page, rows } = await stackSetup();
+      expect((await page(1)).autoMerge).toBeNull();
+      // (GitHub refuses it for a stacked PR unless it's for the stack: the fake does too.)
+      const on = await service.setAutoMerge(2, true);
+      // #1's page, read before, is read again: it's covered now.
+      expect((await service.detail({ kind: "pr", number: 1 })).autoMerge).toMatchObject({ heldBy: 2 });
+      expect(on).toMatchObject({ autoMerge: { method: "squash", enabledBy: "me", stack: [1, 2] }, prs: [1, 2] });
+      expect(fake.prs.slice(0, 3).map((p) => !!p.autoMerge)).toEqual([false, true, false]);
+      expect((await page(2)).autoMerge).toMatchObject({ method: "squash", enabledBy: "me", stack: [1, 2] });
+      expect((await page(2)).autoMerge!.heldBy).toBeUndefined();
+      // #1 has none of its own on GitHub: #2's covers it.
+      expect((await page(1)).autoMerge).toMatchObject({ stack: [1, 2], heldBy: 2 });
+      expect((await page(3)).autoMerge).toBeNull();
+      expect(await rows()).toEqual([true, true, false]);
+      // Turning it on from #1 would change nothing on GitHub (and it would answer "none").
+      await expect(service.setAutoMerge(1, true)).rejects.toMatchObject({ status: 409, code: "AUTO_MERGE_ON" });
+
+      // Cancelled from #1, the PR it covers: off for the stack.
+      expect(await service.setAutoMerge(1, false)).toEqual({ autoMerge: null, prs: [1, 2] });
+      expect(fake.prs[1].autoMerge).toBeNull();
+      expect((await page(1)).autoMerge).toBeNull();
+      expect((await page(2)).autoMerge).toBeNull();
+      expect(await rows()).toEqual([false, false, false]);
+    });
+
+    it("moves up when turned on from a PR higher up, covering the whole stack", async () => {
+      const { fake, service, page, rows } = await stackSetup();
+      await service.setAutoMerge(2, true);
+      expect((await service.setAutoMerge(3, true)).autoMerge).toMatchObject({ stack: [1, 2, 3] });
+      expect(fake.prs.slice(0, 3).map((p) => !!p.autoMerge)).toEqual([false, false, true]);
+      expect((await page(1)).autoMerge).toMatchObject({ stack: [1, 2, 3], heldBy: 3 });
+      expect((await page(2)).autoMerge).toMatchObject({ stack: [1, 2, 3], heldBy: 3 });
+      expect(await rows()).toEqual([true, true, true]);
+      await service.setAutoMerge(3, false);
+      expect(fake.prs[2].autoMerge).toBeNull();
+      expect(await rows()).toEqual([false, false, false]);
+    });
+
+    it("shows one turned on elsewhere on the PRs it covers, in the inbox before any page is read", async () => {
+      const { fake, service, page, rows } = await stackSetup();
+      // (No pages read in the background, which would find the stack too.)
+      (service as unknown as { warmedOnce: boolean }).warmedOnce = true;
+      expect(await rows()).toEqual([false, false, false]);
+      fake.prs[1].autoMerge = { method: "MERGE", by: "dev1", at: "2026-11-01T00:00:00Z" };
+      later(SEARCH_LAG_MS);
+      service.refreshAll();
+      expect(await rows()).toEqual([true, true, false]);
+      expect((await page(1)).autoMerge).toMatchObject({ stack: [1, 2], heldBy: 2 });
+      expect((await page(2)).autoMerge).toMatchObject({ method: "merge", enabledBy: "dev1", stack: [1, 2] });
+    });
+
+    it("stays on, held by the PR above, when GitHub won't turn it off from a PR it covers", async () => {
+      const { fake, service, page } = await stackSetup();
+      fake.prs[1].autoMerge = { method: "SQUASH", by: "dev1", at: "2026-11-01T00:00:00Z" };
+      expect((await page(1)).autoMerge).toMatchObject({ stack: [1, 2], heldBy: 2 });
+      const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;
+      const real = octokit.graphql as (q: string, v: Record<string, unknown>) => Promise<unknown>;
+      const message = "Can't disable auto-merge for this pull request.";
+      octokit.graphql = Object.assign((q: string, v: Record<string, unknown>) => (q.includes("disablePullRequestAutoMerge") ? Promise.reject(Object.assign(new Error(message), { errors: [{ message }] })) : real(q, v)), real);
+      await expect(service.setAutoMerge(1, false)).rejects.toMatchObject({ code: "CANT_DISABLE" });
+      expect((await page(1)).autoMerge).toMatchObject({ stack: [1, 2], heldBy: 2 });
+      expect((await page(2)).autoMerge).toMatchObject({ enabledBy: "dev1", stack: [1, 2] });
+    });
+
+    it("isn't offered once every PR it would cover can be merged now", async () => {
+      const { fake, page } = await stackSetup();
+      fake.prs[0].checks = fake.prs[0].checks.map((c) => ({ ...c, status: "completed" as const, conclusion: "success" }));
+      expect((await page(2)).merge!.auto).toEqual({ possible: false, reason: "The stack can be merged now" });
+      expect((await page(1)).merge!.auto).toEqual({ possible: false, reason: "It can be merged now" });
+    });
+  });
+
   it("dates a page read over REST from after the GraphQL attempt that failed", async () => {
     const { service } = await setup();
     const octokit = (service as unknown as { octokit: { graphql: unknown } }).octokit;

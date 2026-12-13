@@ -155,6 +155,8 @@ export interface StackEntry {
   reviewDecision: InboxItem["reviewDecision"];
   /** The entry's own checks, so the stack shows real statuses without the inbox. */
   checks?: ChecksSummary | null;
+  /** Its auto-merge is on (in a GitHub stack, it covers the entries below it too). Not set for the page's own PR. */
+  autoMerge?: boolean;
   /** Why pile wouldn't merge this entry now (empty when nothing blocks it). */
   blockers?: string[];
   /** Worth knowing before a merge, without blocking it (optional checks failing). */
@@ -279,6 +281,10 @@ export interface AutoMerge {
   method: "merge" | "squash" | "rebase";
   enabledBy: string | null;
   enabledAt: string | null;
+  /** In a GitHub stack: the PRs it merges together once all are ready, bottom first (this one among them). */
+  stack?: number[];
+  /** In a GitHub stack: the PR above this one it was turned on from (GitHub keeps it there). */
+  heldBy?: number;
 }
 
 export interface MergeInfo {
@@ -292,7 +298,13 @@ export interface MergeInfo {
    * clean PR). explain: the reason is worth showing on the page (the repository doesn't
    * allow it, or GraphQL, which turns it on, isn't answering), not one the page says already.
    */
-  auto: { possible: boolean; reason?: string; explain?: boolean };
+  auto: {
+    possible: boolean;
+    reason?: string;
+    explain?: boolean;
+    /** In a GitHub stack, where GitHub takes it only for the stack: the PRs it would merge together, bottom first (this one last). */
+    stack?: number[];
+  };
 }
 
 export interface MergeRequest {

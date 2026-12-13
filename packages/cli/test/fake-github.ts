@@ -209,6 +209,13 @@ export function fakeGitHub(options: {
         : "CLEAN");
   /** GitHub refuses auto-merge for these: nothing is left to wait for. */
   const mergeableNow = (p: FakePR) => ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(mergeState(p));
+  /** A PR's native stack, bottom first (as recorded live: tmp/live/amstack). */
+  const lineOf = (p: FakePR) => (options.nativeStacks ?? []).find((numbers) => numbers.includes(p.number))?.map((n) => live[n - 1]) ?? null;
+  /** The PRs a stack auto-merge from `p` would cover: it and every one below it. */
+  const coveredBy = (p: FakePR) => {
+    const line = lineOf(p);
+    return line ? line.slice(0, line.indexOf(p) + 1) : [p];
+  };
 
   const graphql = (query: string, variables: Record<string, unknown>) => {
     points--;
@@ -216,14 +223,31 @@ export function fakeGitHub(options: {
       const p = live.find((x) => `PR_${x.number}` === variables.id);
       const fail = (message: string) => ({ data: null, errors: [{ type: "UNPROCESSABLE", message }] });
       if (!p) return fail("Could not resolve to a node with the global id");
+      // In a native stack, GitHub keeps one request per stack, on the topmost PR it covers:
+      // it covers that PR and every one below it. (As answered live: see tmp/live/amstack.)
+      const line = lineOf(p);
+      const includeStack = variables.includeStack === true;
+      const at = line?.indexOf(p) ?? -1;
+      // The PR holding the request covering this one: it, or one above.
+      const holder = line?.slice(at).find((x) => x.autoMerge);
       if (query.includes("disablePullRequestAutoMerge")) {
-        p.autoMerge = null;
+        // (Without includeStack, only a request this PR holds; from a covered PR, nothing,
+        // answered as off all the same.)
+        if (line && includeStack) {
+          if (holder) holder.autoMerge = null;
+        } else p.autoMerge = null;
       } else {
         if (!allowAutoMerge) return fail("Pull request Auto merge is not allowed for this repository");
+        if (line && !includeStack) return fail("Auto-merge is not supported for stacked pull requests.");
         if (p.draft) return fail("Pull request Pull request is a draft");
         if (p.autoMergeDenied) return fail("Viewer does not have permission to enable auto-merge");
-        if (mergeableNow(p)) return fail(`Pull request is in ${mergeState(p).toLowerCase()} status`);
-        p.autoMerge = { method: String(variables.mergeMethod) as "MERGE", by: viewer, at: new Date().toISOString() };
+        if (line && coveredBy(p).every(mergeableNow)) return fail("Auto-merge is not needed because all requested pull requests are already mergeable");
+        if (!line && mergeableNow(p)) return fail(`Pull request is in ${mergeState(p).toLowerCase()} status`);
+        // (Already covered from above: left as it is.)
+        if (!line || !holder || holder === p) {
+          for (const x of coveredBy(p)) x.autoMerge = null;
+          p.autoMerge = { method: String(variables.mergeMethod) as "MERGE", by: viewer, at: new Date().toISOString() };
+        }
       }
       // (Not an update of the PR: GitHub leaves its updatedAt alone.)
       return { data: { rateLimit: { cost: 1, remaining: points, limit: 5000, resetAt: "2033-05-18T03:33:20Z" }, [query.includes("disable") ? "disablePullRequestAutoMerge" : "enablePullRequestAutoMerge"]: { pullRequest: { autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge.at, mergeMethod: p.autoMerge.method, enabledBy: { login: p.autoMerge.by } } : null } } } };
@@ -292,7 +316,7 @@ export function fakeGitHub(options: {
             bodyHTML: "",
             mergeable: mergeState(p) === "DIRTY" ? "CONFLICTING" : "MERGEABLE",
             // As GitHub answers it: false while it's on, as well as where it would refuse.
-            viewerCanEnableAutoMerge: allowAutoMerge && !p.draft && !p.autoMerge && !p.autoMergeDenied && !mergeableNow(p),
+            viewerCanEnableAutoMerge: allowAutoMerge && !p.draft && !p.autoMerge && !p.autoMergeDenied && !coveredBy(p).every(mergeableNow),
             reviewDecision: p.reviewRequired ? "REVIEW_REQUIRED" : (p.decision ?? null),
             labels: { nodes: [] },
             assignees: { nodes: [] },

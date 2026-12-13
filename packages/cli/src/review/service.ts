@@ -130,6 +130,10 @@ export class ReviewService {
   private openPRs: { at: number; readAt: number; prs: Promise<ListedPR[]> } | null = null;
   /** Others' PRs found around a PR page's stack, outside the inbox's searches. */
   private stackExtras = new Map<number, ListedPR>();
+  /** When each of those was read (their auto-merge may be from then). */
+  private extrasReadAt = new Map<number, ReadTime>();
+  /** Each PR's GitHub stack, as last read: its PRs, bottom first (an auto-merge covers those below it). */
+  private nativeLines = new Map<number, number[]>();
   /** Open PRs based on a branch (`c:branch`) or with it as head (`p:branch`), as last asked. */
   private stackLinks = new Map<string, { at: number; prs: ListedPR[] }>();
   private attachmentStore: AttachmentStore | null = null;
@@ -487,6 +491,7 @@ export class ReviewService {
     this.inboxFailedAt = -Infinity;
     this.stackLinks.clear();
     this.stackExtras.clear();
+    this.extrasReadAt.clear();
     for (const key of [...this.memo.keys()]) if (key.startsWith("prs/") || key.startsWith("native-stack/") || key.startsWith("required/") || key === "repo-auto-merge") this.forget(key);
   }
 
@@ -622,9 +627,17 @@ export class ReviewService {
       const { autoMerge: _, ...rest } = item;
       return { ...rest, state: prState(pr), ...(autoMerge ? { autoMerge: true } : {}) };
     };
+    const groups = inbox.groups.map((g) => ({ ...g, items: g.items.map(now).filter((i) => i.state === "open" || i.state === "draft" || i.state === "local") }));
+    // In a GitHub stack, a PR's auto-merge covers every PR below it (see stackAutoMerge):
+    // those are on too. (Where the inbox has the PR holding it.)
+    const on = new Set(groups.flatMap((g) => g.items.flatMap((i) => (i.ref.kind === "pr" && i.autoMerge ? [i.ref.number] : []))));
+    const covered = (number: number) => {
+      const line = this.nativeLines.get(number);
+      return !!line && line.slice(line.indexOf(number) + 1).some((n) => on.has(n));
+    };
     return {
       ...inbox,
-      groups: inbox.groups.map((g) => ({ ...g, items: g.items.map(now).filter((i) => i.state === "open" || i.state === "draft" || i.state === "local") })),
+      groups: groups.map((g) => ({ ...g, items: g.items.map((i) => (i.ref.kind === "pr" && !i.autoMerge && covered(i.ref.number) ? { ...i, autoMerge: true } : i)) })),
     };
   }
 
@@ -730,6 +743,11 @@ export class ReviewService {
     const positions = chainPositions(prs.map((pr) => ({ head: pr.head.ref, base: pr.base.ref })));
     for (const item of prItems) {
       item.stack ??= positions.get(item.branch) ?? null;
+    }
+    // A PR off the trunk with auto-merge on may be in a GitHub stack, where it covers the
+    // PRs below it (see current()): which stack, asked once a minute at most per PR.
+    if (enriching && this.octokit) {
+      await Promise.all(prs.filter((pr) => pr.auto_merge && pr.base.ref !== defaultBranch && !fromFork(pr)).map((pr) => this.nativeStackFor(pr.number).catch(() => null)));
     }
 
     // Tracked branches without an open PR are local work.
@@ -1020,7 +1038,7 @@ export class ReviewService {
     // Auto-merge as the page read it, judged as it is now rather than when it was read
     // (our own change since, or a newer read: see AutoMergeSeen).
     const read = this.autoMergeReads.get(detail);
-    if (ref.kind === "pr" && read !== undefined) detail = { ...detail, autoMerge: this.autoMergeShown(ref.number, read, detail.merge?.method) };
+    if (ref.kind === "pr" && read !== undefined) detail = { ...detail, autoMerge: stackAutoMerge(detail.nativeStack ? detail.stack : null, this.autoMergeShown(ref.number, read, detail.merge?.method), detail.merge?.method) };
     // An older answer while a fresh one is read: the app asks again in a moment. (PR pages
     // only: a branch page is re-read every few seconds anyway. Not while quota is low.)
     return ref.kind === "pr" && this.refreshing.has(key) && !this.lowOnQuota() ? { ...detail, refreshing: true } : detail;
@@ -1202,7 +1220,7 @@ export class ReviewService {
         edit: pr.viewer_can_update ?? (!!viewer && viewer.login === pr.user?.login),
       },
       merge,
-      autoMerge: autoMergeRead ? this.autoMergeShown(number, autoMergeRead, merge?.method) : null,
+      autoMerge: autoMergeRead ? stackAutoMerge(pr.stack ? stack : null, this.autoMergeShown(number, autoMergeRead, merge?.method), merge?.method) : null,
     };
     if (autoMergeRead) this.autoMergeReads.set(built, autoMergeRead);
     return built;
@@ -1217,7 +1235,11 @@ export class ReviewService {
     if (entries.length === 0) return entries;
     const octokit = this.octokit!;
     const repo = this.repo!;
+    // (When the shared list was asked for: its auto-merge may be from then. See AutoMergeSeen.)
+    const listAsked = this.openPRs?.readAt ?? Date.now();
     const [open, viewer] = await Promise.all([this.listOpenPRs(), this.viewer()]);
+    const listAnswered = Date.now();
+    const fromList = new Set(open.map((p) => p.number));
     const byNumber = new Map([...this.stackExtras, ...open.map((p) => [p.number, p] as const)] as Array<[number, ListedPR | FullPR]>);
     byNumber.set(pr.number, pr);
     // A native stack lists its PRs by number; any outside the inbox (others' PRs, or ones
@@ -1258,7 +1280,7 @@ export class ReviewService {
       mergeableState: null,
       reviewRequired: needsApproval(listed, decision),
     });
-    return mapLimit(entries, 4, async (entry) => {
+    const judged = await mapLimit(entries, 4, async (entry) => {
       const found = entry.ref.kind === "pr" ? byNumber.get(entry.ref.number) : undefined;
       const listed = found && this.writes.apply(found);
       // (Not found: perhaps a lookup has just shown it merged; the overlay knows.)
@@ -1298,25 +1320,43 @@ export class ReviewService {
       const unread = !!checks && !checks.complete && !native && rulesRead?.size !== 0 ? [unreadReason(checks.denied)] : [];
       return { ...entry, checks: summary, reviewDecision: decision, blockers: [...blockingReasons(signals).map((r) => r.message), ...unread], warnings: mergeWarnings(signals) };
     });
+    if (!native) return judged;
+    // In a GitHub stack, an entry's auto-merge covers every open entry below it (see
+    // stackAutoMerge): each one's as read with the list it came from, as it is now. (This
+    // PR's own is the page's.)
+    return judged.map((entry) => {
+      if (entry.ref.kind !== "pr" || entry.ref.number === pr.number || (entry.state !== "open" && entry.state !== "draft")) return entry;
+      const listed = byNumber.get(entry.ref.number);
+      if (!listed) return entry;
+      const at = fromList.has(listed.number) ? { asked: listAsked, answered: listAnswered } : (this.extrasReadAt.get(listed.number) ?? { asked: 0, answered: 0 });
+      return this.autoMerges.apply(listed.number, listed.auto_merge ? true : null, at, SEARCH_LAG_MS) ? { ...entry, autoMerge: true } : entry;
+    });
   }
 
   /** Open PRs by number (cached for a minute): GraphQL with reviews and check counts, else REST. */
   private openPRsByNumber(numbers: number[]): Promise<ListedPR[]> {
     return this.cached(`prs/${numbers.join(",")}`, STACK_LINKS_MS, async () => {
+      // (When they were asked for: their auto-merge may be from then. See AutoMergeSeen.)
+      const asked = Date.now();
+      const read = (prs: ListedPR[]) => {
+        const at = { asked, answered: Date.now() };
+        for (const p of prs) this.extrasReadAt.set(p.number, at);
+        return prs;
+      };
       if (this.graphql()) {
         const found = await prsByNumberGraphQL(this.octokit!, this.repo!, numbers).catch(() => null);
         if (found) {
           // Merged or closed ones teach the overlay (other reads may still say open), then drop out.
-          return this.writes.open(
+          return read(this.writes.open(
             found.nodes.map((n) => {
               this.stackNodes.set(n.number, n);
               return listedFromNode(n, found.defaultBranch ?? "main") as unknown as ListedPR;
             }),
-          );
+          ));
         }
       }
       const prs = await Promise.all(numbers.map((n) => this.octokit!.pulls.get({ ...this.repo!, pull_number: n }).then((r) => r.data as unknown as ListedPR, () => null)));
-      return this.writes.open(prs.filter((p): p is ListedPR => !!p));
+      return read(this.writes.open(prs.filter((p): p is ListedPR => !!p)));
     });
   }
 
@@ -1348,12 +1388,25 @@ export class ReviewService {
     );
   }
 
+  /** A GitHub stack's PRs, bottom first, as just read: each of them is in it. */
+  private learnLine(line: number[]): void {
+    for (const n of line) {
+      this.nativeLines.delete(n); // (re-inserted: the oldest go first)
+      this.nativeLines.set(n, line);
+    }
+    while (this.nativeLines.size > 2000) this.nativeLines.delete(this.nativeLines.keys().next().value!);
+  }
+
   /** The open native GitHub stack a PR is in, if any; null too where stacks aren't available. */
   private nativeStackFor(number: number): Promise<{ number: number; position: number; size: number } | null> {
     return this.cached(`native-stack/${number}`, STACK_LINKS_MS, async () => {
       const { data } = await this.octokit!.request("GET /repos/{owner}/{repo}/stacks", { ...this.repo!, pull_request: number }).catch(() => ({ data: [] }));
       const stack = (data as Array<{ number: number; open: boolean; pull_requests: Array<{ number: number }> }>).find((s) => s.open);
-      if (!stack) return null;
+      if (!stack) {
+        this.nativeLines.delete(number);
+        return null;
+      }
+      this.learnLine(stack.pull_requests.map((p) => p.number));
       return { number: stack.number, position: stack.pull_requests.findIndex((p) => p.number === number) + 1, size: stack.pull_requests.length };
     });
   }
@@ -1373,6 +1426,7 @@ export class ReviewService {
         stack_number: pr.stack.number,
       });
       const entries = (data as { pull_requests: Array<{ number: number; title?: string; state: string; draft?: boolean; merged_at: string | null; head: { ref: string } }> }).pull_requests;
+      this.learnLine(entries.map((e) => e.number));
       const open = await this.listOpenPRs();
       const titles = new Map(open.map((p) => [p.number, p.title]));
       // The bottom's own base (a release branch, say: its rules are the ones that apply);
@@ -1666,7 +1720,7 @@ export class ReviewService {
       // (Merged on its own only into the default branch: never into a feature branch left
       // behind, whatever rules its checks were judged by.)
       single: { possible: pr.base.ref === pr.base.repo.default_branch, blockers: own, warnings: ownWarnings },
-      auto: await this.autoMergeOption(pr),
+      auto: await this.autoMergeOption(pr, trunk, below, [...below.flatMap((e) => e.blockers ?? []), ...own]),
       stack:
         below.length > 0
           ? {
@@ -1694,13 +1748,21 @@ export class ReviewService {
    * out yet: offered. Over GraphQL, GitHub also says whether it would take it from this
    * viewer, which settles the rest (permissions, say).
    */
-  private async autoMergeOption(pr: FullPR): Promise<MergeInfo["auto"]> {
+  private async autoMergeOption(pr: FullPR, trunk: string, below: StackEntry[], stackBlockers: string[]): Promise<MergeInfo["auto"]> {
     if (pr.draft) return { possible: false, reason: "PR is still a draft" };
+    // In a GitHub stack, GitHub merges this PR together with every open one below it, into
+    // the branch the stack lands on: it takes auto-merge only for all of them at once.
+    const stack = pr.stack ? [...below.map((e) => (e.ref as { number: number }).number), pr.number] : null;
     // Only into the trunk: another base may be the leftover branch of a PR already merged,
-    // and GitHub would merge into that dead branch.
-    if (pr.base.ref !== pr.base.repo.default_branch) return { possible: false, reason: `Based on ${pr.base.ref}, not ${pr.base.repo.default_branch}` };
+    // and GitHub would merge into that dead branch. (A GitHub stack's PRs land where it does.)
+    const into = stack ? trunk : pr.base.ref;
+    if (into !== pr.base.repo.default_branch) return { possible: false, reason: stack ? `The stack lands on ${into}, not ${pr.base.repo.default_branch}` : `Based on ${pr.base.ref}, not ${pr.base.repo.default_branch}` };
     const state = pr.mergeable_state;
-    if (state === "clean" || state === "unstable" || state === "has_hooks") return { possible: false, reason: "It can be merged now" };
+    // (In a stack, this PR's own state says nothing of those below: GitHub refuses only when
+    // every one of them can be merged now.)
+    const now = state === "clean" || state === "unstable" || state === "has_hooks";
+    if (now && (!stack || stack.length === 1)) return { possible: false, reason: "It can be merged now" };
+    if (now && stackBlockers.length === 0) return { possible: false, reason: "The stack can be merged now" };
     if (!(await this.autoMergeAllowed(pr))) return { possible: false, reason: AUTO_MERGE_OFF, explain: true };
     // Turning it on is a GraphQL mutation: not where GraphQL is blocked. (One that failed
     // for a moment may well work: it's offered, and says why if it doesn't.)
@@ -1709,7 +1771,7 @@ export class ReviewService {
     // may be from before our own cancel), while it's still working out the merge state, or
     // on a read from before the PR was marked ready (still a draft to GitHub).
     if (!pr.auto_merge && state !== "unknown" && state !== "draft" && pr.viewer_can_enable_auto_merge === false) return { possible: false, reason: "GitHub won't turn on merge when ready for this PR right now", explain: true };
-    return { possible: true };
+    return stack ? { possible: true, stack } : { possible: true };
   }
 
   /** The repository's "Allow auto-merge" setting (GraphQL gives it with the PR; REST asks once and keeps it). */
@@ -1734,27 +1796,42 @@ export class ReviewService {
   /** GraphQL's mutations take a PR's node id; every PR read has it. */
   private nodeIds = new Map<number, string>();
 
-  /** Turns "merge when ready" on or off for a PR; says how it stands, as GitHub's own answer. */
-  async setAutoMerge(number: number, enabled: boolean): Promise<{ autoMerge: AutoMerge | null }> {
+  /**
+   * Turns "merge when ready" on or off for a PR; says how it stands, as GitHub's own answer,
+   * and which PRs that changed (in a GitHub stack, every one the request covers).
+   */
+  async setAutoMerge(number: number, enabled: boolean): Promise<{ autoMerge: AutoMerge | null; prs: number[] }> {
     this.requireGitHub();
     // One read, to know it's offered now (and the PR's node id).
     this.invalidate({ kind: "pr", number });
     const detail = await this.detail({ kind: "pr", number });
     if (!detail.merge) throw new ReviewError(400, "NOT_OPEN", `#${number} isn't open`);
+    // In a GitHub stack, a request from a PR above already covers this one: GitHub would leave
+    // it as it is, and answer that this PR has none.
+    if (enabled && detail.autoMerge?.heldBy) {
+      throw new ReviewError(409, "AUTO_MERGE_ON", `Already on: #${detail.autoMerge.heldBy} merges the stack up to it, this PR included, once all are ready`);
+    }
     if (enabled && !detail.merge.auto.possible) {
       throw new ReviewError(409, "AUTO_MERGE_UNAVAILABLE", detail.merge.auto.reason ?? "Auto-merge isn't possible for this PR");
     }
     const nodeId = this.nodeIds.get(number) ?? (await this.getPR(number)).node_id;
+    // A GitHub stack's PRs take it only for the stack (see enableAutoMerge): turned on, for
+    // this PR and every open one below it; turned off, the request covering this PR, from
+    // whichever PR holds it.
+    const native = detail.nativeStack !== null;
+    const holder = detail.autoMerge?.heldBy ?? number;
+    // (The PRs it covers: when on, the one holding it among them.)
+    const covered = enabled ? (detail.merge.auto.stack ?? [number]) : (detail.autoMerge?.stack ?? [number]);
     let request;
     try {
-      request = enabled ? await enableAutoMerge(this.octokit!, nodeId, detail.merge.method) : await disableAutoMerge(this.octokit!, nodeId);
+      request = enabled ? await enableAutoMerge(this.octokit!, nodeId, detail.merge.method, { stack: native }) : await disableAutoMerge(this.octokit!, nodeId, { stack: native });
     } catch (error) {
       // GitHub knew better than our read (it can be merged now, say): the page reads it anew.
       // Our own earlier change stands over lagging reads, unless the refusal says otherwise:
       // "can't disable" means it's on (turning off what's off isn't refused), so an earlier
       // cancel of ours is out of date (someone turned it on again).
       const code = error instanceof PileGitHubError ? error.code : null;
-      if (code === "CANT_DISABLE") this.autoMerges.ours(number, true);
+      if (code === "CANT_DISABLE") this.autoMerges.ours(holder, true);
       // The mutation found GraphQL blocked (REST-only reads never tried it): stop offering it
       // for a while, without touching how pages are read.
       if (code === "GRAPHQL_UNAVAILABLE") this.autoMergeBlockedUntil = Date.now() + GRAPHQL_RETRY_MS;
@@ -1763,9 +1840,13 @@ export class ReviewService {
     }
     const autoMerge = request && enabled ? request : null;
     this.autoMerges.ours(number, autoMerge);
-    // The next read of the page and inbox is made anew (and corrected by the above).
-    this.invalidate({ kind: "pr", number });
-    return { autoMerge };
+    // In a stack, the request is the stack's: turned on here, it moved here from any PR
+    // below that held it; turned off, it's gone from the PR that held it.
+    for (const n of covered) if (n !== number) this.autoMerges.ours(n, null);
+    // The next read of the page and inbox is made anew (and corrected by the above), and of
+    // every page of the stack it covers.
+    for (const n of new Set([number, ...covered])) this.invalidate({ kind: "pr", number: n });
+    return { autoMerge: autoMerge && native ? { ...autoMerge, stack: covered } : autoMerge, prs: native ? covered : [number] };
   }
 
   /**
@@ -2272,6 +2353,27 @@ function cleanGitHubError(error: unknown): unknown {
  */
 function autoMergeFlag(pr: { auto_merge?: unknown }): { autoMerge: true } | { autoMerge: undefined } {
   return pr.auto_merge ? { autoMerge: true } : { autoMerge: undefined };
+}
+
+/**
+ * A PR's auto-merge in a GitHub stack (`stack`: its entries, bottom first; null: not in one).
+ * There, one request covers the PR it was turned on from and every open PR below it, merged
+ * together once all are ready; GitHub keeps it on the topmost of them (see enableAutoMerge),
+ * and says nothing of it on the others. So a PR's own, with the PRs it covers; or, from a
+ * PR above, the one covering this PR.
+ */
+function stackAutoMerge(stack: StackEntry[] | null, own: AutoMerge | null, method: AutoMerge["method"] | undefined): AutoMerge | null {
+  if (!stack) return own;
+  const open = stack.filter((e) => e.ref.kind === "pr" && (e.state === "open" || e.state === "draft"));
+  const at = open.findIndex((e) => e.isCurrent);
+  if (at < 0) return own;
+  const upTo = (i: number) => open.slice(0, i + 1).map((e) => (e.ref as { number: number }).number);
+  if (own) return { ...own, stack: upTo(at) };
+  // (Only one at a time; were reads to lag a move up the stack, the topmost is the latest.)
+  let holder = -1;
+  for (let i = at + 1; i < open.length; i++) if (open[i].autoMerge) holder = i;
+  if (holder < 0) return null;
+  return { method: method ?? "squash", enabledBy: null, enabledAt: null, stack: upTo(holder), heldBy: (open[holder].ref as { number: number }).number };
 }
 
 /** Auto-merge as the PR read says it: REST `auto_merge`, or GraphQL's `autoMergeRequest` in the same shape. */
