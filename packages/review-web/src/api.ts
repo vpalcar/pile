@@ -388,4 +388,8 @@ export interface Draft {
   body: string;
   assets: DraftAsset[];
   updatedAt: string | null;
+  /** Which save this is ("" before the first): a save names the rev it follows (\`base\`) and is refused if another tab saved since. */
+  rev: string;
+  /** The ids the editor gave the last saves (newest last). */
+  saveIds?: string[];
 }

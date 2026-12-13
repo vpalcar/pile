@@ -8,6 +8,7 @@ import { fetchRequiredChecks, requiredSummary } from "../src/required-checks.js"
 import { syncStack } from "../src/stacks.js";
 import { readCommitChecks } from "../src/checks.js";
 import { disableAutoMerge, enableAutoMerge } from "../src/auto-merge.js";
+import { OfflineQueueProcessor } from "../src/queue.js";
 
 type Handler = (url: URL, init: RequestInit) => { status?: number; body: unknown } | undefined;
 
@@ -684,5 +685,121 @@ describe("merging at the head judged", () => {
     const prs = new PROperations(createGitHubClient({ token: "", owner: "o", repo: "r", octokit }));
     await prs.merge(7, "squash", "abc123");
     expect(bodies[0]).toMatchObject({ merge_method: "squash", sha: "abc123" });
+  });
+});
+
+describe("OfflineQueueProcessor: a queued create_pr", () => {
+  const op = (payload: Record<string, unknown>) => ({ operations: [{ id: "1", type: "create_pr" as const, payload, createdAt: "", retries: 0 }] });
+  const cache = { cachePR: () => {} } as never;
+
+  it("opens the PR and says which one it opened", async () => {
+    const created: unknown[] = [];
+    const prs = {
+      findByBranch: async () => null,
+      create: async (c: unknown) => (created.push(c), { number: 12, title: "T", body: "B" }),
+      requestReviewers: async () => {},
+    } as never;
+    const result = await new OfflineQueueProcessor({ prs, cache, maxRetries: 3 }).process(op({ branch: "a", title: "T", body: "B", base: "main" }) as never, () => {}, () => {});
+    expect(created).toHaveLength(1);
+    expect(result.results[0]).toMatchObject({ success: true, pr: { number: 12, title: "T", body: "B" } });
+  });
+
+  it("takes the PR already open for the branch (queued when GitHub couldn't be asked), instead of a second one", async () => {
+    const calls: unknown[] = [];
+    const open = { number: 7, title: "Existing", body: "theirs", base: { ref: "merged-parent" } };
+    const prs = {
+      findByBranch: async () => open,
+      create: async () => {
+        throw new Error("A pull request already exists");
+      },
+      update: async (c: { base: string }) => (calls.push(c), { ...open, base: { ref: c.base } }),
+      requestReviewers: async (n: number, r: string[]) => void calls.push({ n, r }),
+    } as never;
+    const result = await new OfflineQueueProcessor({ prs, cache, maxRetries: 3 }).process(op({ branch: "a", title: "T", body: "B", base: "main", reviewers: ["bob"] }) as never, () => {}, () => {});
+    expect(result.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true, note: expect.stringMatching(/#7 was already open for a, so the queued PR wasn't opened \(and bob weren't asked\)/) } });
+    // Not retargeted to the base it was queued with (out of date by now, perhaps), nor asked again.
+    expect(calls).toEqual([]);
+    // One an earlier try of the op opened (it says what the op does) gets the reviewers that try missed.
+    const mine = { ...open, title: "T", body: "B" };
+    const again = await new OfflineQueueProcessor({ prs: { ...(prs as object), findByBranch: async () => mine } as never, cache, maxRetries: 3 }).process(
+      op({ branch: "a", title: "T", body: "B", base: "main", reviewers: ["bob"] }) as never,
+      () => {},
+      () => {},
+    );
+    expect(again.results[0]).toMatchObject({ success: true, pr: { number: 7, existed: true } });
+    expect(calls).toEqual([{ n: 7, r: ["bob"] }]);
+    // Renamed by an earlier, cut-off replay: known as pile's own from the draft's note.
+    calls.length = 0;
+    const renamed = await new OfflineQueueProcessor({ prs: { ...(prs as object), findByBranch: async () => ({ ...mine, title: "New" }) } as never, cache, maxRetries: 3, ownsPR: (b, n) => b === "a" && n === 7 }).process(
+      op({ branch: "a", title: "T", body: "B", base: "main", reviewers: ["bob"] }) as never,
+      () => {},
+      () => {},
+    );
+    expect(renamed.results[0]).toMatchObject({ success: true });
+    expect(calls).toEqual([{ n: 7, r: ["bob"] }]);
+  });
+});
+
+describe("OfflineQueueProcessor: after an op goes through", () => {
+  it("runs the follow-up before the op leaves the queue, and a failing follow-up doesn't fail the op", async () => {
+    const order: string[] = [];
+    const prs = {
+      findByBranch: async () => null,
+      create: async () => ({ number: 5, title: "T", body: "B" }),
+    } as never;
+    const ops = { operations: ["1", "2"].map((id) => ({ id, type: "create_pr" as const, payload: { branch: `b${id}`, title: "T", body: "B", base: "main" }, createdAt: "", retries: 0 })) };
+    const result = await new OfflineQueueProcessor({ prs, cache: { cachePR: () => {} } as never, maxRetries: 3 }).process(
+      ops as never,
+      (id) => void order.push(`removed ${id}`),
+      () => {},
+      async (op, pr) => {
+        order.push(`finished ${op.id} #${pr?.number}`);
+        if (op.id === "2") throw new Error("upload failed");
+      },
+    );
+    expect(order).toEqual(["finished 1 #5", "removed 1", "finished 2 #5", "removed 2"]);
+    expect(result.processed).toBe(2);
+  });
+});
+
+describe("OfflineQueueProcessor: reviewers", () => {
+  it("opens the PR (and goes through) when GitHub won't take a reviewer", async () => {
+    const prs = {
+      findByBranch: async () => null,
+      create: async () => ({ number: 9, title: "T", body: "B" }),
+      requestReviewers: async () => {
+        throw new Error("Reviews may only be requested from collaborators");
+      },
+    } as never;
+    {
+      const done: string[] = [];
+      const result = await new OfflineQueueProcessor({ prs, cache: { cachePR: () => {} } as never, maxRetries: 3 }).process(
+        { operations: [{ id: "1", type: "create_pr", payload: { branch: "a", title: "T", body: "B", base: "main", reviewers: ["nobody"] }, createdAt: "", retries: 0 }] } as never,
+        (id, ok) => void (ok && done.push(id)),
+        () => {},
+      );
+      expect(result.results[0]).toMatchObject({ success: true, pr: { number: 9, note: expect.stringMatching(/Couldn't request nobody on #9/) } });
+      expect(done).toEqual(["1"]);
+    }
+  });
+});
+
+describe("OfflineQueueProcessor: reviewers on a flaky network", () => {
+  it("fails the op (to be retried) when asking the reviewers hits a network error", async () => {
+    const prs = {
+      findByBranch: async () => null,
+      create: async () => ({ number: 9, title: "T", body: "B" }),
+      requestReviewers: async () => {
+        throw new Error("socket hang up (ECONNRESET)");
+      },
+    } as never;
+    const retried: string[] = [];
+    const result = await new OfflineQueueProcessor({ prs, cache: { cachePR: () => {} } as never, maxRetries: 3 }).process(
+      { operations: [{ id: "1", type: "create_pr", payload: { branch: "a", title: "T", body: "B", base: "main", reviewers: ["bob"] }, createdAt: "", retries: 0 }] } as never,
+      () => {},
+      (id) => void retried.push(id),
+    );
+    expect(result.results[0].success).toBe(false);
+    expect(retried).toEqual(["1"]);
   });
 });

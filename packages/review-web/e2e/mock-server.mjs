@@ -18,7 +18,7 @@ export const TOKEN = "test-token";
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 
 export function startMockServer(port = 0) {
-  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set(), served: {}, drafts: {} };
+  const state = { calls: [], inboxRequests: 0, down: false, delayMs: 120, edits: {}, preferences: {}, notes: [], reviewed: new Set(), served: {}, drafts: {}, revs: 0 };
   // Like GitHub: once you've reviewed a PR you're no longer a requested reviewer.
   const withReviews = (data) =>
     state.reviewed.size === 0
@@ -171,7 +171,7 @@ export function startMockServer(port = 0) {
       if (url.searchParams.has("revoke")) state.revokedUpTo = state.signed ?? 0;
       // (#113's head moving or moving back: its page isn't answered from the cache.)
       if (url.searchParams.has("rebase113") || url.searchParams.has("push113") || url.searchParams.has("midPush113") || url.searchParams.has("headUnread113")) delete state.served[113];
-      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0, notesReadDelay: 0, notesReadsStarted: 0, rebase113: false, push113: false, fileDelayMs: 0, picDown: false, midPush113: false, headUnread113: false });
+      if (url.searchParams.has("reset")) Object.assign(state, { calls: [], inboxRequests: 0, down: false, edits: {}, autoMergeRefused: false, fileDown: false, notes: [], reviewed: new Set(), served: {}, drafts: {}, video: 0, revokedUpTo: 0, expireNext: false, inboxVariant: "", autoMergeOff: 0, dirty: 0, notesReadDelay: 0, notesReadsStarted: 0, rebase113: false, push113: false, fileDelayMs: 0, picDown: false, midPush113: false, headUnread113: false, draftSaveDelayMs: 0 });
       return json(res, 200, { ok: true });
     }
 
@@ -246,14 +246,21 @@ export function startMockServer(port = 0) {
       // A local branch's draft PR: kept here (the real server keeps it under .pile/drafts).
       if (api.startsWith("/draft")) {
         const branch = url.searchParams.get("branch");
-        const draft = (state.drafts[branch] ??= { title: "", body: "", assets: [], files: {}, updatedAt: null });
-        const view = () => ({ title: draft.title, body: draft.body, assets: draft.assets, updatedAt: draft.updatedAt });
+        const draft = (state.drafts[branch] ??= { title: "", body: "", assets: [], files: {}, updatedAt: null, rev: "" });
+        const view = () => ({ title: draft.title, body: draft.body, assets: draft.assets, updatedAt: draft.updatedAt, rev: draft.rev, saveIds: draft.saveIds ?? [] });
         let file;
         if (api === "/draft" && req.method === "GET") return json(res, 200, view());
         if (api === "/draft" && req.method === "PUT") {
           const change = await readBody(req);
-          Object.assign(draft, { title: change.title, body: change.body, updatedAt: new Date().toISOString() });
+          // (Like the real store: a save over a rev it hasn't seen is refused.)
+          if (typeof change.base === "string" && change.base !== draft.rev && draft.rev !== "" && (change.title !== draft.title || change.body !== draft.body)) {
+            state.calls.push({ type: "draft-conflict", branch, title: change.title, body: change.body });
+            return json(res, 409, { error: "This draft was changed in another tab or window", code: "DRAFT_CHANGED" });
+          }
+          Object.assign(draft, { title: change.title, body: change.body, updatedAt: new Date().toISOString(), rev: `r${++state.revs}`, saveIds: [...(draft.saveIds ?? []), ...(typeof change.id === "string" ? [change.id] : [])].slice(-50) });
           state.calls.push({ type: "draft", branch, title: change.title, body: change.body });
+          // (/__state?draftSaveDelayMs=N: the save is stored at once but answered late, as one in flight.)
+          if (state.draftSaveDelayMs) await new Promise((r) => setTimeout(r, state.draftSaveDelayMs));
           return json(res, 200, view());
         }
         if (api === "/draft/assets" && req.method === "POST") {

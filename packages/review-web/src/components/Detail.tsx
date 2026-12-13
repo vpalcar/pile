@@ -654,13 +654,13 @@ function StackSection({ stack, native, trunk, items, current }: { stack: StackEn
 function LocalDescriptionSection({ detail }: { detail: DetailData }) {
   const [preview, setPreview] = useState(false);
   const [state, setState] = useState<SaveState>("saved");
-  const label = { saved: "Saved", saving: "Saving…", unsaved: "Unsaved changes", failed: "Not saved" }[state];
+  const label = { saved: "Saved", saving: "Saving…", unsaved: "Unsaved changes", failed: "Not saved", conflict: "Changed elsewhere", kept: "Not saved" }[state];
   return (
     <Section
       title="Description"
       right={
         <>
-          <span className={cx("text-[12px]", state === "failed" ? "text-bad" : "text-fg-3")} role="status" data-draft-state={state}>
+          <span className={cx("text-[12px]", state === "failed" || state === "conflict" || state === "kept" ? "text-bad" : "text-fg-3")} role="status" data-draft-state={state}>
             {label}
           </span>
           <Button variant={preview ? "default" : "ghost"} size="sm" onClick={() => setPreview((p) => !p)} aria-pressed={preview} data-draft-preview-toggle>

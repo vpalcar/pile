@@ -85,7 +85,7 @@ export const api = {
   /** The draft for a local branch: title, description and files, kept on this machine. */
   draft: (branch: string) => request<Draft>("GET", `/draft?branch=${encodeURIComponent(branch)}`),
   /** (Keepalive lets the last edit out when the page is closing.) */
-  saveDraft: (branch: string, draft: { title: string; body: string }, keepalive = false) => request<Draft>("PUT", `/draft?branch=${encodeURIComponent(branch)}`, draft, keepalive),
+  saveDraft: (branch: string, draft: { title: string; body: string; base: string; id: string }, keepalive = false) => request<Draft>("PUT", `/draft?branch=${encodeURIComponent(branch)}`, draft, keepalive),
   addDraftAsset: async (branch: string, file: File) => {
     const response = await fetch(`/api/draft/assets?branch=${encodeURIComponent(branch)}`, {
       method: "POST",

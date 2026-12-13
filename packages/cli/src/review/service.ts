@@ -1832,11 +1832,12 @@ export class ReviewService {
   }
 
   async draft(branch: string): Promise<Draft> {
-    return (await this.drafts(branch)).get(branch);
+    // (The one saves are checked against: while \`pile submit\` has it moved aside, that one.)
+    return (await this.drafts(branch)).current(branch);
   }
 
-  async saveDraft(branch: string, change: { title?: unknown; body?: unknown }): Promise<Draft> {
-    return (await this.drafts(branch)).save(branch, { title: change.title, body: change.body });
+  async saveDraft(branch: string, change: { title?: unknown; body?: unknown; base?: unknown; id?: unknown }): Promise<Draft> {
+    return (await this.drafts(branch)).save(branch, { title: change.title, body: change.body, base: change.base, id: change.id });
   }
 
   async addDraftAsset(branch: string, fileName: string, req: import("node:http").IncomingMessage): Promise<DraftAsset> {

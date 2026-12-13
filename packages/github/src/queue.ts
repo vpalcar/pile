@@ -6,6 +6,8 @@ export interface QueueProcessorConfig {
   prs: PROperations;
   cache: PRCacheManager;
   maxRetries: number;
+  /** Whether pile opened this branch's open PR (a draft notes it), for a replay cut off after the create. */
+  ownsPR?: (branch: string, number: number) => boolean;
 }
 
 export interface ProcessResult {
@@ -15,6 +17,8 @@ export interface ProcessResult {
     operation: PendingOperation;
     success: boolean;
     error?: string;
+    /** The PR a create_pr opened (or found already open: \`existed\`). */
+    pr?: { number: number; title: string; body: string | null; existed?: boolean; note?: string };
   }>;
 }
 
@@ -22,17 +26,25 @@ export class OfflineQueueProcessor {
   private prs: PROperations;
   private cache: PRCacheManager;
   private maxRetries: number;
+  private ownsPR?: (branch: string, number: number) => boolean;
 
   constructor(config: QueueProcessorConfig) {
     this.prs = config.prs;
     this.cache = config.cache;
     this.maxRetries = config.maxRetries;
+    this.ownsPR = config.ownsPR;
   }
 
   async process(
     ops: PendingOps,
     onOperationComplete: (id: string, success: boolean) => void,
-    onOperationRetry: (id: string) => void
+    onOperationRetry: (id: string) => void,
+    /**
+     * Run for each op that went through, before it leaves the queue (a PR opened from a
+     * draft is finished from it here: cut off before that, the op is still queued and the
+     * next replay finds its PR). Its own failures are its own to report.
+     */
+    afterSuccess?: (operation: PendingOperation, pr: ProcessResult["results"][number]["pr"]) => Promise<void>
   ): Promise<ProcessResult> {
     const results: ProcessResult["results"] = [];
     let processed = 0;
@@ -50,9 +62,10 @@ export class OfflineQueueProcessor {
       }
 
       try {
-        await this.processOperation(op);
+        const pr = await this.processOperation(op);
         processed++;
-        results.push({ operation: op, success: true });
+        results.push({ operation: op, success: true, ...(pr ? { pr } : {}) });
+        await afterSuccess?.(op, pr ?? undefined).catch(() => {});
         onOperationComplete(op.id, true);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -79,13 +92,12 @@ export class OfflineQueueProcessor {
     return { processed, failed, results };
   }
 
-  private async processOperation(op: PendingOperation): Promise<void> {
+  private async processOperation(op: PendingOperation): Promise<{ number: number; title: string; body: string | null; existed?: boolean; note?: string } | void> {
     const payload = op.payload as Record<string, unknown>;
 
     switch (op.type) {
       case "create_pr":
-        await this.processCreatePR(payload);
-        break;
+        return this.processCreatePR(payload);
       case "update_pr":
         await this.processUpdatePR(payload);
         break;
@@ -106,7 +118,21 @@ export class OfflineQueueProcessor {
     }
   }
 
-  private async processCreatePR(payload: Record<string, unknown>): Promise<void> {
+  private async processCreatePR(payload: Record<string, unknown>): Promise<{ number: number; title: string; body: string | null; existed?: boolean; note?: string }> {
+    // Queued while GitHub couldn't be asked whether the branch had a PR: if it has, that's the one.
+    const open = await this.prs.findByBranch(payload.branch as string);
+    if (open) {
+      // Someone's PR is left alone: the queue's base and reviewers are from when it was
+      // queued, and may be out of date (\`pile submit\` sets the base from the stack as it is
+      // now). One an earlier try of this op opened (it says what the op does) still gets the
+      // reviewers that try didn't get to.
+      const ours = (open.title === payload.title && (open.body ?? "") === String(payload.body ?? "")) || !!this.ownsPR?.(payload.branch as string, open.number);
+      const note = ours
+        ? await this.askReviewers(open.number, payload.reviewers)
+        : `#${open.number} was already open for ${String(payload.branch)}, so the queued PR wasn't opened${Array.isArray(payload.reviewers) && payload.reviewers.length > 0 ? ` (and ${payload.reviewers.join(", ")} weren't asked)` : ""}`;
+      this.cache.cachePR(open);
+      return { number: open.number, title: open.title, body: open.body, existed: true, ...(note ? { note } : {}) };
+    }
     const pr = await this.prs.create({
       title: payload.title as string,
       body: payload.body as string | undefined,
@@ -117,8 +143,23 @@ export class OfflineQueueProcessor {
 
     this.cache.cachePR(pr);
 
-    if (payload.reviewers && Array.isArray(payload.reviewers)) {
-      await this.prs.requestReviewers(pr.number, payload.reviewers as string[]);
+    const note = await this.askReviewers(pr.number, payload.reviewers);
+    return { number: pr.number, title: pr.title, body: pr.body, ...(note ? { note } : {}) };
+  }
+
+  /**
+   * Asks the queued reviewers. A network failure fails the op (it's retried, and the replay
+   * asks again); a reviewer GitHub won't take (not a collaborator, say) doesn't, or it would
+   * fail on every replay: it comes back as a note to show.
+   */
+  private async askReviewers(number: number, reviewers: unknown): Promise<string | undefined> {
+    if (!Array.isArray(reviewers) || reviewers.length === 0) return undefined;
+    try {
+      await this.prs.requestReviewers(number, reviewers as string[]);
+      return undefined;
+    } catch (error) {
+      if (this.isRetryableError(error)) throw error;
+      return `Couldn't request ${reviewers.join(", ")} on #${number}: ${error instanceof Error ? error.message : String(error)}`;
     }
   }
 
