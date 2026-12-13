@@ -19,6 +19,7 @@ import { Picker, type PickerItem } from "./Picker";
 import { CopyNotesCommand, NoteCard, NotesProvider, NotesSection, TargetSwitch, useNotes } from "./Notes";
 import { RailCell, railWidth } from "./StackRail";
 import { layoutTree, type TreeNode } from "../lib/stack-tree";
+import { groupReasons } from "../lib/reasons";
 import { Avatar, Button, buttonClass, CheckIcon, cx, DiffStat, Kbd, Label, Pill, RichText, Spinner, StatusBadge, useDismiss, useToast } from "./ui";
 
 interface Props {
@@ -1365,20 +1366,21 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
             )}
             {option.blockers.length > 0 && !confirming && (
               <ul className="mt-2 grid gap-1 text-[11.5px] leading-4 text-fg-3" aria-label="What blocks merging">
-                {option.blockers.map((b) => (
-                  <li key={b} className="flex gap-1.5">
+                {/* (One line per reason, not per PR: each PR's own status is in the stack list.) */}
+                {groupReasons(option.blockers).map((r) => (
+                  <li key={r.text} className="flex gap-1.5" data-tip={r.who.length > 1 ? r.who.join(", ") : undefined}>
                     <CircleAlert size={12} className="mt-0.5 shrink-0 text-warn" />
-                    {b}
+                    {r.text}
                   </li>
                 ))}
               </ul>
             )}
             {option.blockers.length === 0 && !!option.warnings?.length && (
               <ul className="mt-2 grid gap-1 text-[11.5px] leading-4 text-fg-3" aria-label="Worth knowing before merging" data-merge-warnings>
-                {option.warnings.map((w) => (
-                  <li key={w} className="flex gap-1.5">
+                {groupReasons(option.warnings).map((r) => (
+                  <li key={r.text} className="flex gap-1.5" data-tip={r.who.length > 1 ? r.who.join(", ") : undefined}>
                     <Info size={12} className="mt-0.5 shrink-0 text-fg-3" />
-                    {w}
+                    {r.text}
                   </li>
                 ))}
               </ul>
