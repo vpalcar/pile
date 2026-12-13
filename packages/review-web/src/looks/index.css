@@ -5,6 +5,7 @@
    the file and its import to remove it (and its entry in lib/look.ts). */
 
 
+@import "./signal.css";
 /* The swatches in the account menu's Look picker. */
 .look-swatch { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent); }
 .look-swatch[data-swatch="original"] { background: linear-gradient(135deg, #6b8cff, #a48bfa); }

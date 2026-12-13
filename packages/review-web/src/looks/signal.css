@@ -1,0 +1,175 @@
+/* ----------------------------------------------------------------------------
+   Look: Signal. Warm off-black, one electric lime used without apology: primary
+   buttons, selection, the current stack node, focus. Statuses are solid fills, and
+   titles are set big and tight. Delete this file (and its import) to remove it. */
+
+/* Dark (the default). */
+:root[data-look="signal"] {
+  --bg: #100e0c;
+  --surface: #181512;
+  --surface-2: #1f1b17;
+  --surface-3: #29241f;
+  --hover: rgba(255, 236, 210, 0.05);
+  --active: rgba(255, 236, 210, 0.085);
+  --border: rgba(255, 236, 210, 0.08);
+  --border-2: rgba(255, 236, 210, 0.13);
+  --border-3: rgba(255, 236, 210, 0.2);
+  --rail: rgba(255, 236, 210, 0.18);
+  --text: #f6f1ea;
+  --text-2: #b9ada0;
+  --text-3: #887c70;
+  --text-4: #5a5047;
+  --accent: #c8ff2e;
+  --accent-soft: rgba(200, 255, 46, 0.12);
+  --accent-ring: rgba(200, 255, 46, 0.55);
+  --link: #c8ff2e;
+  --green: #34d97b;
+  --green-soft: rgba(52, 217, 123, 0.14);
+  --red: #ff4f45;
+  --red-soft: rgba(255, 79, 69, 0.14);
+  --amber: #ffb21e;
+  --amber-soft: rgba(255, 178, 30, 0.14);
+  --purple: #b48cff;
+  --purple-soft: rgba(180, 140, 255, 0.15);
+  --add-bg: rgba(52, 217, 123, 0.09);
+  --add-gutter: rgba(52, 217, 123, 0.16);
+  --add-word: rgba(52, 217, 123, 0.32);
+  --del-bg: rgba(255, 79, 69, 0.09);
+  --del-gutter: rgba(255, 79, 69, 0.16);
+  --del-word: rgba(255, 79, 69, 0.34);
+  --hunk-bg: rgba(200, 255, 46, 0.055);
+  --hunk-text: #b9d85e;
+  --primary-bg: #c8ff2e;
+  --primary-text: #100e0c;
+  --ok-text: #04140b;
+  --scrim: rgba(0, 0, 0, 0.6);
+  --pop: 0 0 0 1px var(--border-2), 0 20px 50px -12px rgba(0, 0, 0, 0.75);
+  --on-green: #04140b;
+  --on-red: #ffffff;
+  --on-amber: #1c1100;
+  --on-purple: #12081f;
+  --on-accent: #100e0c;
+}
+
+/* Light: from the system, unless the toggle says dark; or from the toggle. */
+@media (prefers-color-scheme: light) {
+  :root[data-look="signal"]:not([data-theme="dark"]) {
+    --bg: #f7f4ee;
+    --surface: #fffdfa;
+    --surface-2: #f1ede5;
+    --surface-3: #e7e1d6;
+    --hover: rgba(40, 25, 10, 0.04);
+    --active: rgba(40, 25, 10, 0.07);
+    --border: rgba(40, 25, 10, 0.09);
+    --border-2: rgba(40, 25, 10, 0.14);
+    --border-3: rgba(40, 25, 10, 0.22);
+    --rail: rgba(40, 25, 10, 0.2);
+    --text: #17130f;
+    --text-2: #4f463c;
+    --text-3: #85796c;
+    --text-4: #b8ad9f;
+    --accent: #b2ee14;
+    --accent-soft: rgba(160, 220, 0, 0.2);
+    --accent-ring: rgba(110, 160, 0, 0.6);
+    --link: #3f6a00;
+    --green: #0f8a48;
+    --green-soft: rgba(15, 138, 72, 0.12);
+    --red: #e2322b;
+    --red-soft: rgba(226, 50, 43, 0.11);
+    --amber: #e08900;
+    --amber-soft: rgba(224, 137, 0, 0.13);
+    --purple: #7a46f0;
+    --purple-soft: rgba(122, 70, 240, 0.11);
+    --add-bg: rgba(15, 138, 72, 0.08);
+    --add-gutter: rgba(15, 138, 72, 0.15);
+    --add-word: rgba(15, 138, 72, 0.24);
+    --del-bg: rgba(226, 50, 43, 0.07);
+    --del-gutter: rgba(226, 50, 43, 0.13);
+    --del-word: rgba(226, 50, 43, 0.22);
+    --hunk-bg: rgba(160, 220, 0, 0.1);
+    --hunk-text: #4a6d00;
+    --primary-bg: #17130f;
+    --primary-text: #c8ff2e;
+    --ok-text: #ffffff;
+    --scrim: rgba(20, 15, 10, 0.3);
+    --pop: 0 0 0 1px var(--border-2), 0 18px 40px -14px rgba(40, 25, 10, 0.3);
+    --on-green: #ffffff;
+    --on-red: #ffffff;
+    --on-amber: #1c1100;
+    --on-purple: #ffffff;
+    --on-accent: #17130f;
+  }
+}
+:root[data-look="signal"][data-theme="light"] {
+  --bg: #f7f4ee;
+  --surface: #fffdfa;
+  --surface-2: #f1ede5;
+  --surface-3: #e7e1d6;
+  --hover: rgba(40, 25, 10, 0.04);
+  --active: rgba(40, 25, 10, 0.07);
+  --border: rgba(40, 25, 10, 0.09);
+  --border-2: rgba(40, 25, 10, 0.14);
+  --border-3: rgba(40, 25, 10, 0.22);
+  --rail: rgba(40, 25, 10, 0.2);
+  --text: #17130f;
+  --text-2: #4f463c;
+  --text-3: #85796c;
+  --text-4: #b8ad9f;
+  --accent: #b2ee14;
+  --accent-soft: rgba(160, 220, 0, 0.2);
+  --accent-ring: rgba(110, 160, 0, 0.6);
+  --link: #3f6a00;
+  --green: #0f8a48;
+  --green-soft: rgba(15, 138, 72, 0.12);
+  --red: #e2322b;
+  --red-soft: rgba(226, 50, 43, 0.11);
+  --amber: #e08900;
+  --amber-soft: rgba(224, 137, 0, 0.13);
+  --purple: #7a46f0;
+  --purple-soft: rgba(122, 70, 240, 0.11);
+  --add-bg: rgba(15, 138, 72, 0.08);
+  --add-gutter: rgba(15, 138, 72, 0.15);
+  --add-word: rgba(15, 138, 72, 0.24);
+  --del-bg: rgba(226, 50, 43, 0.07);
+  --del-gutter: rgba(226, 50, 43, 0.13);
+  --del-word: rgba(226, 50, 43, 0.22);
+  --hunk-bg: rgba(160, 220, 0, 0.1);
+  --hunk-text: #4a6d00;
+  --primary-bg: #17130f;
+  --primary-text: #c8ff2e;
+  --ok-text: #ffffff;
+  --scrim: rgba(20, 15, 10, 0.3);
+  --pop: 0 0 0 1px var(--border-2), 0 18px 40px -14px rgba(40, 25, 10, 0.3);
+  --on-green: #ffffff;
+  --on-red: #ffffff;
+  --on-amber: #1c1100;
+  --on-purple: #ffffff;
+  --on-accent: #17130f;
+}
+
+/* The signature colour glows at the top of the page instead of the blue and purple. */
+[data-look="signal"] .glow { background: radial-gradient(900px 320px at 22% -140px, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%); }
+
+/* Titles are the display moment: big, heavy, tight. */
+[data-look="signal"] [data-page="detail"] h1, [data-look="signal"] [aria-label="Pull request title"] { font-size: 46px; line-height: 50px; letter-spacing: -0.045em; font-weight: 720; }
+[data-look="signal"] [data-page="inbox"] h1 { font-size: 48px; line-height: 52px; letter-spacing: -0.05em; font-weight: 720; }
+[data-look="signal"] [data-section-head] > button:first-child, [data-look="signal"] [data-page="inbox"] h2 > button:first-child { text-transform: uppercase; letter-spacing: 0.09em; font-size: 11px; font-weight: 650; }
+
+/* Statuses: solid fills with real contrast. */
+[data-look="signal"] [data-status] { font-weight: 650; border: 0; }
+[data-look="signal"] [data-status] > i { background: currentColor; box-shadow: none; }
+[data-look="signal"] :is([data-status="green"], [data-pill="green"]) { background: var(--green); color: var(--on-green); }
+[data-look="signal"] :is([data-status="red"], [data-pill="red"]) { background: var(--red); color: var(--on-red); }
+[data-look="signal"] :is([data-status="amber"], [data-pill="amber"]) { background: var(--amber); color: var(--on-amber); }
+[data-look="signal"] :is([data-status="blue"], [data-pill="blue"]) { background: var(--accent); color: var(--on-accent); }
+[data-look="signal"] :is([data-status="purple"], [data-pill="purple"]) { background: var(--purple); color: var(--on-purple); }
+[data-look="signal"] [data-status="gray"] { background: var(--surface-3); color: var(--text); }
+[data-look="signal"] [data-pill]:not([data-pill="gray"]) { font-weight: 650; padding-inline: 8px; border-radius: 999px; }
+
+/* Whatever sits on the signature colour reads in ink, not white. */
+[data-look="signal"] .bg-accent.text-white, [data-look="signal"] .add-comment { color: var(--on-accent); }
+[data-look="signal"] .markdown input[type="checkbox"]:checked::after { border-color: var(--on-accent); }
+[data-look="signal"] .markdown a, [data-look="signal"] .text-accent:not([data-status], [data-pill]) { color: var(--link); }
+
+/* Selection is the signature colour, not a tint of it. */
+[data-look="signal"] [data-row].bg-accent-soft { box-shadow: inset 0 0 0 1.5px var(--accent); }
