@@ -254,64 +254,11 @@ function NoteThread({ note }: { note: AgentNote }) {
   );
 }
 
-/**
- * Notes about the PR or branch as a whole, first thing on the page: a collapsed
- * composer, and a count of the line notes that sit in the diff.
- */
-export function PrNotes({ local }: { local: boolean }) {
+/** How the agent reads the notes, for the discussion's header. */
+export function CopyNotesCommand() {
   const notes = useNotes();
-  const [adding, setAdding] = useState(false);
   const toast = useToast();
-  if (!notes) return null;
-  const general = notes.notes.filter((n) => !n.path);
-  const lines = notes.notes.length - general.length;
-  return (
-    <section className="mt-6" data-pr-notes>
-      <div className="overflow-hidden rounded-xl border border-line bg-panel">
-        <div className="flex h-9 items-center gap-2 border-b border-line px-3.5 text-[13px] font-medium text-fg-2">
-          <Bot size={14} className="text-merged" /> Notes for your agent
-          <span className="flex-1" />
-          {(notes.notes.length > 0 || local) && <CopyCommand command={notes.command} toast={toast} />}
-          {lines > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => document.querySelector("[data-notes-section]")?.scrollIntoView({ block: "start", behavior: "smooth" })}
-              data-tip="Jump to the notes on lines"
-            >
-              {plural(lines, "line note")}
-            </Button>
-          )}
-        </div>
-        {general.map((note) => (
-          <NoteCard key={note.id} note={note} />
-        ))}
-        <div className="p-1.5">
-          {adding ? (
-            <Composer
-              autoFocus
-              inset
-              placeholder="Note for your agent about the whole branch…"
-              submitLabel="Save note"
-              onCancel={() => setAdding(false)}
-              onSubmit={async (body) => {
-                await notes.add({ body });
-                setAdding(false);
-              }}
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={() => setAdding(true)}
-              className="flex h-8 w-full items-center gap-1.5 rounded-lg px-2 text-left text-fg-3 hover:bg-panel-2 hover:text-fg-2"
-            >
-              <Plus size={13} /> Add a note
-            </button>
-          )}
-        </div>
-      </div>
-    </section>
-  );
+  return notes ? <CopyCommand command={notes.command} toast={toast} /> : null;
 }
 
 /** How the agent reads the notes. */
