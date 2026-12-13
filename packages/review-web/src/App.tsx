@@ -149,7 +149,7 @@ function Shell() {
           <button className={cx(navLink, !route.ref && "bg-active text-fg")} onClick={goInbox} data-tip="Inbox" data-kbd="g">
             <InboxIcon size={14} />
             Inbox
-            {waiting > 0 && <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-accent px-1.5 text-[11px] font-semibold leading-none text-white tabular">{waiting}</span>}
+            {waiting > 0 && <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-panel-3 px-1.5 text-[11px] font-medium leading-none text-fg tabular">{waiting}</span>}
           </button>
           {route.ref && (
             <div className="flex min-w-0 animate-fade-in items-center gap-1.5 text-fg-2" data-tip={detail.data?.title ?? current?.title}>
@@ -214,7 +214,6 @@ function Shell() {
 
       <QuotaBanner quota={inbox.data?.quota ?? null} errors={[inbox.error, detail.error]} />
       <main className="relative flex-1 overflow-y-auto overflow-x-hidden scroll-smooth" ref={setScrollEl}>
-        <div className="glow pointer-events-none absolute inset-x-0 top-0 h-[440px]" aria-hidden />
         <div className="relative">
           {!route.ref ? (
             <InboxHost inbox={inbox.data} session={session.data} loading={inbox.isPending} onSearch={() => setPalette(true)} />
@@ -346,7 +345,7 @@ function DetailSkeleton({ item }: { item: InboxItem | undefined }) {
               <span className="skeleton h-[22px] w-20 rounded-full" />
               {item.ref.kind === "pr" && <span className="tabular">#{item.ref.number}</span>}
             </div>
-            <h1 className="mb-3.5 mt-3 text-[27px] font-semibold leading-tight tracking-[-0.028em] text-balance">{item.title}</h1>
+            <h1 className="mb-3.5 mt-3 text-[26px] font-medium leading-tight tracking-[-0.025em] text-balance">{item.title}</h1>
             <div className="flex items-center gap-2.5 text-fg-2">
               <Avatar person={item.author} />
               <b className="font-medium text-fg">{item.author?.login}</b>
