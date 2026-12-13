@@ -4,10 +4,9 @@
 
 [![npm](https://img.shields.io/npm/v/pile-cli?color=cb3837&label=npm)](https://www.npmjs.com/package/pile-cli) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-339933)](https://nodejs.org)
 
-Pile is a command-line tool for stacked pull requests on GitHub, with a review app built for a world where AI agents write a lot of the code. The agent is a first-class author; you keep the final say.
+Pile is a command-line tool for stacked pull requests on GitHub, with a review app built for a world where AI agents write a lot of the code. The agent is a first-class author; you keep the final say. I used Graphite every day at work and liked it a lot, but it's paid per seat and was designed before agents opened most PRs. GitHub's own stacks, which pile builds on, can't branch into a tree, make reordering painful, and are hard to review on github.com. Now that agents write a lot of my code, review is where my time goes, so I wanted a tool an agent can drive and take my review as instructions, while I still decide what gets merged.
 
 <p align="center">
-  <a href="#why-i-built-it">Why</a> ·
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#the-review-app">Review app</a> ·
@@ -16,10 +15,6 @@ Pile is a command-line tool for stacked pull requests on GitHub, with a review a
   <a href="#scripting-and-ai-agents">Scripting</a> ·
   <a href="#status-and-limits">Limits</a>
 </p>
-
-## Why I built it
-
-I used Graphite every day at work and liked it a lot, but it's paid per seat and was designed before agents opened most PRs. GitHub's own stacks, which pile builds on, can't branch into a tree, make reordering painful, and are hard to review on github.com. Now that agents write a lot of my code, review is where my time goes, so I wanted a tool an agent can drive and take my review as instructions, while I still decide what gets merged.
 
 https://github.com/user-attachments/assets/5361df7b-2b36-41d7-ac35-524da4ac6597
 
