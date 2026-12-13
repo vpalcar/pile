@@ -1,0 +1,89 @@
+# Publishes pile-cli to npm. Run by hand: Actions → Publish to npm → Run workflow.
+#
+# Logs in with npm trusted publishing (OIDC), so no token is stored here. One-time setup
+# on npmjs.com: pile-cli → Settings → Trusted publisher → GitHub Actions, repository
+# vpalcar/pile, workflow publish.yml. Provenance is added automatically.
+#
+# Dry run (the default) builds, tests and packs everything and shows what would be
+# published, without publishing. A real publish only runs from main.
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Dry run (build, test and pack, but don't publish)
+        type: boolean
+        default: true
+      tag:
+        description: npm dist-tag
+        type: string
+        default: latest
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: A real publish only runs from main
+        if: ${{ !inputs.dry-run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Publishing runs from main only (this run is on ${GITHUB_REF}). Use a dry run to try other branches."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      # (Node 24 comes with npm 11, which trusted publishing needs.)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # (Tests make commits in scratch repositories.)
+      - name: Git identity for the tests
+        run: |
+          git config --global user.name "pile CI"
+          git config --global user.email "ci@users.noreply.github.com"
+          git config --global init.defaultBranch main
+
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+
+      - name: Version not yet on npm
+        working-directory: packages/cli
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "Publishing pile-cli@${version} as '${{ inputs.tag }}'"
+          if npm view "pile-cli@${version}" version >/dev/null 2>&1; then
+            echo "::error::pile-cli@${version} is already on npm. Bump the version first."
+            exit 1
+          fi
+
+      - name: Package includes the review app
+        working-directory: packages/cli
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            const files = require("./pack.json")[0].files.map((f) => f.path);
+            for (const need of ["dist/bin/pile.js", "dist/review-web/index.html", "README.md", "LICENSE"])
+              if (!files.includes(need)) { console.error(`::error::${need} is missing from the package`); process.exit(1); }
+            console.log(`${files.length} files, all present`);
+          '
+          rm pack.json
+
+      - name: Publish
+        working-directory: packages/cli
+        run: npm publish --access public --tag "${{ inputs.tag }}" ${{ inputs.dry-run && '--dry-run' || '' }}
