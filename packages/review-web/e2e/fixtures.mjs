@@ -150,6 +150,8 @@ export const inbox = {
       items: [
         pr(130, "Dark mode for the dashboard", "ui/dark-mode", { author: person("dave"), reviewDecision: null, checks: checks("none", 0, 0, 0) }),
         pr(131, "Speed up CI with remote caching", "ci/cache", { author: person("erin"), reviewDecision: "commented", comments: 3 }),
+        // Approved; the trunk's required checks pass, an optional one (lint) fails: mergeable.
+        pr(117, "Export reports as CSV", "export/csv", { author: VIEWER, reviewDecision: "approved", checks: { ...checks("failure", 2, 1, 0), required: { failing: [], waiting: [] } } }),
       ],
     },
   ],
@@ -227,7 +229,49 @@ export const files = [
   },
 ];
 
-export const fileContents = { "src/api/limit.ts": SOURCE };
+// A Python file whose hunk starts inside a docstring: on its own, the hunk would read the
+// closing quotes as opening one and color the code after them as a string.
+const REPORT_HEAD = [
+  "def total(rows):",
+  '    """Sum the rows\' amounts.',
+  "",
+  "    Rows without an amount are skipped, so a partial",
+  "    export still adds up to something useful rather",
+  "    than failing halfway through the report.",
+  "    See also average().",
+  '    """',
+  "    rows = list(rows)",
+  "    return sum(r.amount for r in rows if r.amount)",
+  "",
+  "",
+  "def average(rows):",
+  "    return total(rows) / len(rows)",
+];
+const REPORT_BASE = REPORT_HEAD.map((l, i) => (i === 9 ? "    return sum(r.amount for r in rows)" : l));
+export const reportFile = {
+  path: "scripts/report.py",
+  previousPath: null,
+  status: "modified",
+  additions: 1,
+  deletions: 1,
+  patch: ["@@ -7,7 +7,7 @@ def total(rows):", ...[6, 7, 8].map((i) => ` ${REPORT_HEAD[i]}`), `-${REPORT_BASE[9]}`, `+${REPORT_HEAD[9]}`, ...[10, 11, 12].map((i) => ` ${REPORT_HEAD[i]}`)].join("\n"),
+  sha: "report-v2",
+  binary: false,
+};
+
+/** File contents by path, or by "ref:path" where a revision differs. */
+// #113 after a rebase (/__state?rebase113=true): the same patch, on a file whose first
+// line now opens a string the docstring's quotes close, so the hunk's `"""` opens one.
+const REBASED = (lines) => lines.map((l, i) => (i === 0 ? 'NOTE = """' : l));
+export const fileContents = {
+  "src/api/limit.ts": SOURCE,
+  "scripts/report.py": REPORT_HEAD,
+  "base113:scripts/report.py": REPORT_BASE,
+  "head113b:scripts/report.py": REBASED(REPORT_HEAD),
+  "base113b:scripts/report.py": REBASED(REPORT_BASE),
+  // (/__state?push113=true: a push to another file: report.py is the same at the new head.)
+  "head113c:scripts/report.py": REPORT_HEAD,
+};
 
 // -----------------------------------------------------------------------------
 // Details
@@ -239,6 +283,12 @@ const BODY = `<p>Adds a token-bucket rate limiter in front of the public API.</p
 <ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" checked disabled> Unit tests</li><li class="task-list-item"><input type="checkbox" disabled> Load test in staging</li></ul>
 <blockquote><p>Rolling out behind a flag first.</p></blockquote>
 <details><summary>Benchmark</summary><pre><code>p50 1.2ms  p99 4.8ms</code></pre></details>
+<div class="markdown-alert markdown-alert-warning" dir="auto"><p class="markdown-alert-title" dir="auto"><svg data-component="Octicon" class="octicon octicon-alert mr-2" viewBox="0 0 16 16" version="1.1" width="16" height="16" aria-hidden="true"><path d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Z"></path></svg>Warning</p><p dir="auto">Deploy the gateway before the API.</p></div>
+<p dir="auto">Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop, see the note<sup><a href="#user-content-fn-1-abc" id="user-content-fnref-1-abc" data-footnote-ref="" aria-describedby="footnote-label">1</a></sup>.</p>
+<div class="highlight highlight-source-ts notranslate position-relative overflow-auto" dir="auto"><pre><span class="pl-k">export</span> <span class="pl-k">function</span> <span class="pl-en">refill</span><span class="pl-kos">(</span><span class="pl-kos">)</span> <span class="pl-kos">{</span><span class="pl-kos">}</span></pre></div>
+<section class="js-render-needs-enrichment render-needs-enrichment position-relative" data-type="mermaid"><div class="js-render-enrichment-target"><div class="render-plaintext-hidden" dir="auto"><pre lang="mermaid" aria-label="Raw mermaid code">graph LR; client --&gt; gateway</pre></div></div><span class="js-render-enrichment-loader d-flex flex-justify-center flex-items-center width-full" style="min-height:100px" role="presentation">Loading</span></section>
+<p dir="auto">Throughput <math-renderer class="js-inline-math" style="display: inline-block">$r = n / t$</math-renderer>.</p>
+<section data-footnotes="" class="footnotes"><h2 id="footnote-label" class="sr-only" dir="auto">Footnotes</h2><ol dir="auto"><li id="user-content-fn-1-abc"><p dir="auto">Buckets are per API key. <a href="#user-content-fnref-1-abc" data-footnote-backref="" aria-label="Back to reference 1" class="data-footnote-backref">↩</a></p></li></ol></section>
 <details open class="details-reset border rounded-2"><summary class="px-3 py-2"><svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16" class="octicon octicon-device-camera-video"><path d="M2 3h8a2 2 0 0 1 2 2v1l3-2v8l-3-2v1a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"></path></svg><span aria-label="Video description rate-limit.mp4" class="m-1">rate-limit.mp4</span><span class="dropdown-caret"></span></summary><video src="https://example.com/rate-limit.mp4" controls="controls" muted="muted" class="d-block rounded-bottom-2 border-top width-fit" style="max-height:640px; min-height: 200px"></video></details>`;
 const BODY_MD = "Adds a token-bucket rate limiter in front of the public API.\n\n## What changes\n\n- `limit()` builds a rule from a window and a maximum\n";
 
@@ -258,7 +308,11 @@ function checkRunsFor(summary) {
 function blockersFor(item) {
   const reasons = [];
   if (item.state === "draft") reasons.push("PR is still a draft");
-  if (item.checks?.state === "failure") reasons.push(`CI checks failing (${item.checks.failed}/${item.checks.total} failed)`);
+  const required = item.checks?.required;
+  if (required) {
+    if (required.failing.length) reasons.push(`Required check${required.failing.length > 1 ? "s" : ""} failing: ${required.failing.join(", ")}`);
+    else if (required.waiting.length) reasons.push(`Waiting for required check${required.waiting.length > 1 ? "s" : ""}: ${required.waiting.join(", ")}`);
+  } else if (item.checks?.state === "failure") reasons.push(`CI checks failing (${item.checks.failed}/${item.checks.total} failed)`);
   else if (item.checks?.state === "pending") reasons.push(`CI checks in progress (${item.checks.pending}/${item.checks.total} pending)`);
   if (item.reviewDecision === "changes_requested") reasons.push("Changes requested by reviewer");
   return reasons;
@@ -274,9 +328,20 @@ function mergeInfo(item, stack) {
     e = byBranch.get(e.base);
     below.unshift(e);
   }
+  const optional = item.checks?.required ? item.checks.failed - item.checks.required.failing.length : 0;
+  // GitHub refuses "merge when ready" for a PR that can be merged now, a draft, or one not into main.
+  const auto =
+    item.state === "draft"
+      ? { possible: false, reason: "PR is still a draft" }
+      : item.base !== "main"
+        ? { possible: false, reason: `Based on ${item.base}, not main` }
+        : own.length === 0
+          ? { possible: false, reason: "It can be merged now" }
+          : { possible: true };
   return {
     method: "squash",
-    single: { possible: item.base === "main", blockers: own },
+    auto,
+    single: { possible: item.base === "main", blockers: own, warnings: optional > 0 ? [`${optional} optional check${optional > 1 ? "s" : ""} failing (not required to merge)`] : [] },
     stack: below.length
       ? { count: below.length + 1, blockers: [...below.flatMap((e) => e.blockers.map((b) => `#${e.ref.number}: ${b}`)), ...own.map((b) => `#${item.ref.number}: ${b}`)] }
       : null,
@@ -330,6 +395,7 @@ function buildDetail(number) {
     local: item.local,
     can: { review: item.author?.login !== VIEWER.login, comment: true, merge: true, draft: item.author?.login === VIEWER.login, edit: true },
     merge: null,
+    autoMerge: null,
   };
   const stack = [longStack, searchTree].find((s) => s.some((p) => p.ref.number === number));
   if (stack) {
@@ -400,6 +466,16 @@ function buildDetail(number) {
       files,
     };
   }
+  if (number === 117) {
+    return {
+      ...base,
+      checks: [
+        { name: "build", state: "success", summary: null, url: null, durationSeconds: 31, jobId: 7001, required: true },
+        { name: "unit tests", state: "success", summary: null, url: null, durationSeconds: 64, jobId: 7002, required: true },
+        { name: "lint", state: "failure", summary: "2 problems", url: null, durationSeconds: 12, jobId: 7003, required: false },
+      ],
+    };
+  }
   if (number === 110) return { ...base, bodyHtml: null, files: [files[0]], timeline: [], checks: [], checksSummary: null, reviewers: [{ person: person("frank"), state: "approved" }] };
   // A big repo's CI: dozens of checks, most passing or skipped.
   if (number === 131) {
@@ -411,7 +487,7 @@ function buildDetail(number) {
     ];
     return { ...base, checks: many, checksSummary: { state: "failure", total: 47, passed: 18, failed: 1, pending: 2 } };
   }
-  if (number === 113) return { ...base, bodyHtml: "<p>Mechanical upgrade.</p>", files: [files[5], files[6]] };
+  if (number === 113) return { ...base, bodyHtml: "<p>Mechanical upgrade.</p>", files: [files[5], files[6], reportFile] };
   return base;
 }
 
@@ -455,6 +531,8 @@ export function branchDetail(name) {
     files: name === "wip" ? [] : [files[1], files[6]],
     local: item.local,
     can: { review: false, comment: false, merge: false, draft: false, edit: false },
+    merge: null,
+    autoMerge: null,
   };
 }
 

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Bot, Check, Copy, RotateCcw, Trash2 } from "lucide-react";
+import { Bot, Check, Copy, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import type { AgentNote, Detail } from "../api";
 import { api } from "../lib/client";
 import { keys, queryClient } from "../lib/queries";
@@ -22,6 +22,7 @@ interface NotesApi {
   command: string;
   add: (note: { path?: string; line?: number; side?: "LEFT" | "RIGHT"; body: string }) => Promise<void>;
   reply: (id: string, body: string) => Promise<void>;
+  edit: (id: string, body: string) => Promise<void>;
   setDone: (id: string, done: boolean) => void;
   remove: (id: string) => void;
 }
@@ -37,7 +38,15 @@ export function NotesProvider({ detail, currentBranch, children }: { detail: Det
   const toast = useToast();
   const key = keys.notes(detail.branch);
   // The agent answers through `pile notes`, outside the app: poll so replies show up live.
-  const { data: notes = [] } = useQuery({ queryKey: key, queryFn: () => api.notes(detail.branch), staleTime: 2_000, refetchInterval: 4_000 });
+  // (Not while a change is on its way: a poll sent then could read the file before the
+  // change is written and show the note as it was until the next one.)
+  const writeKey = ["notes-write", detail.branch];
+  const { data: notes = [] } = useQuery({
+    queryKey: key,
+    queryFn: () => api.notes(detail.branch),
+    staleTime: 2_000,
+    refetchInterval: () => (queryClient.isMutating({ mutationKey: writeKey }) ? false : 4_000),
+  });
   const seen = useRef<Map<string, number> | null>(null);
   useEffect(() => {
     const replies = new Map(notes.map((n) => [n.id, n.replies?.filter((r) => r.author === "agent").length ?? 0]));
@@ -58,34 +67,46 @@ export function NotesProvider({ detail, currentBranch, children }: { detail: Det
   }, [notes, toast]);
   const github = detail.number !== null && detail.can.comment;
   const [target, setTarget] = useState<CommentTarget>(github && detail.can.review ? "github" : "agent");
-  const refresh = () => queryClient.invalidateQueries({ queryKey: key });
   const fail = (error: Error) => toast(<span className="text-bad">{error.message}</span>, { key: "note" });
+  // Every change to the notes: a poll already on its way may have read the file before
+  // the change was written, so it's cancelled first (and the list read again after),
+  // or it lands later and puts the old text back. The server's answer is shown as soon
+  // as it comes. `optimistic` shows the change before that.
+  const useWrite = <V,>(write: (v: V) => Promise<AgentNote | null>, optimistic?: (all: AgentNote[], v: V) => AgentNote[], adds = false) =>
+    useMutation({
+      mutationKey: writeKey,
+      mutationFn: write,
+      onMutate: async (v: V) => {
+        await queryClient.cancelQueries({ queryKey: key });
+        if (optimistic) queryClient.setQueryData<AgentNote[]>(key, (all = []) => optimistic(all, v));
+      },
+      // (Only a new note is added: one deleted meanwhile stays deleted.)
+      onSuccess: (note: AgentNote | null) => {
+        if (note)
+          queryClient.setQueryData<AgentNote[]>(key, (all = []) =>
+            all.some((n) => n.id === note.id) ? all.map((n) => (n.id === note.id ? note : n)) : adds ? [...all, note] : all,
+          );
+      },
+      onError: fail,
+      // (Not awaited: the composer is done once the server has answered.)
+      // (Only after the last of several changes on their way: an earlier one's read
+      // could reach the server before a later one is written.)
+      onSettled: () => {
+        if (queryClient.isMutating({ mutationKey: writeKey }) <= 1) void queryClient.invalidateQueries({ queryKey: key });
+      },
+    });
 
-  const add = useMutation({
-    mutationFn: (note: Parameters<NotesApi["add"]>[0]) => api.addNote({ ref: detail.ref, ...note }),
-    onSuccess: (note) => {
-      queryClient.setQueryData<AgentNote[]>(key, (all = []) => [...all, note]);
-      toast(
-        <>
-          <Bot size={14} className="text-merged" /> Note saved for your agent
-        </>,
-        { key: "note" },
-      );
-    },
-    onError: fail,
-  });
-  const update = useMutation({
-    mutationFn: ({ id, done }: { id: string; done: boolean }) => api.updateNote(id, { done }),
-    onMutate: ({ id, done }) => queryClient.setQueryData<AgentNote[]>(key, (all = []) => all.map((n) => (n.id === id ? { ...n, done } : n))),
-    onError: fail,
-    onSettled: refresh,
-  });
-  const remove = useMutation({
-    mutationFn: (id: string) => api.removeNote(id),
-    onMutate: (id) => queryClient.setQueryData<AgentNote[]>(key, (all = []) => all.filter((n) => n.id !== id)),
-    onError: fail,
-    onSettled: refresh,
-  });
+  const add = useWrite((note: Parameters<NotesApi["add"]>[0]) => api.addNote({ ref: detail.ref, ...note }), undefined, true);
+  const update = useWrite(
+    ({ id, done }: { id: string; done: boolean }) => api.updateNote(id, { done }),
+    (all, { id, done }) => all.map((n) => (n.id === id ? { ...n, done } : n)),
+  );
+  const edit = useWrite(({ id, body }: { id: string; body: string }) => api.updateNote(id, { body }));
+  const reply = useWrite(({ id, body }: { id: string; body: string }) => api.replyToNote(id, body));
+  const remove = useWrite(
+    (id: string) => api.removeNote(id).then(() => null),
+    (all, id) => all.filter((n) => n.id !== id),
+  );
 
   const value = useMemo<NotesApi>(
     () => ({
@@ -94,15 +115,18 @@ export function NotesProvider({ detail, currentBranch, children }: { detail: Det
       target: github ? target : "agent",
       setTarget,
       command: currentBranch === detail.branch ? "pile notes" : `pile notes --branch ${detail.branch}`,
-      add: (note) => add.mutateAsync(note).then(() => {}),
-      reply: (id, body) =>
-        api.replyToNote(id, body).then((note) => {
-          queryClient.setQueryData<AgentNote[]>(key, (all = []) => all.map((n) => (n.id === id ? note : n)));
-        }, (error) => {
-          // The composer keeps the text when this throws.
-          fail(error);
-          throw error;
-        }),
+      // (These throw on failure, after the toast: the composer keeps the text.)
+      add: (note) =>
+        add.mutateAsync(note).then(() =>
+          toast(
+            <>
+              <Bot size={14} className="text-merged" /> Note saved for your agent
+            </>,
+            { key: "note" },
+          ),
+        ),
+      reply: (id, body) => reply.mutateAsync({ id, body }).then(() => {}),
+      edit: (id, body) => edit.mutateAsync({ id, body }).then(() => {}),
       setDone: (id, done) => update.mutate({ id, done }),
       remove: (id) => remove.mutate(id),
     }),
@@ -147,6 +171,7 @@ export function TargetSwitch() {
 /** One note, inline in the diff or in the notes section. */
 export function NoteCard({ note, location }: { note: AgentNote; location?: ReactNode }) {
   const notes = useNotes()!;
+  const [editing, setEditing] = useState(false);
   return (
     <div className={cx("border-b border-line bg-merged-soft/40 px-3.5 py-3 last:border-b-0", note.done && "opacity-60")} data-note={note.id}>
       <div className="mb-1.5 flex h-6 items-center gap-2 leading-none text-fg-3">
@@ -160,11 +185,29 @@ export function NoteCard({ note, location }: { note: AgentNote; location?: React
           {note.done ? <RotateCcw size={12} /> : <Check size={12} />}
           {note.done ? "Reopen" : "Done"}
         </Button>
+        <Button variant="ghost" size="sm" icon className="shrink-0" onClick={() => setEditing(true)} aria-label="Edit note" data-tip="Edit">
+          <Pencil size={12} />
+        </Button>
         <Button variant="ghost" size="sm" icon className="shrink-0" onClick={() => notes.remove(note.id)} aria-label="Delete note" data-tip="Delete">
           <Trash2 size={12} />
         </Button>
       </div>
-      <div className={cx("whitespace-pre-wrap", note.done && !note.replies?.length && "line-through decoration-fg-4")}>{note.body}</div>
+      {editing ? (
+        <Composer
+          autoFocus
+          inset
+          initialText={note.body}
+          placeholder="Note for your agent"
+          submitLabel="Save"
+          onCancel={() => setEditing(false)}
+          onSubmit={async (body) => {
+            await notes.edit(note.id, body);
+            setEditing(false);
+          }}
+        />
+      ) : (
+        <div className={cx("whitespace-pre-wrap", note.done && !note.replies?.length && "line-through decoration-fg-4")}>{note.body}</div>
+      )}
       <NoteThread note={note} />
     </div>
   );
@@ -211,15 +254,37 @@ function NoteThread({ note }: { note: AgentNote }) {
   );
 }
 
-/**
- * Every note on this branch, how the agent gets them, and a box for notes about the
- * branch as a whole. Shown on local branches and wherever notes exist.
- */
-export function NotesSection({ local }: { local: boolean }) {
+/** How the agent reads the notes, for the discussion's header. */
+export function CopyNotesCommand() {
   const notes = useNotes();
   const toast = useToast();
-  if (!notes || (!local && notes.notes.length === 0)) return null;
-  const open = notes.notes.filter((n) => !n.done).length;
+  return notes ? <CopyCommand command={notes.command} toast={toast} /> : null;
+}
+
+/** How the agent reads the notes. */
+function CopyCommand({ command, toast }: { command: string; toast: ReturnType<typeof useToast> }) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={() => {
+        copy(command);
+        toast(`Copied “${command}”`, { key: "copy" });
+      }}
+      data-tip="Your agent reads the notes with this"
+    >
+      <Copy size={12} /> {command}
+    </Button>
+  );
+}
+
+/** The notes on lines of the diff, all in one place, and how the agent gets them. */
+export function NotesSection() {
+  const notes = useNotes();
+  const toast = useToast();
+  const lines = notes?.notes.filter((n) => n.path) ?? [];
+  if (!notes || lines.length === 0) return null;
+  const open = lines.filter((n) => !n.done).length;
   const jump = (note: AgentNote) => {
     const file = note.path ? document.getElementById(fileAnchor(note.path)) : null;
     file?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -228,61 +293,28 @@ export function NotesSection({ local }: { local: boolean }) {
   return (
     <section className="mt-9" data-notes-section>
       <div className="mb-3 flex h-7 items-center gap-2 text-[13px] font-medium text-fg-2">
-        <Bot size={14} className="text-merged" /> Notes for your agent
-        {notes.notes.length > 0 && <span className="font-normal text-fg-3 tabular">{open ? `${open} open` : "all done"}</span>}
+        <Bot size={14} className="text-merged" /> Notes on lines
+        <span className="font-normal text-fg-3 tabular">{open ? `${open} open` : "all done"}</span>
         <span className="flex-1" />
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            copy(notes.command);
-            toast(`Copied “${notes.command}”`, { key: "copy" });
-          }}
-          data-tip="Your agent reads the notes with this"
-        >
-          <Copy size={12} /> {notes.command}
-        </Button>
+        <CopyCommand command={notes.command} toast={toast} />
       </div>
       <div className="overflow-hidden rounded-xl border border-line bg-panel">
-        {notes.notes.length === 0 && (
-          <p className="px-3.5 py-3 text-fg-3">
-            Comment on lines in the diff, or on the branch below. Your agent picks them up with <code>{notes.command}</code>.
-          </p>
-        )}
-        {notes.notes.map((note) => (
+        {lines.map((note) => (
           <NoteCard
             key={note.id}
             note={note}
             location={
-              note.path ? (
-                // Long paths give up their folders first; the file name and line stay.
-                <button className="flex min-w-0 items-baseline font-mono text-[11.5px] text-fg-2 hover:text-accent" onClick={() => jump(note)} title={`${note.path}:${note.line}`}>
-                  {note.path.includes("/") && <span className="truncate">{note.path.slice(0, note.path.lastIndexOf("/") + 1)}</span>}
-                  <span className="shrink-0 whitespace-nowrap">
-                    {note.path.slice(note.path.lastIndexOf("/") + 1)}:{note.line}
-                    {note.side === "LEFT" && " (old)"}
-                  </span>
-                </button>
-              ) : (
-                <span className="text-[11.5px]">whole branch</span>
-              )
+              // Long paths give up their folders first; the file name and line stay.
+              <button className="flex min-w-0 items-baseline font-mono text-[11.5px] text-fg-2 hover:text-accent" onClick={() => jump(note)} title={`${note.path}:${note.line}`}>
+                {note.path!.includes("/") && <span className="truncate">{note.path!.slice(0, note.path!.lastIndexOf("/") + 1)}</span>}
+                <span className="shrink-0 whitespace-nowrap">
+                  {note.path!.slice(note.path!.lastIndexOf("/") + 1)}:{note.line}
+                  {note.side === "LEFT" && " (old)"}
+                </span>
+              </button>
             }
           />
         ))}
-        <div className="border-t border-line p-1.5">
-          <Composer
-            compact
-            inset
-            placeholder="Note for your agent about the whole branch…"
-            submitLabel="Save note"
-            footerStart={
-              <span className="inline-flex items-center gap-1.5 text-merged">
-                <Bot size={13} /> {plural(open, "open note")} so far
-              </span>
-            }
-            onSubmit={(body) => notes.add({ body })}
-          />
-        </div>
       </div>
     </section>
   );

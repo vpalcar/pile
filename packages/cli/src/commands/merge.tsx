@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Box, Text } from "ink";
-import { PileInstance } from "@pile/core";
-import { GitHubInstance, PullRequest, getBlockingReasons, parsePRNumber, type BlockingReason } from "@pile/github";
+import { PileInstance, mapLimit } from "@pile/core";
+import { GitHubInstance, PullRequest, parsePRNumber, type BlockingReason } from "@pile/github";
 import { Spinner } from "../components/Spinner.js";
 import { SuccessMessage, WarningMessage } from "../components/Message.js";
 import {
@@ -19,6 +19,7 @@ import {
 } from "../utils/pr-target.js";
 import { getMergeSuccessMessage, getRiskyTimeWarning } from "../utils/fun.js";
 import { cleanupMergedBranch } from "../utils/merge-cleanup.js";
+import { mergeRules, mergingNow, planStackMerge, readStep, type StackPR } from "../utils/merge-plan.js";
 
 export interface MergeCommandProps {
   /** Branch, PR number, #number or PR URL. Default: current branch. */
@@ -59,6 +60,21 @@ function getReasonIcon(type: BlockingReason["type"]): { icon: string; color: str
   }
 }
 
+/** What didn't block the merge but is worth knowing (optional checks failing, say). */
+function Warnings({ warnings }: { warnings: string[] }): React.ReactElement | null {
+  if (warnings.length === 0) return null;
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      {warnings.map((warning, i) => (
+        <Box key={i}>
+          <Text color="yellow">  ! </Text>
+          <Text>{warning}</Text>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
 /**
  * The PR for a branch with reviews and checks, or null. The PR number pile stored at
  * submit time wins (it survives renames); otherwise the newest PR for the branch.
@@ -92,6 +108,7 @@ export function MergeCommand({
   const [blockedPR, setBlockedPR] = useState<BlockedPR | null>(null);
   const [mergeMethod, setMergeMethod] = useState<string>("squash");
   const [nativeStack, setNativeStack] = useState<number | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
 
   useEffect(() => {
     async function mergeStack() {
@@ -110,10 +127,18 @@ export function MergeCommand({
 
         // Merge the stack from the bottom up to (and including) the target branch.
         const stackBranches = pile.stack.getAncestry(targetBranch);
+        // Where it lands, and whose rules judge it. (A stack pile tracks on a branch it
+        // doesn't, such as a release branch, isn't told apart from one on a teammate's
+        // branch: that root is in the stack and, without an open PR, the merge stops.)
+        const landsOn = trunk;
         const merged: MergedPR[] = [];
         let nativeStackNumber: number | null = null;
 
-        const block = (branch: string, pr: PullRequest, reasons: BlockingReason[]) => {
+        // (Bottom first, as in the stack: merged ones higher up may be cleaned up early.)
+        const sortMerged = () => merged.sort((a, b) => stackBranches.indexOf(a.branch) - stackBranches.indexOf(b.branch));
+        const block = (branch: string, pr: PullRequest, reasons: BlockingReason[], warnings: string[] = []) => {
+          setWarnings(warnings);
+          sortMerged();
           setBlockedPR({ branch, prNumber: pr.number, title: pr.title, reasons });
           setMergedPRs(merged);
           if (options.json || !options.interactive) {
@@ -124,51 +149,83 @@ export function MergeCommand({
               data: {
                 merged,
                 blockedAt: { branch, prNumber: pr.number, blocking: reasons },
+                ...(warnings.length && { warnings }),
               },
             });
           }
           process.exitCode = 1;
           setState("blocked");
         };
+        const noOpenPR = (branch: string) => {
+          sortMerged();
+          const error: CommandError = {
+            code: "NO_OPEN_PR",
+            message: `No open PR found for branch: ${branch}`,
+            hint: "Run `pile submit -s` to create PRs for the stack.",
+            data: { merged },
+          };
+          if (options.json || !options.interactive) exitWithError(options, error);
+          process.exitCode = 1;
+          setFailure(error);
+          setMergedPRs(merged);
+          setState("no_pr");
+        };
 
-        for (const branchToMerge of stackBranches) {
+        // PRs already merged at the bottom are cleaned up; every other one must be open.
+        // (Merged ones higher up are cleaned up only once the merge goes ahead: a merge that's
+        // blocked changes nothing above what was already done.)
+        // (A few at a time: each is several reads, and a burst trips GitHub's secondary limit.)
+        const found = await mapLimit(stackBranches, 4, (b) => findBranchPR(pile, github, b));
+        const bottomMerged = found.findIndex((pr) => !pr?.merged);
+        const leading = bottomMerged < 0 ? stackBranches.length : bottomMerged;
+        const cleanUp = async (i: number) => {
+          await cleanupMergedBranch(pile, github, stackBranches[i], landsOn);
+          merged.push({ branch: stackBranches[i], prNumber: found[i]!.number, title: found[i]!.title });
+        };
+        for (let i = 0; i < leading; i++) await cleanUp(i);
+        // (A cleanup moves the PRs above onto the trunk: read them as they are now. One merged
+        // meanwhile, on GitHub, is cleaned up with the other merged ones above.)
+        if (merged.length) {
+          const reread = await mapLimit(stackBranches, 4, (b, i) => (found[i]?.merged ? Promise.resolve(found[i]) : findBranchPR(pile, github, b)));
+          reread.forEach((pr, i) => (found[i] = pr));
+        }
+        const openBranches = stackBranches.filter((_, i) => readStep(found[i]) !== "merged");
+        const missing = openBranches.find((b) => readStep(found[stackBranches.indexOf(b)]) === "missing");
+        if (missing) return noOpenPR(missing);
+        const entries: StackPR[] = openBranches.map((branch) => ({ branch, pr: found[stackBranches.indexOf(branch)]! }));
+
+        // Judged by the rules of the branch it lands on, as the review app's merge button
+        // judges it, before anything is merged: nothing is merged if any PR can't be.
+        const required = await mergeRules(github, landsOn);
+        let plan = planStackMerge(entries, { required, landsOn });
+        setWarnings(plan.warnings);
+        if (plan.blocked && !force) return block(plan.blocked.branch, plan.blocked.pr, plan.blocked.reasons, plan.warnings);
+        for (let i = leading; i < stackBranches.length; i++) if (found[i]?.merged) await cleanUp(i);
+
+        for (const [index, entry] of entries.entries()) {
+          const branchToMerge = entry.branch;
           setCurrentMerging(branchToMerge);
-
-          const pr = await findBranchPR(pile, github, branchToMerge);
-
-          if (pr?.merged) {
-            // Already merged, clean up and continue
-            await cleanupMergedBranch(pile, github, branchToMerge, trunk);
-            merged.push({ branch: branchToMerge, prNumber: pr.number, title: pr.title });
+          // (After a merge below, read again: its base and GitHub's view of it moved.)
+          const pr = index === 0 ? entry.pr : await findBranchPR(pile, github, branchToMerge);
+          const step = readStep(pr);
+          if (step === "missing") return noOpenPR(branchToMerge);
+          if (step === "merged") {
+            // (Merged meanwhile, on GitHub: auto-merge, say. Cleaned up, and on to the next.)
+            await cleanupMergedBranch(pile, github, branchToMerge, landsOn);
+            merged.push({ branch: branchToMerge, prNumber: pr!.number, title: pr!.title });
             continue;
           }
-
-          if (!pr || pr.state !== "open") {
-            const message = `No open PR found for branch: ${branchToMerge}`;
-            const error: CommandError = {
-              code: "NO_OPEN_PR",
-              message,
-              hint: "Run `pile submit -s` to create PRs for the stack.",
-              data: { merged },
-            };
-            if (options.json || !options.interactive) exitWithError(options, error);
-            process.exitCode = 1;
-            setFailure(error);
-            setMergedPRs(merged);
-            setState("no_pr");
-            return;
-          }
+          if (!pr) return noOpenPR(branchToMerge);
 
           // A PR in a native GitHub stack can only be merged through GitHub's async
           // endpoint, which merges it and every open PR below it atomically.
           if (pr.stack) {
-            const remaining = stackBranches.slice(stackBranches.indexOf(branchToMerge));
-            const found = await Promise.all(
-              remaining.map((b) => (b === branchToMerge ? pr : findBranchPR(pile, github, b))),
-            );
-            const entries = remaining.map((branch, i) => ({ branch, pr: found[i] }));
+            const remaining = entries.slice(index).map((e) => e.branch);
+            // (Every one read again, this one too: judged as they are when merged.)
+            const found = await mapLimit(remaining, 4, (b) => findBranchPR(pile, github, b));
+            const stackEntries = remaining.map((branch, i) => ({ branch, pr: found[i] }));
 
-            const outside = entries.find(
+            const outside = stackEntries.find(
               (e) => !e.pr || e.pr.state !== "open" || e.pr.stack?.number !== pr.stack!.number,
             );
             if (outside) {
@@ -186,26 +243,30 @@ export function MergeCommand({
               return;
             }
 
-            // Check every PR first: the merge is all-or-nothing.
-            for (const entry of entries) {
-              const reasons = getBlockingReasons(entry.pr!);
-              if (reasons.length > 0 && !force) return block(entry.branch, entry.pr!, reasons);
+            // (Judged above with the rest; again as just read, which GitHub's merge is
+            // pinned to: a push since the first read isn't merged unseen.)
+            if (!force) {
+              const again = planStackMerge(stackEntries as StackPR[], { required, landsOn });
+              if (again.blocked) return block(again.blocked.branch, again.blocked.pr, again.blocked.reasons, again.warnings);
+              // (What's said after the merge is about these reads.)
+              plan = planStackMerge([...entries.slice(0, index), ...(stackEntries as StackPR[])], { required, landsOn });
+              setWarnings(plan.warnings);
             }
             if (force) {
-              for (const entry of entries.filter((e) => e.pr!.draft)) {
-                await github.prs.markReadyForReview(entry.pr!.number);
+              for (const e of stackEntries.filter((e) => e.pr!.draft)) {
+                await github.prs.markReadyForReview(e.pr!.number);
               }
             }
 
-            const top = entries[entries.length - 1];
+            const top = stackEntries[stackEntries.length - 1];
             nativeStackNumber = pr.stack.number;
             setNativeStack(pr.stack.number);
-            setCurrentMerging(`${entries.length} PR${entries.length === 1 ? "" : "s"} up to ${top.branch}`);
+            setCurrentMerging(`${stackEntries.length} PR${stackEntries.length === 1 ? "" : "s"} up to ${top.branch}`);
             setState("merging");
             const result = await github.prs.mergeAsyncAndWait(top.pr!.number, method, { sha: top.pr!.head.sha });
 
             if (result.status === "enqueued") {
-              const queued = entries.map((e) => ({ branch: e.branch, prNumber: e.pr!.number, title: e.pr!.title }));
+              const queued = stackEntries.map((e) => ({ branch: e.branch, prNumber: e.pr!.number, title: e.pr!.title }));
               setMergedPRs(queued);
               if (options.json) {
                 console.log(formatJson(createResult(true, {
@@ -214,6 +275,7 @@ export function MergeCommand({
                   mergeMethod: method,
                   target: target ?? null,
                   stack: pr.stack.number,
+                  ...(plan.warnings.length && { warnings: plan.warnings }),
                 })));
                 process.exit(0);
               }
@@ -223,26 +285,26 @@ export function MergeCommand({
 
             const mergedNumbers = new Set((await github.prs.getMergedInStack(pr.stack.number)).map((m) => m.number));
             setState("cleaning");
-            for (const entry of entries) {
-              if (!mergedNumbers.has(entry.pr!.number)) continue;
-              merged.push({ branch: entry.branch, prNumber: entry.pr!.number, title: entry.pr!.title });
+            for (const e of stackEntries) {
+              if (!mergedNumbers.has(e.pr!.number)) continue;
+              merged.push({ branch: e.branch, prNumber: e.pr!.number, title: e.pr!.title });
               // GitHub retargets and rebases the PRs above; only local state needs updating.
-              await cleanupMergedBranch(pile, github, entry.branch, trunk, false);
+              await cleanupMergedBranch(pile, github, e.branch, landsOn, false);
             }
             break;
           }
 
-          // A stack merge lands every PR on the trunk. One still based on the branch below
-          // (just merged) would land there instead, so move it onto the trunk first, and
-          // stop rather than merge it anywhere else.
-          if (pr.base.ref !== trunk) {
+          // A stack merge lands every PR where the stack lands (the trunk). One still based
+          // on the branch below (just merged) would land there instead, so move it first,
+          // and stop rather than merge it anywhere else.
+          if (pr.base.ref !== landsOn) {
             try {
-              await github.prs.update({ number: pr.number, base: trunk });
+              await github.prs.update({ number: pr.number, base: landsOn });
             } catch (retargetErr) {
               const error: CommandError = {
                 code: "NOT_ON_TRUNK",
-                message: `#${pr.number} is based on ${pr.base.ref}, and GitHub refused to move it onto ${trunk}: ${retargetErr instanceof Error ? retargetErr.message : String(retargetErr)}`,
-                hint: `Nothing more was merged. Change the PR's base to ${trunk} on GitHub, then run \`pile merge\` again.`,
+                message: `#${pr.number} is based on ${pr.base.ref}, and GitHub refused to move it onto ${landsOn}: ${retargetErr instanceof Error ? retargetErr.message : String(retargetErr)}`,
+                hint: `Nothing more was merged. Change the PR's base to ${landsOn} on GitHub, then run \`pile merge\` again.`,
                 data: { merged },
               };
               if (options.json || !options.interactive) exitWithError(options, error);
@@ -255,10 +317,10 @@ export function MergeCommand({
           }
 
           // Checks and reviews come from the enriched PR, so they actually gate the merge.
-          const reasons = getBlockingReasons(pr);
+          const reasons = mergingNow(pr, required, index > 0);
 
           if (reasons.length > 0 && !force) {
-            return block(branchToMerge, pr, reasons);
+            return block(branchToMerge, pr, reasons, plan.warnings);
           }
 
           // A forced merge of a draft has to mark it ready first (GraphQL only).
@@ -271,10 +333,15 @@ export function MergeCommand({
           setState("merging");
           for (let attempt = 1; ; attempt++) {
             try {
-              await github.prs.merge(pr.number, method);
+              // (At the head judged: a push since isn't merged unseen; GitHub refuses it.)
+              await github.prs.merge(pr.number, method, pr.head.sha);
               break;
             } catch (mergeErr) {
-              if (attempt >= 5 || !/base branch was modified|not mergeable/i.test(mergeErr instanceof Error ? mergeErr.message : "")) throw mergeErr;
+              const message = mergeErr instanceof Error ? mergeErr.message : "";
+              // (Pushed to since it was judged: not merged, nothing more is.)
+              if (/head branch was modified/i.test(message))
+                return block(branchToMerge, pr, [{ type: "blocked", message: "Pushed to since its checks were judged: run `pile merge` again" }], plan.warnings);
+              if (attempt >= 5 || !/base branch was modified|not mergeable/i.test(message)) throw mergeErr;
               await new Promise((resolve) => setTimeout(resolve, attempt * 1500));
             }
           }
@@ -283,21 +350,22 @@ export function MergeCommand({
 
           // Clean up the merged branch
           setState("cleaning");
-          await cleanupMergedBranch(pile, github, branchToMerge, trunk);
+          await cleanupMergedBranch(pile, github, branchToMerge, landsOn);
         }
 
-        // Update trunk. Only leave the current branch if it was just merged.
+        // Update the trunk the stack landed on. Only leave
+        // the current branch if it was just merged.
         await pile.git.fetch(true);
         const currentMerged = merged.some((m) => m.branch === currentBranch);
         if (currentMerged) {
-          await pile.git.checkout(trunk);
+          await pile.git.checkout(landsOn);
           try {
-            await pile.git.pull(trunk);
+            await pile.git.pull(landsOn);
           } catch {
             // Might fail if not tracking
           }
         } else {
-          await pile.git.fastForward(trunk);
+          await pile.git.fastForward(landsOn);
         }
 
         // Delete branches that could not be deleted during cleanup because they
@@ -310,6 +378,7 @@ export function MergeCommand({
           }
         }
 
+        sortMerged();
         setMergedPRs(merged);
 
         if (options.json) {
@@ -323,6 +392,7 @@ export function MergeCommand({
                 mergeMethod: method,
                 target: target ?? null,
                 stack: nativeStackNumber,
+                ...(plan.warnings.length && { warnings: plan.warnings }),
               })
             )
           );
@@ -377,6 +447,7 @@ export function MergeCommand({
               </Box>
             ))}
           </Box>
+          <Warnings warnings={warnings} />
           <Box marginTop={1}>
             <Text color="gray">  {getMergeSuccessMessage()} </Text>
           </Box>
@@ -413,6 +484,7 @@ export function MergeCommand({
               );
             })}
           </Box>
+          <Warnings warnings={warnings} />
           <Box marginTop={1}>
             <Text color="gray">  Run `pile status` for more details</Text>
           </Box>

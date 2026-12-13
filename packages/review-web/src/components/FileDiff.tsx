@@ -1,14 +1,79 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, ChevronDown, ChevronsUpDown, Copy, ExternalLink, FileCode2, Plus } from "lucide-react";
 import type { AgentNote, DiffFile, InlineComment } from "../api";
-import { gapLines, gaps, languageFor, parsePatch, toSplitRows, wordDiff, type DiffLine, type Gap, type Hunk } from "../lib/diff";
-import { highlightBlocks, highlightLines, type Token } from "../lib/highlight";
+import { agreesWithPatch, gapLines, gaps, languageFor, parsePatch, toSplitRows, wordDiff, type DiffLine, type Gap, type Hunk } from "../lib/diff";
+import { highlightBlocks, highlightLinesChunked, type Token } from "../lib/highlight";
 import { api } from "../lib/client";
 import { copy, timeAgo } from "../lib/util";
 import { Avatar, Button, buttonClass, cx, DiffStat, Pill, StatusLetter, useToast } from "./ui";
 import { Composer } from "./Composer";
 import { NoteCard, TargetSwitch, useNotes } from "./Notes";
 import { Markdown } from "./Markdown";
+
+
+/** Files longer than this are highlighted hunk by hunk (a whole one would be slow). */
+const WHOLE_FILE_MAX_LINES = 3000;
+const WHOLE_FILE_MAX_CHARS = 300_000;
+/** The same in bytes, for the server (multi-byte text is longer in bytes). */
+const WHOLE_FILE_MAX_BYTES = 2 * WHOLE_FILE_MAX_CHARS;
+/** How long highlighting waits for the whole files before going hunk by hunk. */
+const WHOLE_FILE_WAIT_MS = 500;
+/** The last line of the hunks on one side (no spread of every line number, which a huge diff overflows). */
+const lastLine = (hunks: Hunk[], side: "old" | "new") =>
+  hunks.reduce((n, h) => Math.max(n, side === "old" ? h.oldStart + h.oldLines - 1 : h.newStart + h.newLines - 1), 0);
+
+/**
+ * Tokens by line number for a file's first `upTo` lines (from line 1: starting later
+ * could start inside a docstring and get every quote after it wrong; whole files are
+ * capped, so it's bounded). A chunk at a time, between frames, so a long file or
+ * several near the viewport don't hold the page; given up when `stop` says so. Null if
+ * the highlighter can't.
+ */
+async function highlightFrom1(lines: string[], upTo: number, lang: string | null, stop: () => boolean): Promise<Map<number, Token[]> | null> {
+  const between = () =>
+    new Promise<void>((resolve, reject) => {
+      const go = () => (stop() ? reject(new Error("stopped")) : resolve());
+      if (typeof requestIdleCallback === "function") requestIdleCallback(go, { timeout: 200 });
+      else setTimeout(go, 0);
+    });
+  const tokens = await highlightLinesChunked(lines.slice(0, upTo), lang, between).catch(() => null);
+  return tokens && new Map(tokens.map((t, i) => [i + 1, t]));
+}
+/** Whole files read for highlighting, by commit and path (a file is the same at a commit). */
+const wholeFiles = new Map<string, Promise<{ lines: string[]; blob?: string } | null>>();
+function readWholeFile(sha: string, path: string, mergeBaseWith?: string): Promise<{ lines: string[]; blob?: string } | null> {
+  const key = `${sha}:${mergeBaseWith ?? ""}:${path}`;
+  let read = wholeFiles.get(key);
+  if (!read) {
+    // Read locally only, and only when small enough (see the server's file()).
+    // (Too large stays so; not there (yet: a commit fetched since, say) is asked again
+    // the next time the file is shown after a minute; any other failure, the next time.)
+    // (One that doesn't fit is kept as nothing, not as its lines.)
+    read = api.file(sha, path, { maxBytes: WHOLE_FILE_MAX_BYTES, mergeBaseWith }).then(
+      ({ lines, blob }) => (fitsWhole(lines) ? { lines, blob } : null),
+      (error: { status?: number }) => {
+        if (error.status === 404) setTimeout(() => wholeFiles.get(key) === read && wholeFiles.delete(key), 60_000);
+        else if (error.status !== 413 && wholeFiles.get(key) === read) wholeFiles.delete(key);
+        return null;
+      },
+    );
+    // (Only commits are what they are for good: a branch name moves.)
+    if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha) && (!mergeBaseWith || /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(mergeBaseWith))) wholeFiles.set(key, read);
+    if (wholeFiles.size > 60) wholeFiles.delete(wholeFiles.keys().next().value!);
+  }
+  return read;
+}
+/**
+ * Whether a file read (its blob, when the server says) is the head file of the diff
+ * entry with this file.sha (GitHub's starts with the head's blob; a local diff's doesn't).
+ */
+const headBlobOf = (fileSha: string) => (/^[0-9a-f]{40}(?:[0-9a-f]{24})?:/.test(fileSha) ? fileSha.split(":")[0] : null);
+const isDiffsBlob = (blob: string | undefined, fileSha: string) => {
+  const head = headBlobOf(fileSha);
+  return !blob || head === null || head === blob;
+};
+const fitsWhole = (lines: string[]) => lines.length <= WHOLE_FILE_MAX_LINES && lines.reduce((n, l) => n + l.length + 1, 0) <= WHOLE_FILE_MAX_CHARS;
+
 
 export type Side = "LEFT" | "RIGHT";
 export interface PendingComment {
@@ -37,6 +102,8 @@ interface Props {
 }
 
 const LARGE_DIFF = 1200;
+const NONE_REVEALED: Record<string, number> = {};
+const NO_TOKENS = { hunks: null, sha: "", old: new Map<number, Token[]>(), new: new Map<number, Token[]>(), oldWhole: false, newWhole: false };
 const EXPAND_STEP = 20;
 
 export const FileDiff = memo(function FileDiff(props: Props) {
@@ -213,51 +280,151 @@ function DiffBody(props: Props) {
   const hunks = useMemo(() => parsePatch(file.patch ?? ""), [file.patch]);
   const lang = languageFor(file.path);
 
-  // Full file (new side), fetched when the user expands context.
-  const [fileLines, setFileLines] = useState<string[] | null>(null);
-  const [revealed, setRevealed] = useState<Record<string, number>>({});
+  // Full file (new side), fetched when the user expands context, and how much of each gap
+  // is shown: for the file.sha they were read at. After a push that changed this file
+  // they're the old head's, so not used (from the first render with the new head on).
+  const [context, setContext] = useState<{ sha: string; lines: string[] | null; revealed: Record<string, number> }>({ sha: file.sha, lines: null, revealed: {} });
+  const contextNow = context.sha === file.sha ? context : null;
+  const fileLines = contextNow?.lines ?? null;
+  const revealed = contextNow?.revealed ?? NONE_REVEALED;
+  const setFileLines = (lines: string[]) => setContext((c) => ({ sha: file.sha, lines, revealed: c.sha === file.sha ? c.revealed : {} }));
+  const setRevealed = (update: (r: Record<string, number>) => Record<string, number>) =>
+    setContext((c) => (c.sha === file.sha ? { ...c, revealed: update(c.revealed) } : c));
   const [loadingGap, setLoadingGap] = useState<string | null>(null);
 
   // An added or removed file's patch is the whole file: there's no context to reveal.
   const wholeFile = file.status === "added" || file.status === "removed";
   const allGaps = useMemo(() => (wholeFile ? [] : gaps(hunks, fileLines?.length ?? null)), [hunks, fileLines, wholeFile]);
 
-  // Syntax tokens: each hunk highlighted on its own (the lines between hunks aren't here, so
-  // a comment closed in a hidden gap mustn't color what follows); the whole new file once loaded.
-  const [tokens, setTokens] = useState<{ old: Map<number, Token[]>; new: Map<number, Token[]> }>({ old: new Map(), new: new Map() });
+  // The whole files, for highlighting with what's above each hunk (as GitHub's view does):
+  // a hunk can start inside a string or comment opened above it (a docstring's closing
+  // quotes), which on its own it would read as opening one, coloring the code after it.
+  // Used only where they agree with the patch (the base may have moved since the diff),
+  // and only for the patch they were checked against (a push brings another).
+  // (What they're read for: this patch, file and pair of commits; a new one is a new object.)
+  const readFor = useMemo(() => ({ hunks, sha: file.sha, baseSha: props.baseSha, headSha: props.headSha }), [hunks, file.sha, props.baseSha, props.headSha]);
+  const [whole, setWhole] = useState<{ for: typeof readFor; old: string[] | null; new: string[] | null } | null>(null);
+  const wholeNow = whole?.for === readFor ? whole : null;
+  // (Highlighting waits for them a moment, so code isn't colored twice; anything new waits
+  // again, as wholeNow is let go.)
+  const [waitedFor, setWaitedFor] = useState<typeof readFor | null>(null);
+  const waited = waitedFor === readFor;
+  const setWaited = (done: boolean) => setWaitedFor(done ? readFor : null);
   useEffect(() => {
+    // (Nothing above the only hunk, or the patch is the whole file: hunks are enough.)
+    const needless = file.status === "added" || file.status === "removed" || hunks.length === 0 || (hunks.length === 1 && hunks[0].oldStart <= 1 && hunks[0].newStart <= 1);
+    setWaited(false);
+    if (!lang || needless) return setWaited(true);
+    let cancelled = false;
+    const timer = setTimeout(() => !cancelled && setWaited(true), WHOLE_FILE_WAIT_MS);
+    const { baseSha, headSha } = props;
+    // (GitHub's file.sha starts with the head's blob: the head file read must be it. A
+    // page read mid-push can pair a new file list with the old head; its file would agree
+    // with an unchanged patch and color it from the wrong file.)
+    let otherFile = false;
+    const read = (sha: string, path: string, side: "old" | "new") =>
+      // (The base side where the diff was taken from: its merge base with the head.)
+      readWholeFile(sha, path, side === "old" ? headSha : undefined).then((got) => {
+        // (No head file to check, not fetched yet or too large: nor is the base side's merge
+        // base known to be the diff's.)
+        if (side === "new" && (got ? !isDiffsBlob(got.blob, file.sha) : headBlobOf(file.sha) !== null)) otherFile = true;
+        return got && agreesWithPatch(hunks, got.lines, side) ? got.lines : null;
+      });
+    // (The base side's tokens are shown only on removed lines: none, no read.)
+    const removes = hunks.some((h) => h.lines.some((l) => l.kind === "del"));
+    void Promise.all([removes ? read(baseSha, file.previousPath ?? file.path, "old") : null, read(headSha, file.path, "new")]).then(([oldLines, newLines]) => {
+      if (cancelled) return;
+      // (Not this file.sha's head file: neither side is from what this diff is of.)
+      if (otherFile) oldLines = newLines = null;
+      // (Nothing to use: no new state, so nothing is highlighted again for it.)
+      if (oldLines || newLines) setWhole({ for: readFor, old: oldLines, new: newLines });
+      setWaited(true);
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [readFor, lang, file.status, file.path, file.previousPath]);
+
+  // Syntax tokens: from the whole file where there is one (up to the last line the diff
+  // shows; all of it once context is revealed); else each hunk on its own (the lines
+  // between hunks aren't here, so a comment closed in a hidden gap mustn't color what
+  // follows).
+  // (Kept with the patch and file.sha they were computed for, and shown only for those: a
+  // push may bring another patch, or the same one on another file (the base moved), and
+  // effects run after the first paint with the new props.)
+  // (Whether each side came from its whole file: a later pass with no whole file to read,
+  // its wait for a new head's given up say, keeps that side rather than going hunk by hunk
+  // on the same file.)
+  const [computed, setTokens] = useState<{ hunks: Hunk[] | null; sha: string; old: Map<number, Token[]>; new: Map<number, Token[]>; oldWhole: boolean; newWhole: boolean }>(NO_TOKENS);
+  const tokens = computed.hunks === hunks && computed.sha === file.sha ? computed : NO_TOKENS;
+  const tokensRef = useRef(tokens);
+  tokensRef.current = tokens;
+  useEffect(() => {
+    if (!waited) return;
     let cancelled = false;
     const oldBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "add"));
     const newBlocks = hunks.map((h) => h.lines.filter((l) => l.kind !== "del"));
+    // (Revealed context: the whole file, as before, however long: the user asked to see it.)
+    const revealedLines = fileLines && agreesWithPatch(hunks, fileLines, "new") ? fileLines : null;
+    // Otherwise the whole file from its first line to the last hunk's end.
+    const oldSource = wholeNow?.old ?? null;
+    const newSource = wholeNow?.new ?? null;
+    const stop = () => cancelled;
+    const before = tokensRef.current;
+    const whole = (lines: string[] | null, upTo: number, kept: Map<number, Token[]> | null) =>
+      lines ? highlightFrom1(lines, upTo, lang, stop).then((t) => t ?? kept) : Promise.resolve(kept);
+    // (Where there's none, or the highlighter can't do it: hunk by hunk.)
+    const blocks = (b: DiffLine[][]) => highlightBlocks(b.map((lines) => lines.map((l) => l.text)), lang);
+    const keptNew = before.newWhole ? before.new : null;
     Promise.all([
-      highlightBlocks(oldBlocks.map((b) => b.map((l) => l.text)), lang),
-      fileLines ? highlightLines(fileLines, lang) : null,
-      fileLines ? null : highlightBlocks(newBlocks.map((b) => b.map((l) => l.text)), lang),
-    ]).then(([oldTokens, wholeNew, newTokens]) => {
+      whole(oldSource, lastLine(hunks, "old"), before.oldWhole ? before.old : null),
+      revealedLines ? whole(revealedLines, revealedLines.length, keptNew) : whole(newSource, lastLine(hunks, "new"), keptNew),
+    ])
+      // (Cancelled: no hunk-by-hunk pass for a result nobody will see.)
+      .then(async ([wholeOld, wholeNew]) => [wholeOld, wholeOld || cancelled ? null : await blocks(oldBlocks), wholeNew, wholeNew || cancelled ? null : await blocks(newBlocks)] as const)
+      .then(([wholeOld, oldTokens, wholeNew, newTokens]) => {
       if (cancelled) return;
-      const oldMap = new Map<number, Token[]>();
-      const newMap = new Map<number, Token[]>();
-      oldTokens.forEach((block, b) => block?.forEach((t, i) => oldMap.set(oldBlocks[b][i].oldNumber!, t)));
-      if (wholeNew) wholeNew.forEach((t, i) => newMap.set(i + 1, t));
+      const oldMap = new Map<number, Token[]>(wholeOld ?? []);
+      const newMap = new Map<number, Token[]>(wholeNew ?? []);
+      oldTokens?.forEach((block, b) => block?.forEach((t, i) => oldMap.set(oldBlocks[b][i].oldNumber!, t)));
       newTokens?.forEach((block, b) => block?.forEach((t, i) => newMap.set(newBlocks[b][i].newNumber!, t)));
-      setTokens({ old: oldMap, new: newMap });
+      setTokens({ hunks, sha: file.sha, old: oldMap, new: newMap, oldWhole: !!wholeOld, newWhole: !!wholeNew });
     });
     return () => {
       cancelled = true;
     };
-  }, [hunks, lang, fileLines]);
+  }, [hunks, file.sha, lang, fileLines, wholeNow, waited]);
 
+  const fileShaRef = useRef(file.sha);
+  fileShaRef.current = file.sha;
   const expand = async (key: string, gap: Gap, all: boolean) => {
-    let lines = fileLines;
+    // (The head file read for highlighting is the one wanted: no need to read it again.)
+    let lines = fileLines ?? wholeNow?.new ?? null;
+    if (lines && !fileLines) setFileLines(lines);
     if (!lines) {
       setLoadingGap(key);
       try {
-        lines = (await api.file(props.headSha, file.path)).lines;
-        // A final newline isn't a line of its own.
-        if (lines.length > 0 && lines[lines.length - 1] === "") lines = lines.slice(0, -1);
+        // (The server has taken the final newline off already: a blank last line is a line.)
+        const read = await api.file(props.headSha, file.path);
+        lines = read.lines;
+        // (This file changed meanwhile: these are the old one's lines; let them go. A push
+        // to other files leaves file.sha, and these lines, as they are.)
+        if (file.sha !== fileShaRef.current) {
+          setLoadingGap(null);
+          return;
+        }
+        // (Not the file this diff is of: a page read mid-push, its head not yet the files'.)
+        if (!isDiffsBlob(read.blob, file.sha)) {
+          setLoadingGap(null);
+          toast(`${file.path} changed since this page was read: more of it once the page has caught up`, { key: "expand" });
+          return;
+        }
         setFileLines(lines);
       } catch (error) {
         setLoadingGap(null);
+        // (After a push that changed this file it was the old one's context: nothing to say.)
+        if (file.sha !== fileShaRef.current) return;
         toast(`Couldn't load more of ${file.path}: ${(error as Error).message}`, { key: "expand" });
         return;
       }
@@ -567,8 +734,11 @@ function DiffBody(props: Props) {
 /** Code with syntax colors and an optional changed-range highlight. */
 function Code({ text, tokens, range, kind }: { text: string; tokens: Token[] | null; range: [number, number] | null; kind: DiffLine["kind"] }) {
   if (text === "") return <>{"​"}</>;
-  const segments: Array<{ text: string; color?: string; light?: string }> = tokens?.length
-    ? tokens.map((t) => ({ text: t.content, color: t.dark, light: t.light }))
+  // (Tokens of another text, from a highlight still on its way, aren't shown.)
+  // (A CRLF line keeps its "\r" in the patch; the highlighter drops it.)
+  const fits = !!tokens?.length && tokens.map((t) => t.content).join("").replace(/\r$/, "") === text.replace(/\r$/, "");
+  const segments: Array<{ text: string; color?: string; light?: string }> = fits
+    ? tokens!.map((t) => ({ text: t.content, color: t.dark, light: t.light }))
     : [{ text }];
   if (!range) return <>{segments.map((s, i) => <Seg key={i} {...s} />)}</>;
 
@@ -701,7 +871,8 @@ function Thread(props: {
           />
         </div>
       ) : (
-        hasComments &&
+        // (Notes have their own Reply: a second one here would add another note instead.)
+        props.comments.length + props.pending.length > 0 &&
         !props.readOnly && (
           <div className="border-t border-line p-1.5">
             <Button variant="ghost" size="sm" onClick={() => setReplying(true)}>

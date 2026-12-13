@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ArrowRight, Check, ChevronDown, CircleAlert, Copy, ExternalLink, Eye, GitMerge, Layers, MessageSquare, MoreHorizontal, Pencil, PencilLine, RotateCw, Tag, UploadCloud, UserPlus } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, ChevronDown, CircleAlert, Copy, ExternalLink, Eye, GitMerge, Info, Layers, MessageSquare, MoreHorizontal, Pencil, PencilLine, RotateCw, Tag, UploadCloud, UserPlus } from "lucide-react";
 import type { CheckRun, Inbox, Session, Detail as DetailData, InboxItem, ItemRef, PRUpdate, ReviewRequest, StackEntry, TimelineEntry } from "../api";
 import { useMutation } from "@tanstack/react-query";
-import { api } from "../lib/client";
-import { keys, queryClient, refKey, useOptions } from "../lib/queries";
+import { api, RequestError } from "../lib/client";
+import { invalidateStackPages, keys, queryClient, refKey, shareDetail, useOptions } from "../lib/queries";
 import { afterReview } from "../lib/inbox";
 import { detailReadiness, entryReadiness, type Readiness } from "../lib/status";
 import { absoluteTime, copy, modKey, navigate, plural, timeAgo, useNow, useShortcuts } from "../lib/util";
 import { Composer } from "./Composer";
 import { AttachButton, AttachmentStrip, useAttachments } from "./Attachments";
+import { DraftEditor, type SaveState } from "./DraftEditor";
 import { FilesPanel } from "./FilesPanel";
 import type { PendingComment } from "./FileDiff";
-import { Markdown } from "./Markdown";
+import { Markdown, MediaExpired } from "./Markdown";
+import { atMostEvery } from "../lib/media";
 import { Picker, type PickerItem } from "./Picker";
-import { NotesProvider, NotesSection } from "./Notes";
+import { CopyNotesCommand, NoteCard, NotesProvider, NotesSection, TargetSwitch, useNotes } from "./Notes";
 import { RailCell, railWidth } from "./StackRail";
 import { layoutTree, type TreeNode } from "../lib/stack-tree";
 import { Avatar, Button, buttonClass, CheckIcon, cx, DiffStat, Kbd, Label, Pill, RichText, Spinner, StatusBadge, useDismiss, useToast } from "./ui";
@@ -33,6 +35,14 @@ interface Props {
 export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, currentBranch }: Props) {
   useNow();
   const key = keys.detail(detail.ref);
+  // A new read for media whose signatures ran out: once per 10s for the whole page. It
+  // replaces a poll on its way (that one may come from the server's cache, with the
+  // same signatures); invalidated, it goes past the cache and GitHub signs anew. Not
+  // while an edit is saving (it would undo what's shown meanwhile): the next poll then.
+  const expireMedia = useMemo(() => {
+    const read = atMostEvery(() => void queryClient.invalidateQueries({ queryKey: keys.detail(detail.ref) }), 10_000);
+    return () => queryClient.isMutating() === 0 && read();
+  }, [detail.ref]);
   const toast = useToast();
   const [pending, setPending] = useState<PendingComment[]>([]);
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -65,20 +75,36 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
 
   // Edits show at once, roll back if GitHub refuses, and refresh the inbox either way.
   const update = useMutation({
+    // (Polls of this page pause while it runs: see useDetail.)
+    mutationKey: ["update", refKey(detail.ref)],
     mutationFn: ({ change }: { change: PRUpdate; optimistic: (d: DetailData) => DetailData; done?: string }) => api.update(detail.number!, change),
     onMutate: async ({ optimistic }) => {
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<DetailData>(key);
-      queryClient.setQueryData<DetailData>(key, (d) => d && optimistic(d));
+      queryClient.setQueryData<DetailData>(key, previous && optimistic(previous));
       return { previous };
     },
     onError: (error, _change, context) => {
-      queryClient.setQueryData(key, context?.previous);
+      // Refused: back to what it was. An answer lost on the way (none at all, or GitHub not
+      // answering the server: 502 to 504) says nothing: the change may have gone through, so
+      // what's shown stands until GitHub's state is read, unless that read gets no answer either.
+      const lost = !(error instanceof RequestError) || (error.status >= 502 && error.status <= 504);
+      if (!lost) queryClient.setQueryData(key, context?.previous);
+      // Part of the change may have gone through (a draft change, with a label refused):
+      // read what GitHub has now, here and on the stack's other pages.
+      void queryClient.invalidateQueries({ queryKey: key }).then(() => {
+        // (Failed with no answer, not cancelled by another edit, nor answered with a 502.)
+        const state = queryClient.getQueryState(key);
+        if (lost && state?.status === "error" && !(state.error instanceof RequestError)) queryClient.setQueryData(key, context?.previous);
+      });
+      void invalidateStackPages(detail.ref);
       toast(<span className="text-bad">{error.message}</span>, { key: "update" });
     },
     onSuccess: (fresh, { done }) => {
       queryClient.setQueryData(key, fresh);
       if (done) toast(done, { key: "update" });
+      // The stack's other pages and the inbox show this PR too: they change with it.
+      void shareDetail(fresh);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: keys.inbox }),
   });
@@ -86,7 +112,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
     mutationFn: (check?: CheckRun) => api.rerun(detail.number!, { jobId: check?.jobId ?? undefined }),
     onSuccess: (_fresh, check) => {
       // GitHub queues the job a moment later; show it running now. Polling takes over from here.
-      const hit = (c: CheckRun) => (check ? c.name === check.name : c.state === "failure" && c.jobId !== null);
+      const hit = (c: CheckRun) => !c.expected && (check ? c.name === check.name && c.app === check.app : c.state === "failure" && c.jobId !== null);
       queryClient.setQueryData<DetailData>(key, (d) => d && { ...d, checks: d.checks.map((c) => (hit(c) ? { ...c, state: "pending", durationSeconds: null } : c)) });
       toast(check ? `Re-running ${check.name}` : "Re-running failed checks", { key: "rerun" });
     },
@@ -97,7 +123,7 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
     onSuccess: (result) => {
       toast(
         result.queued ? (
-          "GitHub queued the merge; it finishes shortly"
+          `${result.merged.length ? `Merged ${result.merged.map((n) => `#${n}`).join(", ")}; ` : ""}GitHub queued the merge; it finishes shortly`
         ) : (
           <>
             <GitMerge size={14} className="text-merged" />
@@ -111,7 +137,27 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
     // Merging changes the stack, the inbox and every PR above: refetch all of it.
     onSettled: () => queryClient.invalidateQueries(),
   });
+  // "Merge when ready": GitHub merges the PR itself once checks and reviews pass.
+  const autoMerge = useMutation({
+    mutationFn: (enabled: boolean) => api.autoMerge(detail.number!, enabled),
+    onSuccess: ({ autoMerge: on }) => {
+      queryClient.setQueryData<DetailData>(key, (d) => d && { ...d, autoMerge: on });
+      queryClient.setQueryData<Inbox>(keys.inbox, (inbox) =>
+        inbox && { ...inbox, groups: inbox.groups.map((g) => ({ ...g, items: g.items.map((i) => (i.ref.kind === "pr" && i.ref.number === detail.number ? { ...i, autoMerge: on ? true : undefined } : i)) })) },
+      );
+      toast(on ? `Auto-merge on for #${detail.number}` : `Auto-merge off for #${detail.number}`, { key: "auto-merge" });
+    },
+    // Refused: the page was behind GitHub (it can be merged now, say), so read it again now.
+    // (Not waited for: the button isn't held busy while the server reads the page.)
+    onError: (error) => {
+      toast(<span className="text-bad">{error.message}</span>, { key: "auto-merge" });
+      void queryClient.invalidateQueries({ queryKey: key });
+    },
+    // Read what GitHub has next time (not now: its reads can trail the change by a moment).
+    onSettled: () => Promise.all([queryClient.invalidateQueries({ queryKey: key, refetchType: "none" }), queryClient.invalidateQueries({ queryKey: keys.inbox, refetchType: "none" }), invalidateStackPages(detail.ref)]),
+  });
   const railActions: RailActions = {
+    autoMerge: (enabled) => autoMerge.mutateAsync(enabled).then(() => {}, () => {}),
     merge: (stack) => merge.mutateAsync(stack).then(() => {}, () => {}),
     update: (change, optimistic, done) => update.mutateAsync({ change, optimistic, done }).then(() => {}, () => {}),
     rerun: (check) => rerun.mutateAsync(check).then(() => {}, () => {}),
@@ -149,63 +195,67 @@ export function DetailView({ detail, scrollEl, initialFile, trunk, inboxItems, c
   };
 
   return (
-    <NotesProvider detail={detail} currentBranch={currentBranch}>
-      {detail.number !== null && (
-        <TopbarSlot>
-          <div className="relative">
-            <Button variant={reviewOpen ? "default" : "primary"} onClick={() => setReviewOpen(!reviewOpen)} data-kbd="r" data-tip="Submit a review">
-              {detail.can.review ? "Review" : "Comment"}
-              {pending.length > 0 && <Pill tone="amber" className="h-4 px-1.5">{pending.length}</Pill>}
-              <ChevronDown size={13} />
-            </Button>
-            {reviewOpen && <ReviewPopover detail={detail} pendingCount={pending.length} onClose={() => setReviewOpen(false)} onSubmit={submitReview} />}
-          </div>
-        </TopbarSlot>
-      )}
-
-      <div data-page="detail" className="mx-auto grid max-w-[1240px] grid-cols-[minmax(0,1fr)_272px] gap-10 px-9 pb-2 pt-9 max-[1080px]:grid-cols-1">
-        <div className="min-w-0">
-          <Header detail={detail} status={status} onSaveTitle={(title) => update.mutateAsync({ change: { title }, optimistic: (d) => ({ ...d, title }), done: "Title saved" })} />
-          {detail.state === "local" && (
-            <Banner>
-              Local branch{detail.local?.unpushed ? ", not on GitHub yet" : ""}. Run <code>pile submit</code> to open a pull request.
-            </Banner>
-          )}
-          {detail.local && detail.local.ahead > 0 && detail.number && (
-            <Banner>
-              {plural(detail.local.ahead, "local commit")} not pushed. Run <code>pile submit</code> to update this PR.
-            </Banner>
-          )}
-          {detail.stack.length > 1 && <StackSection stack={detail.stack} native={detail.nativeStack} trunk={trunk} items={inboxItems} current={status} />}
-          {detail.number !== null && <DescriptionSection detail={detail} onSave={(body, attachments) => update.mutateAsync({ change: { body, attachments }, optimistic: (d) => d, done: "Description saved" })} />}
-          <DiscussionSection detail={detail} inputRef={discussionInput} onCommented={refresh} />
-          <NotesSection local={detail.state === "local"} />
-        </div>
-        <Rail detail={detail} status={status} actions={railActions} />
-      </div>
-
-      <FilesPanel
-        detail={detail}
-        itemKey={refKey(detail.ref)}
-        scrollEl={scrollEl}
-        pending={pending}
-        onAddPending={(c) => {
-          setPending((p) => [...p, { ...c, id: `${Date.now()}-${Math.random()}` }]);
-          toast(
-            <>
-              <MessageSquare size={14} className="text-warn" /> Comment added to your review
-              <Button variant="ghost" size="sm" onClick={() => setReviewOpen(true)}>
-                Finish review
+    // Media whose signatures ran out asks for a new read of the page (see Markdown).
+    <MediaExpired.Provider value={expireMedia}>
+      <NotesProvider detail={detail} currentBranch={currentBranch}>
+        {detail.number !== null && (
+          <TopbarSlot>
+            <div className="relative">
+              <Button variant={reviewOpen ? "default" : "primary"} onClick={() => setReviewOpen(!reviewOpen)} data-kbd="r" data-tip="Submit a review">
+                {detail.can.review ? "Review" : "Comment"}
+                {pending.length > 0 && <Pill tone="amber" className="h-4 px-1.5">{pending.length}</Pill>}
+                <ChevronDown size={13} />
               </Button>
-            </>,
-            { key: "pending" },
-          );
-        }}
-        onRemovePending={(id) => setPending((p) => p.filter((c) => c.id !== id))}
-        initialFile={initialFile}
-        onFileChange={onFileChange}
-      />
-    </NotesProvider>
+              {reviewOpen && <ReviewPopover detail={detail} pendingCount={pending.length} onClose={() => setReviewOpen(false)} onSubmit={submitReview} />}
+            </div>
+          </TopbarSlot>
+        )}
+
+        <div data-page="detail" className="mx-auto grid max-w-[1240px] grid-cols-[minmax(0,1fr)_272px] gap-10 px-9 pb-2 pt-9 max-[1080px]:grid-cols-1">
+          <div className="min-w-0">
+            <Header detail={detail} status={status} onSaveTitle={(title) => update.mutateAsync({ change: { title }, optimistic: (d) => ({ ...d, title }), done: "Title saved" })} />
+            {detail.state === "local" && (
+              <Banner>
+                Local branch{detail.local?.unpushed ? ", not on GitHub yet" : ""}. Run <code>pile submit</code> to open a pull request.
+              </Banner>
+            )}
+            {detail.local && detail.local.ahead > 0 && detail.number && (
+              <Banner>
+                {plural(detail.local.ahead, "local commit")} not pushed. Run <code>pile submit</code> to update this PR.
+              </Banner>
+            )}
+            {detail.stack.length > 1 && <StackSection stack={detail.stack} native={detail.nativeStack} trunk={trunk} items={inboxItems} current={status} />}
+            {detail.number === null && detail.state === "local" && <LocalDescriptionSection key={detail.branch} detail={detail} />}
+            {detail.number !== null && <DescriptionSection detail={detail} onSave={(body, attachments) => update.mutateAsync({ change: { body, attachments }, optimistic: (d) => d, done: "Description saved" })} />}
+            <DiscussionSection detail={detail} inputRef={discussionInput} onCommented={refresh} />
+            <NotesSection />
+          </div>
+          <Rail detail={detail} status={status} actions={railActions} />
+        </div>
+
+        <FilesPanel
+          detail={detail}
+          itemKey={refKey(detail.ref)}
+          scrollEl={scrollEl}
+          pending={pending}
+          onAddPending={(c) => {
+            setPending((p) => [...p, { ...c, id: `${Date.now()}-${Math.random()}` }]);
+            toast(
+              <>
+                <MessageSquare size={14} className="text-warn" /> Comment added to your review
+                <Button variant="ghost" size="sm" onClick={() => setReviewOpen(true)}>
+                  Finish review
+                </Button>
+              </>,
+              { key: "pending" },
+            );
+          }}
+          onRemovePending={(id) => setPending((p) => p.filter((c) => c.id !== id))}
+          initialFile={initialFile}
+          onFileChange={onFileChange}
+        />
+      </NotesProvider>
+    </MediaExpired.Provider>
   );
 }
 
@@ -599,6 +649,30 @@ function StackSection({ stack, native, trunk, items, current }: { stack: StackEn
   );
 }
 
+/** A local branch's description, written before its PR exists (see DraftEditor). */
+function LocalDescriptionSection({ detail }: { detail: DetailData }) {
+  const [preview, setPreview] = useState(false);
+  const [state, setState] = useState<SaveState>("saved");
+  const label = { saved: "Saved", saving: "Saving…", unsaved: "Unsaved changes", failed: "Not saved", conflict: "Changed elsewhere", kept: "Not saved" }[state];
+  return (
+    <Section
+      title="Description"
+      right={
+        <>
+          <span className={cx("text-[12px]", state === "failed" || state === "conflict" || state === "kept" ? "text-bad" : "text-fg-3")} role="status" data-draft-state={state}>
+            {label}
+          </span>
+          <Button variant={preview ? "default" : "ghost"} size="sm" onClick={() => setPreview((p) => !p)} aria-pressed={preview} data-draft-preview-toggle>
+            <Eye size={12} /> Preview
+          </Button>
+        </>
+      }
+    >
+      <DraftEditor branch={detail.branch} fallbackTitle={detail.title} preview={preview} onState={setState} />
+    </Section>
+  );
+}
+
 function DescriptionSection({ detail, onSave }: { detail: DetailData; onSave: (body: string, attachments: string[]) => Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
@@ -711,30 +785,48 @@ function DiscussionSection({ detail, inputRef, onCommented }: { detail: DetailDa
     return out;
   }, [detail.timeline]);
 
+  const notes = useNotes();
+  const published = detail.number !== null;
+  // (A branch not on GitHub yet has nowhere to comment: what's written there is a note.)
+  const toAgent = !!notes && (!published || notes.target === "agent");
+  const general = notes?.notes.filter((n) => !n.path) ?? [];
   const comments = detail.timeline.filter((t) => t.kind !== "commit").length;
   return (
     <Section
       title={
         <>
-          {detail.number ? "Discussion" : "Commits"}
+          {published || notes ? "Discussion" : "Commits"}
           {comments > 0 && <span className="font-normal text-fg-3 tabular">{comments}</span>}
         </>
       }
+      right={notes && (general.length > 0 || !published) ? <CopyNotesCommand /> : undefined}
     >
       <div className="relative flex flex-col before:absolute before:bottom-3 before:left-[11px] before:top-3 before:w-px before:bg-line">
         {groups.map((g, i) => (Array.isArray(g) ? <CommitGroup key={i} commits={g} url={detail.url} /> : <Event key={g.id} entry={g} />))}
         {groups.length === 0 && <div className="pl-[34px] text-fg-3">No activity yet.</div>}
       </div>
-      {detail.can.comment && detail.number !== null && (
+      {/* Notes for your agent about the whole PR or branch, in the discussion where they're written. */}
+      {general.length > 0 && (
+        <div className="mt-3 overflow-hidden rounded-xl border border-line bg-panel" data-pr-notes>
+          {general.map((note) => (
+            <NoteCard key={note.id} note={note} />
+          ))}
+        </div>
+      )}
+      {/* One composer: a comment on GitHub, or a note for your agent (the switch underneath, as
+          inline). Not on GitHub yet (a local branch): notes only. */}
+      {(published ? detail.can.comment : !!notes) && (
         <div className="mt-3">
           <Composer
             compact
             inputRef={inputRef}
-            draftKey={`discussion:${detail.number}`}
-            placeholder="Add to the discussion…"
-            submitLabel="Comment"
-            attachments
+            draftKey={`discussion:${detail.number ?? detail.branch}`}
+            placeholder={toAgent ? "Note for your agent about the whole branch…" : "Add to the discussion…"}
+            submitLabel={toAgent ? "Save note" : "Comment"}
+            attachments={!toAgent}
+            footerStart={notes ? <TargetSwitch /> : undefined}
             onSubmit={async (body, attachments) => {
+              if (toAgent) return notes!.add({ body });
               try {
                 await api.comment(detail.number!, body, attachments);
                 toast(
@@ -853,18 +945,22 @@ interface RailActions {
   rerun: (check?: CheckRun) => Promise<void>;
   /** Merges this PR, or the stack up to it. */
   merge: (stack: boolean) => Promise<void>;
+  /** Turns "merge when ready" on or off. */
+  autoMerge: (enabled: boolean) => Promise<void>;
 }
 
 function Rail({ detail, status, actions }: { detail: DetailData; status: Readiness; actions: RailActions }) {
-  // Count and bar come from the same list as the rows below, so they always agree.
+  // Count and bar come from the same list as the rows below, so they always agree; the
+  // required checks never reported (listed, "expected") aren't counted as checks run.
+  const reported = detail.checks.filter((c) => !c.expected);
   const summary =
-    detail.checks.length > 0
+    reported.length > 0
       ? {
-          total: detail.checks.length,
-          passed: detail.checks.filter((c) => c.state === "success").length,
-          failed: detail.checks.filter((c) => c.state === "failure").length,
-          pending: detail.checks.filter((c) => c.state === "pending").length,
-          skipped: detail.checks.filter((c) => c.state === "neutral").length,
+          total: reported.length,
+          passed: reported.filter((c) => c.state === "success").length,
+          failed: reported.filter((c) => c.state === "failure").length,
+          pending: reported.filter((c) => c.state === "pending").length,
+          skipped: reported.filter((c) => c.state === "neutral" || c.state === "none").length,
         }
       : null;
   const row = "-mx-1.5 flex min-h-7 items-center gap-2 rounded-md px-1.5 text-fg no-underline";
@@ -1112,7 +1208,7 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
   const options = merge
     ? ([merge.single.possible && { stack: false, label: `Merge #${detail.number}`, ...merge.single }, merge.stack && { stack: true, label: `Merge stack (${merge.stack.count})`, ...merge.stack }].filter(
         Boolean,
-      ) as Array<{ stack: boolean; label: string; blockers: string[] }>)
+      ) as Array<{ stack: boolean; label: string; blockers: string[]; warnings?: string[] }>)
     : [];
   // Prefer an option that can go now; the whole stack when both can.
   const [choice, setChoice] = useState<boolean | null>(null);
@@ -1277,8 +1373,43 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
                 ))}
               </ul>
             )}
+            {option.blockers.length === 0 && !!option.warnings?.length && (
+              <ul className="mt-2 grid gap-1 text-[11.5px] leading-4 text-fg-3" aria-label="Worth knowing before merging" data-merge-warnings>
+                {option.warnings.map((w) => (
+                  <li key={w} className="flex gap-1.5">
+                    <Info size={12} className="mt-0.5 shrink-0 text-fg-3" />
+                    {w}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         )
+      )}
+      {/* Not tied to the merge option above: it's offered whenever GitHub would take it. */}
+      {!confirming && !detail.autoMerge && merge?.auto.possible && (
+        <Button block className="mt-2" disabled={busy} data-tip="Merges by itself once checks and reviews pass" onClick={() => run(() => actions.autoMerge(true))}>
+          {busy && <Spinner size={12} />}
+          Merge when ready
+        </Button>
+      )}
+      {!confirming && !detail.autoMerge && merge?.auto.explain && (
+        <p className="mt-2 text-[11.5px] leading-4 text-fg-3" data-auto-merge-off>
+          {merge.auto.reason}
+        </p>
+      )}
+      {/* Shown wherever the card has no merge option (a draft, a PR with no stack to merge): it can still be on, and cancelled. */}
+      {detail.autoMerge && (
+        <div className="mt-3 flex items-start gap-2 text-[11.5px] leading-4 text-fg-2" data-auto-merge-on>
+          <span className="min-w-0 flex-1">
+            Auto-merge on: will {detail.autoMerge.method} when {detail.mergeableState === "dirty" ? "the conflicts are resolved and " : ""}checks and reviews pass
+            {detail.autoMerge.enabledBy && ` (by @${detail.autoMerge.enabledBy})`}
+          </span>
+          <Button size="sm" disabled={busy} onClick={() => run(() => actions.autoMerge(false))}>
+            {busy && <Spinner size={12} />}
+            Cancel
+          </Button>
+        </div>
       )}
     </div>
   );
@@ -1292,18 +1423,30 @@ function StatusCard({ detail, status, actions }: { detail: DetailData; status: R
 function ChecksList({ checks, row, busy, onRerun }: { checks: CheckRun[]; row: string; busy: string | null; onRerun: (check: CheckRun) => void }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   if (checks.length === 0) return <span className="text-xs text-fg-3">No checks reported.</span>;
-  const fold = checks.length > 6;
+  // (Required checks never reported aren't counted toward folding: they haven't run.)
+  const fold = checks.filter((c) => !c.expected).length > 6;
   const groups: Array<{ key: string; label: string; state: CheckRun["state"]; items: CheckRun[] }> = [
     { key: "passed", label: "passed", state: "success", items: checks.filter((c) => c.state === "success") },
-    { key: "skipped", label: "skipped", state: "neutral", items: checks.filter((c) => c.state === "neutral" || c.state === "none") },
+    { key: "skipped", label: "skipped", state: "neutral", items: checks.filter((c) => !c.expected && (c.state === "neutral" || c.state === "none")) },
   ];
-  const urgent = checks.filter((c) => c.state === "failure" || c.state === "pending");
+  // (Required checks never reported stay in sight, not folded with the skipped ones.)
+  const urgent = checks.filter((c) => c.state === "failure" || c.state === "pending" || c.expected);
   const item = (check: CheckRun) => (
-    <div key={check.name} className={cx(row, "group/check relative hover:bg-hover")} data-tip={check.summary ?? undefined} data-check={check.state}>
+    <div key={`${check.name}/${check.app ?? ""}/${check.expected ? "expected" : ""}`} className={cx(row, "group/check relative hover:bg-hover")} data-tip={check.summary ?? undefined} data-check={check.state}>
       <CheckIcon state={check.state} />
       <a className="min-w-0 flex-1 truncate text-fg no-underline after:absolute after:inset-0" href={check.url ?? undefined} target="_blank" rel="noreferrer">
         {check.name}
       </a>
+      {check.expected && (
+        <span className="shrink-0 text-[11.5px] text-fg-3" data-expected-check>
+          {check.state === "pending" ? "expected" : "not run here"}
+        </span>
+      )}
+      {check.required && (
+        <span className="shrink-0 rounded-sm border border-line px-1 text-[10.5px] leading-4 text-fg-3" data-tip="Required to merge into the trunk" data-required-check>
+          required
+        </span>
+      )}
       {check.durationSeconds !== null && (
         <span className={cx("shrink-0 text-[11.5px] text-fg-3 tabular", check.jobId !== null && check.state !== "pending" && "group-hover/check:hidden")}>
           {formatDuration(check.durationSeconds)}

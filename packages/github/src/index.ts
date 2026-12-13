@@ -14,7 +14,9 @@ export {
 } from "./types.js";
 
 // Merge rules
-export { blockingReasons, getBlockingReasons, type BlockingReason, type MergeSignals } from "./merge-rules.js";
+export { blockingReasons, getBlockingReasons, judgeChecks, mergeWarnings, notRunReason, unreadReason, type BlockingReason, type MergeSignals } from "./merge-rules.js";
+export { asOnTrunk, fetchRequiredChecks, isRequired, requiredSummary, type CheckOutcome, type NamedCheck, type RequiredChecks, type RequiredSummary } from "./required-checks.js";
+export { checkRunOutcome, readCommitChecks, statusOutcome, type RawCheckRun, type RawStatus } from "./checks.js";
 
 // Client
 export {
@@ -34,7 +36,10 @@ export {
 } from "./client.js";
 
 // PR operations
-export { PROperations, createPROperations, type AsyncMergeOptions, type NativeStack } from "./pr.js";
+export { PROperations, createPROperations, type AsyncMergeOptions, type DraftState, type NativeStack } from "./pr.js";
+
+// Auto-merge
+export { AUTO_MERGE_OFF, enableAutoMerge, disableAutoMerge, type AutoMergeMethod, type AutoMergeRequest } from "./auto-merge.js";
 
 // Native GitHub stacks
 export { syncStack, type StackLink, type StackSyncResult } from "./stacks.js";

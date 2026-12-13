@@ -20,8 +20,9 @@ const RATE = "rateLimit { cost remaining limit resetAt }";
  * reviews: about a second even on very large repos), then the same PRs with sizes and
  * check counts, which GitHub computes on the fly and are several times slower.
  */
-const PR_FAST = `number title url isDraft createdAt updatedAt totalCommentsCount reviewDecision
+const PR_FAST = `number title url state isDraft mergedAt isCrossRepository createdAt updatedAt totalCommentsCount reviewDecision
   headRefName headRefOid baseRefName baseRefOid
+  autoMergeRequest { enabledAt }
   author { ${USER} }
   ${REQUESTED}
   latestReviews(first: 30) { nodes { author { ${USER} } state submittedAt } }
@@ -30,7 +31,7 @@ const CHECK_COUNTS = `commits(last: 1) { nodes { commit { statusCheckRollup { co
     checkRunCountsByState { state count }
     statusContextCountsByState { state count }
   } } } } }`;
-const PR_SLOW = `number additions deletions ${CHECK_COUNTS}`;
+const PR_SLOW = `number additions deletions mergeStateStatus ${CHECK_COUNTS}`;
 
 const inboxQuery = (fields: string) => `query PileInbox($owner: String!, $name: String!, $mine: String!, $review: String!) {
   viewer { ${USER} }
@@ -49,8 +50,11 @@ const PR = `query PilePR($owner: String!, $name: String!, $number: Int!) {
   ${RATE}
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
+    autoMergeAllowed
     pullRequest(number: $number) {
-      number title url state isDraft merged mergedAt createdAt updatedAt body bodyHTML additions deletions viewerCanUpdate
+      id
+      autoMergeRequest { enabledAt mergeMethod enabledBy { login } }
+      number title url state isDraft merged mergedAt createdAt updatedAt body bodyHTML additions deletions viewerCanUpdate viewerCanEnableAutoMerge
       headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus reviewDecision
       author { ${USER} }
       labels(first: 30) { nodes { name color description } }
@@ -62,9 +66,9 @@ const PR = `query PilePR($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 100) { nodes { path diffSide line originalLine isResolved
         comments(first: 50) { nodes { databaseId author { ${USER} } createdAt bodyHTML url replyTo { databaseId } pullRequestReview { databaseId } } }
       } }
-      lastCommit: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+      lastCommit: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
         __typename
-        ... on CheckRun { databaseId name status conclusion startedAt completedAt detailsUrl url title checkSuite { app { slug } } }
+        ... on CheckRun { databaseId name status conclusion startedAt completedAt detailsUrl url title checkSuite { app { slug databaseId } } }
         ... on StatusContext { context state description targetUrl }
       } } } } } }
     }
@@ -77,6 +81,11 @@ type Review = { author: User; state: string; submittedAt: string | null };
 type Counts = Array<{ state: string; count: number }>;
 
 export interface InboxNode {
+  /** OPEN, CLOSED or MERGED (searches and stack links ask for open PRs only). */
+  state?: string;
+  mergedAt?: string | null;
+  /** From a fork: its head branch isn't this repo's. */
+  isCrossRepository?: boolean;
   number: number;
   title: string;
   url: string;
@@ -84,6 +93,8 @@ export interface InboxNode {
   createdAt: string;
   updatedAt: string;
   additions?: number;
+  /** GitHub's merge state against the PR's own base (the full pass only). */
+  mergeStateStatus?: string;
   deletions?: number;
   totalCommentsCount: number | null;
   /** GitHub's verdict under the base branch's rules; null where no review is required. */
@@ -92,6 +103,7 @@ export interface InboxNode {
   headRefOid: string;
   baseRefName: string;
   baseRefOid: string;
+  autoMergeRequest?: { enabledAt: string | null } | null;
   author: User;
   reviewRequests: Requested;
   latestReviews: { nodes: Review[] };
@@ -104,7 +116,11 @@ const restUser = (u: User) => (u ? { login: u.login, avatar_url: u.avatarUrl ?? 
 
 /** GraphQL errors come back as data with `errors`; Octokit throws them as one error. */
 async function query<T>(octokit: Octokit, text: string, variables: Record<string, unknown>): Promise<T> {
-  const data = await octokit.graphql<T & { rateLimit?: { cost: number; remaining: number; limit: number; resetAt: string } }>(text, variables);
+  // (mergeStateStatus is still behind a preview on older GitHub Enterprise: asked for.)
+  const data = await octokit.graphql<T & { rateLimit?: { cost: number; remaining: number; limit: number; resetAt: string } }>(text, {
+    ...variables,
+    headers: { accept: "application/vnd.github.merge-info-preview+json" },
+  });
   recordGraphQL(octokit, data.rateLimit);
   return data;
 }
@@ -192,6 +208,7 @@ export async function prsByNumberGraphQL(octokit: Octokit, repo: Repo, numbers: 
   const data: { repository: Record<string, InboxNode | null> & { defaultBranchRef: { name: string } | null } } = await query(octokit, text, { owner: repo.owner, name: repo.repo });
   return {
     defaultBranch: data.repository.defaultBranchRef?.name ?? null,
+    // Merged and closed ones too: the caller learns from them before keeping the open ones.
     nodes: numbers.map((_, i) => data.repository[`p${i}`] as InboxNode | null).filter((n): n is InboxNode => !!n?.number),
   };
 }
@@ -206,11 +223,11 @@ export function listedFromNode(node: InboxNode, defaultBranch: string) {
   return {
     number: node.number,
     title: node.title,
-    state: "open",
+    state: (node.state ?? "OPEN") === "OPEN" ? "open" : "closed",
     draft: node.isDraft,
-    merged_at: null,
+    merged_at: node.mergedAt ?? null,
     user: restUser(node.author),
-    head: { ref: node.headRefName, sha: node.headRefOid },
+    head: { ref: node.headRefName, sha: node.headRefOid, ...(node.isCrossRepository && { fork: true }) },
     base: { ref: node.baseRefName, sha: node.baseRefOid, repo: { default_branch: defaultBranch } },
     requested_reviewers: requestedUsers(node.reviewRequests),
     requested_teams: requestedTeams(node.reviewRequests),
@@ -220,6 +237,7 @@ export function listedFromNode(node: InboxNode, defaultBranch: string) {
     labels: [],
     assignees: [],
     review_decision: node.reviewDecision ?? null,
+    auto_merge: node.autoMergeRequest ? { enabled_at: node.autoMergeRequest.enabledAt } : null,
   };
 }
 
@@ -254,7 +272,10 @@ export function checksFromNode(node: InboxNode): ChecksSummary | null {
 type PRData = {
   repository: {
     defaultBranchRef: { name: string } | null;
+    autoMergeAllowed: boolean;
     pullRequest: null | {
+      id: string;
+      autoMergeRequest: { enabledAt: string | null; mergeMethod: "MERGE" | "SQUASH" | "REBASE"; enabledBy: { login: string } | null } | null;
       number: number;
       title: string;
       url: string;
@@ -267,6 +288,7 @@ type PRData = {
       body: string;
       bodyHTML: string;
       viewerCanUpdate: boolean;
+      viewerCanEnableAutoMerge?: boolean;
       additions: number;
       deletions: number;
       headRefName: string;
@@ -298,8 +320,9 @@ type PRData = {
           commit: {
             statusCheckRollup: {
               contexts: {
+                pageInfo?: { hasNextPage: boolean };
                 nodes: Array<
-                  | { __typename: "CheckRun"; databaseId: number; name: string; status: string; conclusion: string | null; startedAt: string | null; completedAt: string | null; detailsUrl: string | null; url: string | null; title: string | null; checkSuite: { app: { slug: string } | null } | null }
+                  | { __typename: "CheckRun"; databaseId: number; name: string; status: string; conclusion: string | null; startedAt: string | null; completedAt: string | null; detailsUrl: string | null; url: string | null; title: string | null; checkSuite: { app: { slug: string; databaseId?: number | null } | null } | null }
                   | { __typename: "StatusContext"; context: string; state: string; description: string | null; targetUrl: string | null }
                 >;
               };
@@ -321,7 +344,10 @@ export async function fetchPRGraphQL(octokit: Octokit, repo: Repo, number: numbe
   const p = data.repository.pullRequest;
   if (!p) return null;
   const defaultBranch = data.repository.defaultBranchRef?.name ?? "main";
+  const auto = p.autoMergeRequest;
   const pr = {
+    node_id: p.id,
+    auto_merge: auto ? { merge_method: auto.mergeMethod.toLowerCase(), enabled_by: auto.enabledBy, enabled_at: auto.enabledAt } : null,
     number: p.number,
     title: p.title,
     html_url: p.url,
@@ -330,10 +356,11 @@ export async function fetchPRGraphQL(octokit: Octokit, repo: Repo, number: numbe
     merged_at: p.merged ? (p.mergedAt ?? p.updatedAt) : null,
     user: restUser(p.author),
     head: { ref: p.headRefName, sha: p.headRefOid },
-    base: { ref: p.baseRefName, sha: p.baseRefOid, repo: { default_branch: defaultBranch } },
+    base: { ref: p.baseRefName, sha: p.baseRefOid, repo: { default_branch: defaultBranch, allow_auto_merge: data.repository.autoMergeAllowed } },
     body: p.body,
     body_html: p.bodyHTML,
     viewer_can_update: p.viewerCanUpdate,
+    viewer_can_enable_auto_merge: p.viewerCanEnableAutoMerge,
     additions: p.additions,
     deletions: p.deletions,
     created_at: p.createdAt,
@@ -397,7 +424,7 @@ export async function fetchPRGraphQL(octokit: Octokit, repo: Repo, number: numbe
               output: { title: c.title },
               html_url: c.url,
               details_url: c.detailsUrl,
-              app: c.checkSuite?.app ?? null,
+              app: c.checkSuite?.app ? { slug: c.checkSuite.app.slug, id: c.checkSuite.app.databaseId ?? null } : null,
             },
           ]
         : [],
@@ -406,5 +433,7 @@ export async function fetchPRGraphQL(octokit: Octokit, repo: Repo, number: numbe
       c.__typename === "StatusContext" ? [{ context: c.context, state: c.state.toLowerCase(), description: c.description, target_url: c.targetUrl }] : [],
     ),
   );
-  return { pr, reviews, comments, commits, inline, checks };
+  // (More than the first hundred: the caller reads them all over REST.)
+  const checksComplete = !p.lastCommit.nodes[0]?.commit.statusCheckRollup?.contexts.pageInfo?.hasNextPage;
+  return { pr, reviews, comments, commits, inline, checks, checksComplete };
 }

@@ -1,5 +1,7 @@
 import { GitHubClient } from "./client.js";
 import { PileGitHubError, parsePRNumber, withGraphQL } from "./errors.js";
+import { checkRunOutcome, readCommitChecks, statusOutcome } from "./checks.js";
+import type { NamedCheck } from "./required-checks.js";
 import {
   AsyncMergeResult,
   PullRequest,
@@ -31,6 +33,12 @@ interface RawPullRequest {
     labels?: { name: string }[] | null;
     stack?: { number: number; position: number; size: number; base?: { ref: string } } | null;
   }
+
+/** A PR's draft flag and update time, as a draft/ready mutation left them. */
+export interface DraftState {
+  draft: boolean;
+  updatedAt: string;
+}
 
 export interface AsyncMergeOptions {
   /** Merge only if the PR head is still at this commit. */
@@ -226,42 +234,21 @@ export class PROperations {
   }
 
   /**
-   * Get check status for a PR
+   * A commit's checks: counts, and each by name (to judge against the required ones),
+   * read as the review app reads them (every page; check runs and commit statuses).
    */
   async getCheckStatus(ref: string): Promise<CheckStatus> {
-    const params = { owner: this.client.repoOwner, repo: this.client.repoName, ref };
-    // CI reports through check runs (Actions) or commit statuses (many external services).
-    const [runs, statuses] = await Promise.all([
-      this.client.api.checks
-        .listForRef({ ...params, per_page: 100 })
-        .then(({ data }) => data.check_runs)
-        .catch(() => []),
-      this.client.api.repos
-        .getCombinedStatusForRef({ ...params, per_page: 100 })
-        .then(({ data }) => data.statuses)
-        .catch(() => []),
-    ]);
-
-    let passed = 0;
-    let failed = 0;
-    let pending = 0;
-    for (const run of runs) {
-      if (run.status !== "completed") pending++;
-      else if (["success", "neutral", "skipped"].includes(run.conclusion ?? "")) passed++;
-      else failed++;
-    }
-    for (const status of statuses) {
-      if (status.state === "pending") pending++;
-      else if (status.state === "success") passed++;
-      else failed++;
-    }
-
-    const total = runs.length + statuses.length;
-    let state: CheckStatus["state"] = null;
-    if (total > 0) {
-      state = pending > 0 ? "pending" : failed > 0 ? "failure" : "success";
-    }
-    return { state, total, passed, failed, pending };
+    const { runs, statuses, complete, denied } = await readCommitChecks(this.client.api, { owner: this.client.repoOwner, repo: this.client.repoName }, ref);
+    const named: NamedCheck[] = [
+      ...runs.map((run) => ({ name: run.name, state: checkRunOutcome(run.status, run.conclusion), app: run.app?.id ?? null })),
+      ...statuses.map((status) => ({ name: status.context, state: statusOutcome(status.state) })),
+    ];
+    const passed = named.filter((c) => c.state === "success" || c.state === "neutral").length;
+    const failed = named.filter((c) => c.state === "failure").length;
+    const pending = named.filter((c) => c.state === "pending").length;
+    // (Failing before running, as on the review app's pages.)
+    const state: CheckStatus["state"] = named.length === 0 ? null : failed ? "failure" : pending ? "pending" : "success";
+    return { state, total: named.length, passed, failed, pending, named, complete, ...(denied && { denied }) };
   }
 
   /**
@@ -287,22 +274,29 @@ export class PROperations {
   /**
    * Merge a PR. GitHub rejects the classic merge endpoint for PRs in a native stack;
    * those fall back to the asynchronous endpoint (which merges the PRs below too).
+   * Says how it went: "merged"; "enqueued" when a merge queue takes it instead;
+   * "pending" when GitHub answers without a way to follow it (a timeout throws
+   * MERGE_PENDING).
    */
   async merge(
     prNumber: number,
-    method: "merge" | "squash" | "rebase" = "squash"
-  ): Promise<void> {
+    method: "merge" | "squash" | "rebase" = "squash",
+    /** The head commit judged mergeable: GitHub refuses the merge if the branch moved since. */
+    sha?: string,
+  ): Promise<"merged" | "enqueued" | "pending"> {
     try {
       await this.client.api.pulls.merge({
         owner: this.client.repoOwner,
         repo: this.client.repoName,
         pull_number: prNumber,
         merge_method: method,
+        ...(sha && { sha }),
       });
+      return "merged";
     } catch (error) {
       if (errorStatus(error) === 403 && /asynchronous merge endpoint/i.test(errorMessage(error))) {
-        await this.mergeAsyncAndWait(prNumber, method);
-        return;
+        const result = await this.mergeAsyncAndWait(prNumber, method, sha ? { sha } : undefined);
+        return result.status === "merged" || result.status === "enqueued" ? result.status : "pending";
       }
       throw error;
     }
@@ -554,20 +548,21 @@ export class PROperations {
   }
 
   /**
-   * Convert PR to draft. GitHub only supports this through GraphQL.
+   * Convert PR to draft. GitHub only supports this through GraphQL. Returns the PR's
+   * state as the mutation left it (GitHub's own answer, not a later read that may lag).
    */
-  async convertToDraft(prNumber: number): Promise<void> {
+  async convertToDraft(prNumber: number): Promise<DraftState> {
     return withGraphQL("Converting a pull request to draft", () => this.setDraft(prNumber, true));
   }
 
   /**
    * Mark PR as ready for review. GitHub only supports this through GraphQL.
    */
-  async markReadyForReview(prNumber: number): Promise<void> {
+  async markReadyForReview(prNumber: number): Promise<DraftState> {
     return withGraphQL("Marking a pull request ready for review", () => this.setDraft(prNumber, false));
   }
 
-  private async setDraft(prNumber: number, draft: boolean): Promise<void> {
+  private async setDraft(prNumber: number, draft: boolean): Promise<DraftState> {
     // Get the PR node ID first
     const { data: pr } = await this.client.api.pulls.get({
       owner: this.client.repoOwner,
@@ -575,10 +570,13 @@ export class PROperations {
       pull_number: prNumber,
     });
 
-    const mutation = draft
-      ? "convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { id } }"
-      : "markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { id } }";
-    await this.client.api.graphql(`mutation($id: ID!) { ${mutation} }`, { id: pr.node_id });
+    const field = draft ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
+    const result = await this.client.api.graphql<Record<string, { pullRequest: { isDraft: boolean; updatedAt: string } }>>(
+      `mutation($id: ID!) { ${field}(input: { pullRequestId: $id }) { pullRequest { isDraft updatedAt } } }`,
+      { id: pr.node_id },
+    );
+    const { isDraft, updatedAt } = result[field].pullRequest;
+    return { draft: isDraft, updatedAt };
   }
 
   /**

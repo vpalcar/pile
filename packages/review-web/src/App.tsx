@@ -6,7 +6,7 @@ import { keys, prefetchDetail, queryClient, refKey, useDetail, useInbox, usePref
 import { modKey, navigate, sameRef, useRoute, useShortcuts } from "./lib/util";
 import { DetailView } from "./components/Detail";
 import { flatItems } from "./components/Inbox";
-import { InboxPage } from "./components/InboxPage";
+import { InboxHost } from "./components/inbox-variants/Host";
 import { Palette, ShortcutsSheet } from "./components/Palette";
 import { Avatar, Button, Centered, cx, Kbd, PRStateIcon, TooltipLayer, ToastProvider, useDismiss } from "./components/ui";
 
@@ -78,10 +78,17 @@ function Shell() {
   const [refreshing, setRefreshing] = useState(false);
   const refresh = useCallback(() => {
     setRefreshing(true);
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: keys.inbox }),
-      route.ref && queryClient.invalidateQueries({ queryKey: keys.detail(route.ref) }),
-    ]).finally(() => setRefreshing(false));
+    // The server forgets its PR list and stacks first, so the page's stack is read again too.
+    api
+      .refresh()
+      .catch(() => {})
+      .then(() =>
+        Promise.all([
+          queryClient.invalidateQueries({ queryKey: keys.inbox }),
+          route.ref && queryClient.invalidateQueries({ queryKey: keys.detail(route.ref) }),
+        ]),
+      )
+      .finally(() => setRefreshing(false));
   }, [route.ref]);
 
   const goInbox = () => navigate(null);
@@ -210,7 +217,7 @@ function Shell() {
         <div className="glow pointer-events-none absolute inset-x-0 top-0 h-[440px]" aria-hidden />
         <div className="relative">
           {!route.ref ? (
-            <InboxPage inbox={inbox.data} session={session.data} loading={inbox.isPending} onSearch={() => setPalette(true)} />
+            <InboxHost inbox={inbox.data} session={session.data} loading={inbox.isPending} onSearch={() => setPalette(true)} />
           ) : detail.data ? (
             <DetailView key={detailKey} detail={detail.data} scrollEl={scrollEl} initialFile={route.file} trunk={session.data?.trunk ?? "main"} inboxItems={items} currentBranch={session.data?.currentBranch ?? null} />
           ) : detail.error ? (

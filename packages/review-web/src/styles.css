@@ -288,6 +288,61 @@
   .markdown details.details-reset > summary .dropdown-caret { margin-left: auto; width: 0; height: 0; border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; }
   .markdown details.details-reset > video { width: 100%; max-height: 520px; border-radius: 0; border-top: 1px solid var(--border); }
   .markdown hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+  /* What GitHub's own markdown CSS gives the rest of body_html. */
+  .markdown h5, .markdown h6 { font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
+  .markdown h6 { color: var(--text-2); }
+  .markdown kbd {
+    display: inline-block; padding: 0 5px; font: 11px/18px var(--font-mono); color: var(--text);
+    background: var(--surface-2); border: 1px solid var(--border-2); border-bottom-width: 2px; border-radius: 4px; vertical-align: 1px;
+  }
+  .markdown dl { margin: 0 0 10px; }
+  .markdown dt { font-weight: 600; margin-top: 6px; }
+  .markdown dd { margin: 2px 0 0 16px; color: var(--text-2); }
+  .markdown .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .markdown .task-list-item .contains-task-list { padding-left: 41px; }
+  /* <details>: the content sits under its summary, a step in, rather than running on. */
+  .markdown details:not(.details-reset) > summary { margin-bottom: 0; }
+  .markdown details:not(.details-reset)[open] > summary { margin-bottom: 8px; }
+  .markdown details:not(.details-reset) > :not(summary) { margin-left: 14px; }
+  .markdown details:not(.details-reset) > :last-child { margin-bottom: 4px; }
+  /* Alerts ([!NOTE] and the rest). */
+  .markdown .markdown-alert { --alert: var(--accent); padding: 6px 0 6px 12px; margin: 0 0 10px; border-left: 3px solid var(--alert); }
+  .markdown .markdown-alert > :last-child { margin-bottom: 0; }
+  .markdown .markdown-alert-title { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-weight: 600; color: var(--alert); }
+  .markdown .markdown-alert-title svg { width: 14px; height: 14px; margin: 0; fill: currentColor; flex-shrink: 0; }
+  .markdown .markdown-alert-tip { --alert: var(--green); }
+  .markdown .markdown-alert-important { --alert: var(--purple); }
+  .markdown .markdown-alert-warning { --alert: var(--amber); }
+  .markdown .markdown-alert-caution { --alert: var(--red); }
+  /* Code blocks: GitHub's own highlighting (pl-*), in this theme's colors. */
+  .markdown .pl-c { color: var(--text-3); font-style: italic; }
+  .markdown .pl-k, .markdown .pl-ii, .markdown .pl-bu { color: var(--red); }
+  .markdown .pl-en, .markdown .pl-e { color: var(--purple); }
+  .markdown .pl-c1, .markdown .pl-s, .markdown .pl-pds, .markdown .pl-sr, .markdown .pl-mh, .markdown .pl-pse .pl-s1 { color: var(--accent); }
+  .markdown .pl-v, .markdown .pl-smw { color: var(--amber); }
+  .markdown .pl-ent, .markdown .pl-mi1 { color: var(--green); }
+  .markdown .pl-md { color: var(--red); }
+  .markdown .pl-mi1 { background: var(--add-bg); }
+  .markdown .pl-md { background: var(--del-bg); }
+  .markdown .pl-mb { font-weight: 600; }
+  .markdown .pl-mi { font-style: italic; }
+  /* Mermaid, maps and the like: GitHub draws them in a frame of its own, which isn't
+     here. Their source is shown (as GitHub does before drawing), not a spinner. */
+  .markdown .js-render-enrichment-loader { display: none; }
+  .markdown .render-plaintext-hidden { display: block; }
+  /* Math: GitHub typesets it in the browser; here the TeX is shown, as code. */
+  .markdown math-renderer { font: 12px/1.6 var(--font-mono); color: var(--text-2); }
+  .markdown math-renderer.js-display-math { display: block; text-align: center; white-space: pre-wrap; }
+  .markdown .footnotes { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-2); }
+  /* Copy button on code blocks (added by Markdown). */
+  .markdown .md-copy-host { position: relative; }
+  .markdown .md-copy {
+    position: absolute; top: 6px; right: 6px; padding: 2px 7px; font-size: 11px; border-radius: 5px; color: var(--text-2);
+    background: var(--surface); border: 1px solid var(--border); opacity: 0; transition: opacity 0.1s;
+  }
+  .markdown .md-copy-host:hover .md-copy, .markdown .md-copy:focus-visible { opacity: 1; }
+  .markdown .md-copy:hover { color: var(--text); }
+  .markdown :target, .markdown .md-flash { background: var(--accent-soft, var(--hover)); border-radius: 4px; }
   .markdown .task-list-item { list-style: none; margin-left: -20px; }
   .markdown input[type="checkbox"] {
     appearance: none; width: 14px; height: 14px; margin: -2px 7px 0 0; border-radius: 4px; vertical-align: middle;

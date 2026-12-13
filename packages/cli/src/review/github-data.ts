@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Octokit } from "@octokit/rest";
 import { mapLimit } from "@pile/core";
+import { checkRunOutcome, readCommitChecks, requiredSummary, statusOutcome, type RawCheckRun, type RawStatus, type RequiredChecks } from "@pile/github";
 import type {
   CheckRun,
   CheckState,
@@ -114,7 +115,9 @@ export function enableEtagCache(octokit: Octokit, file?: string): void {
       const etag = response.headers.etag;
       if (etag) {
         cache.delete(key); // re-insert: the map's order is least recently used first
-        cache.set(key, { etag, response: { status: response.status, url: response.url, headers: response.headers, data: response.data } });
+        // (Its own copy: callers may change what they're given. Octokit's paginate removes
+        // total_count from a list's data, and a later 304 would then hand back the rest.)
+        cache.set(key, { etag, response: { status: response.status, url: response.url, headers: response.headers, data: structuredClone(response.data) } });
         dirty = true;
       }
       return response;
@@ -122,7 +125,8 @@ export function enableEtagCache(octokit: Octokit, file?: string): void {
       const status = (error as { status?: number }).status;
       track(route, (error as { response?: { headers?: Record<string, unknown> } }).response?.headers, status === 304);
       if (cached && status === 304) {
-        return cached.response as Awaited<ReturnType<typeof request>>;
+        const kept = cached.response as Awaited<ReturnType<typeof request>>;
+        return { ...kept, data: structuredClone(kept.data) };
       }
       throw error;
     }
@@ -209,48 +213,18 @@ export async function fetchReviews(octokit: Octokit, repo: Repo, number: number)
   return data;
 }
 
-function checkState(status: string | null, conclusion: string | null): CheckState {
-  if (status && status !== "completed") return "pending";
-  switch (conclusion) {
-    case "success":
-      return "success";
-    case "neutral":
-    case "skipped":
-      return "neutral";
-    case null:
-      return "pending";
-    default:
-      return "failure";
-  }
-}
-
 export async function fetchChecks(octokit: Octokit, repo: Repo, ref: string): Promise<CheckRun[]> {
-  const [runs, statuses] = await Promise.all([
-    octokit.checks
-      .listForRef({ ...repo, ref, per_page: 100 })
-      .then(({ data }) => data.check_runs)
-      .catch(() => []),
-    octokit.repos
-      .getCombinedStatusForRef({ ...repo, ref, per_page: 100 })
-      .then(({ data }) => data.statuses)
-      .catch(() => []),
-  ]);
-  return mapChecks(runs, statuses);
+  return (await readChecks(octokit, repo, ref)).checks;
 }
 
-type RawCheckRun = {
-  id: number;
-  name: string;
-  status: string | null;
-  conclusion: string | null;
-  started_at?: string | null;
-  completed_at?: string | null;
-  output?: { title?: string | null } | null;
-  html_url?: string | null;
-  details_url?: string | null;
-  app?: { slug?: string } | null;
-};
-type RawStatus = { context: string; state: string; description?: string | null; target_url?: string | null };
+/**
+ * A commit's checks, and whether that's all of them (see readCommitChecks: the same read
+ * `pile merge` judges by).
+ */
+export async function readChecks(octokit: Octokit, repo: Repo, ref: string): Promise<{ checks: CheckRun[]; complete: boolean; denied: boolean }> {
+  const { runs, statuses, complete, denied } = await readCommitChecks(octokit, repo, ref);
+  return { checks: mapChecks(runs, statuses), complete, denied };
+}
 
 /** Check runs and commit statuses (REST shapes; GraphQL's are converted to them). */
 export function mapChecks(runs: RawCheckRun[], statuses: RawStatus[]): CheckRun[] {
@@ -259,18 +233,20 @@ export function mapChecks(runs: RawCheckRun[], statuses: RawStatus[]): CheckRun[
     const done = run.completed_at ? Date.parse(run.completed_at) : null;
     return {
       name: run.name,
-      state: checkState(run.status, run.conclusion),
+      state: checkRunOutcome(run.status, run.conclusion),
       summary: run.output?.title ?? null,
       url: run.html_url ?? run.details_url ?? null,
       durationSeconds: started && done ? Math.round((done - started) / 1000) : null,
       // An Actions check run's id is its job's id.
       jobId: run.app?.slug === "github-actions" ? run.id : null,
+      // (Which app reported it: the rules may require a check from one app.)
+      ...(run.app?.id != null && { app: run.app.id }),
     };
   });
   for (const status of statuses) {
     checks.push({
       name: status.context,
-      state: status.state === "success" ? "success" : status.state === "pending" ? "pending" : "failure",
+      state: statusOutcome(status.state),
       summary: status.description ?? null,
       url: status.target_url ?? null,
       durationSeconds: null,
@@ -282,7 +258,8 @@ export function mapChecks(runs: RawCheckRun[], statuses: RawStatus[]): CheckRun[
 
 const order = (state: CheckState) => ({ failure: 0, pending: 1, success: 2, neutral: 3, none: 4 })[state];
 
-export function summarizeChecks(checks: CheckRun[]): ChecksSummary {
+/** Counts of a PR's checks; with the trunk's required ones (when known), which of those stand in the way. */
+export function summarizeChecks(checks: CheckRun[], required?: RequiredChecks | null, onTrunk = true): ChecksSummary {
   const failed = checks.filter((c) => c.state === "failure").length;
   const pending = checks.filter((c) => c.state === "pending").length;
   const passed = checks.filter((c) => c.state === "success" || c.state === "neutral").length;
@@ -292,6 +269,7 @@ export function summarizeChecks(checks: CheckRun[]): ChecksSummary {
     passed,
     failed,
     pending,
+    ...(required?.size && { required: requiredSummary(checks.map((c) => ({ name: c.name, state: c.state === "none" ? "pending" : c.state, app: c.app })), required, onTrunk) }),
   };
 }
 

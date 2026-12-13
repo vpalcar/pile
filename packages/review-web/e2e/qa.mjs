@@ -23,9 +23,13 @@ await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: 
 const page = await context.newPage();
 
 const consoleErrors = [];
-// Failed requests the suite provokes on purpose (gate, server down, missing PR, GitHub rejections, git failure).
-const EXPECTED = /\b(401|404|422|500|503)\b/;
-page.on("console", (m) => m.type() === "error" && !(m.text().startsWith("Failed to load resource") && EXPECTED.test(m.text())) && consoleErrors.push(m.text()));
+// Failed requests the suite provokes on purpose (gate, server down, missing PR, a draft saved from two tabs, GitHub rejections, git failure).
+const EXPECTED = /\b(401|404|409|422|500|503)\b/;
+// The video checks provoke 403s (signatures that ran out), and only they may.
+let mediaForbidden = false;
+// The lost-answer check drops one connection, and only it may.
+let answerLost = false;
+page.on("console", (m) => m.type() === "error" && !(m.text().startsWith("Failed to load resource") && (EXPECTED.test(m.text()) || (mediaForbidden && /\b403\b/.test(m.text())) || (answerLost && /ERR_CONNECTION_RESET/.test(m.text())))) && consoleErrors.push(m.text()));
 page.on("pageerror", (e) => consoleErrors.push(String(e)));
 
 const results = [];
@@ -41,6 +45,9 @@ async function check(name, fn) {
   } catch (error) {
     results.push({ section, name, ok: false, error: String(error.message ?? error).split("\n")[0] });
     log(`  ✗ ${name}\n      ${String(error.message ?? error).split("\n")[0]}`);
+    // (Where in this file it failed: a timeout's message alone doesn't say.)
+    const at = String(error.stack ?? "").split("\n").find((l) => l.includes("qa.mjs"));
+    if (at) log(`      ${at.trim()}`);
     await shot(`FAIL ${name}`);
   }
 }
@@ -451,6 +458,35 @@ await check("description renders markdown: headings, lists, table, tasks, quote,
   expect((await page.locator(".markdown a").first().getAttribute("target")) === "_blank", "links open in a new tab");
   await page.locator("section", { hasText: "Description" }).first().screenshot({ path: join(OUT, `${String(++shots).padStart(3, "0")} detail - description.png`) });
 });
+await check("description renders GitHub's extras: alerts, kbd, code colors, footnotes, mermaid, math", async () => {
+  const md = page.locator(".markdown").first();
+  const style = (selector, prop) => md.locator(selector).first().evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);
+  expect((await style(".markdown-alert-warning", "border-left-width")) === "3px", "alert has its bar");
+  expect((await style(".markdown-alert-title svg", "width")) === "14px", "alert icon sized");
+  expect((await style("kbd", "border-bottom-width")) === "2px", "kbd styled");
+  expect((await style(".pl-k", "color")) !== (await style(".pl-kos", "color")), "keywords colored");
+  expect(!(await md.locator(".footnotes .sr-only").isVisible()) || (await md.locator(".footnotes .sr-only").boundingBox()).width <= 1, "footnote heading hidden");
+  expect(!(await md.locator(".js-render-enrichment-loader").isVisible()), "no endless mermaid spinner");
+  expect(await md.locator("pre[lang=mermaid]").isVisible(), "mermaid source shown");
+  expect((await style("math-renderer", "font-family")).includes("mono") || (await style("math-renderer", "font-family")).includes("Mono"), "math shown as code");
+  // A footnote link stays on the page (no new tab, no route change) and scrolls to the note.
+  const ref = md.locator("a[data-footnote-ref]");
+  expect((await ref.getAttribute("target")) === null, "footnote link not a new tab");
+  const before = await page.evaluate(() => location.hash);
+  await ref.click();
+  await page.waitForTimeout(400);
+  expect((await page.evaluate(() => location.hash)) === before, "route unchanged");
+  expect(await md.locator("#user-content-fn-1-abc").isVisible(), "note in view");
+  // Code blocks have a copy button.
+  const block = md.locator(".md-copy-host:has(.highlight)").first();
+  await block.hover();
+  expect(await block.locator(".md-copy").isVisible(), "copy button on hover");
+  // Every code block has one, bare ones too, outside the code it copies.
+  expect((await md.locator("pre").count()) === (await md.locator(".md-copy-host pre").count()), "every block has a copy button");
+  expect((await md.locator("pre .md-copy").count()) === 0, "button not inside the code");
+  await md.locator(".markdown-alert").first().scrollIntoViewIfNeeded();
+  await page.locator("section", { hasText: "Description" }).first().screenshot({ path: join(OUT, `${String(++shots).padStart(3, "0")} detail - description extras.png`) });
+});
 await check("description shows GitHub's attached videos", async () => {
   const video = page.locator(".markdown details.details-reset video");
   expect(await video.isVisible(), "video visible");
@@ -790,15 +826,27 @@ await check("added and removed files offer no context to expand", async () => {
   }
 });
 await check("a failed expand says why instead of doing nothing", async () => {
+  // (The page is loaded with the file unavailable: once read for highlighting, an
+  // expand reuses it and can't fail.)
   await setState("fileDown=true");
-  const file = page.locator('.file[data-path="src/api/limit.ts"]');
-  await file.scrollIntoViewIfNeeded();
-  await file.getByRole("button", { name: /Show 19 more lines/ }).click();
-  await toast("Couldn't load more of src/api/limit.ts");
-  await setState("fileDown=false");
+  try {
+    await page.reload();
+    await detailReady();
+    const file = page.locator('.file[data-path="src/api/limit.ts"]');
+    await file.scrollIntoViewIfNeeded();
+    await file.getByRole("button", { name: /Show 19 more lines/ }).click();
+    await toast("Couldn't load more of src/api/limit.ts");
+  } finally {
+    await setState("fileDown=false");
+    await page.reload();
+    await detailReady();
+  }
 });
 await check("expanding context reveals hidden lines", async () => {
   const file = page.locator('.file[data-path="src/api/limit.ts"]');
+  // (Rendered once near the viewport: wait for it before counting.)
+  await file.scrollIntoViewIfNeeded();
+  await file.getByRole("button", { name: /Show 19 more lines/ }).waitFor();
   const before = await file.locator("tr:not(.hunk):not(.thread)").count();
   await file.getByRole("button", { name: /Show 19 more lines/ }).click();
   await file.getByText("rule3 = limit", { exact: false }).first().waitFor();
@@ -1021,6 +1069,135 @@ await check("approved PR with unpushed local commits and a huge diff", async () 
   expect((await text("[data-page=detail] header")).includes("Approved"), "badge");
   await shot("approved unpushed");
 });
+await check("a hunk that starts inside a docstring highlights the code after it as code", async () => {
+  await page.goto(`${server.url}/#/pr/113`);
+  await detailReady();
+  const report = page.locator("[data-path='scripts/report.py']");
+  await report.scrollIntoViewIfNeeded();
+  // `def` gets its own (keyword) color, not the docstring's: read with the whole file.
+  await page.waitForFunction(() => [...document.querySelectorAll("[data-path='scripts/report.py'] span")].some((s) => s.textContent === "def"), null, { timeout: 5000 });
+  const colors = await report.evaluate((el) => {
+    const spans = [...el.querySelectorAll("span")];
+    const color = (text) => spans.find((s) => s.textContent?.trim() === text)?.style.getPropertyValue("--shiki-dark");
+    // (Split view: the context line is on both sides, the base file's and the head's.)
+    const defs = spans.filter((s) => s.textContent?.trim() === "def").map((s) => s.style.getPropertyValue("--shiki-dark"));
+    return { def: color("def"), quotes: color('"""'), defs };
+  });
+  expect(colors.def && colors.def !== colors.quotes, `def colored as code (${colors.def} vs ${colors.quotes})`);
+  expect(colors.defs.length >= 2 && colors.defs.every((c) => c === colors.def), `both sides colored as code (${colors.defs.join(", ")})`);
+  await shot("docstring hunk");
+});
+await check("after a push that keeps a file's patch but changes the file, its old colors aren't shown", async () => {
+  try {
+    await open("#/pr/113");
+    await detailReady();
+    const report = page.locator("[data-path='scripts/report.py']");
+    await report.scrollIntoViewIfNeeded();
+    // The new side's `def average(rows):`: its first token's color.
+    const sample = () => {
+      const row = [...document.querySelectorAll("[data-path='scripts/report.py'] td.code")].filter((td) => td.textContent === "def average(rows):").pop();
+      return row ? row.querySelector("span")?.style.getPropertyValue("--shiki-dark") || "plain" : "none";
+    };
+    await page.waitForFunction(`!["plain", "none"].includes((${sample})())`, null, { timeout: 5000 });
+    const keyword = await page.evaluate(`(${sample})()`);
+    // Context above the hunk revealed: highlighting then reads that file.
+    await report.getByRole("button", { name: /Show \d+ more lines?/ }).first().click();
+    await page.waitForFunction(() => [...document.querySelectorAll("[data-path='scripts/report.py'] td.code")].some((td) => td.textContent === "def total(rows):"), null, { timeout: 5000 });
+    // Each color with when it showed, and when the new read of the PR came.
+    await page.evaluate(`window.__colors = []; window.__detailAt = null;
+      const f = window.fetch; window.__fetch = f;
+      window.fetch = async (...a) => { const r = await f(...a); if (String(a[0]).includes("/api/pr/113")) r.clone().json().then((d) => d.headSha === "head113b" && (window.__detailAt ??= performance.now())); return r; };
+      (function tick() { const c = (${sample})(); if (window.__colors.at(-1)?.[0] !== c) window.__colors.push([c, performance.now()]); window.__raf = requestAnimationFrame(tick); })()`);
+    // Rebased: the same patch on another file (the first line opens a string the
+    // docstring's quotes close, so the hunk's quotes open one); the new files read slowly.
+    await setState("rebase113=true&fileDelayMs=3000");
+    await page.keyboard.press("Shift+R");
+    await page.waitForFunction(`window.__detailAt !== null && (${sample})() !== ${JSON.stringify(keyword)}`, null, { timeout: 8000 });
+    const { colors, detailAt } = await page.evaluate("cancelAnimationFrame(window.__raf), window.fetch = window.__fetch, { colors: window.__colors, detailAt: window.__detailAt }");
+    const changed = colors.find(([c, t]) => c !== keyword && t >= detailAt - 50);
+    // (Before: the old head's context colored it until the wait for the new files gave up.)
+    expect(changed && changed[1] - detailAt < 300, `old colors shown ${changed ? Math.round(changed[1] - detailAt) : "?"}ms after the push: ${colors.map(([c]) => c).join(" → ")}`);
+  } finally {
+    // (A check that failed midway leaves its wrappers: put the page back.)
+    await page.evaluate("window.__raf && cancelAnimationFrame(window.__raf), window.__fetch && (window.fetch = window.__fetch)").catch(() => {});
+    await setState("rebase113=false&fileDelayMs=0");
+  }
+});
+await check("after a push to another file, a file's colors stay as they were (not hunk by hunk meanwhile)", async () => {
+  try {
+    await open("#/pr/113");
+    await detailReady();
+    const report = page.locator("[data-path='scripts/report.py']");
+    await report.scrollIntoViewIfNeeded();
+    const sample = () => {
+      const row = [...document.querySelectorAll("[data-path='scripts/report.py'] td.code")].filter((td) => td.textContent === "def average(rows):").pop();
+      return row ? row.querySelector("span")?.style.getPropertyValue("--shiki-dark") || "plain" : "none";
+    };
+    await page.waitForFunction(`!["plain", "none"].includes((${sample})())`, null, { timeout: 5000 });
+    const keyword = await page.evaluate(`(${sample})()`);
+    await page.evaluate(`window.__colors = []; window.__detailAt = null;
+      const f = window.fetch; window.__fetch = f;
+      window.fetch = async (...a) => { const r = await f(...a); if (String(a[0]).includes("/api/pr/113")) r.clone().json().then((d) => d.headSha === "head113c" && (window.__detailAt ??= performance.now())); return r; };
+      (function tick() { const c = (${sample})(); if (window.__colors.at(-1) !== c) window.__colors.push(c); window.__raf = requestAnimationFrame(tick); })()`);
+    // The new head's files are read slowly: the old colors are right meanwhile (the file is
+    // the same), and the hunk on its own (inside a docstring) would color it as a string.
+    await setState("push113=true&fileDelayMs=1500");
+    await page.keyboard.press("Shift+R");
+    await page.waitForFunction("window.__detailAt !== null", null, { timeout: 8000 });
+    await page.waitForTimeout(2500);
+    const colors = await page.evaluate("cancelAnimationFrame(window.__raf), window.fetch = window.__fetch, window.__colors");
+    expect(colors.length === 1 && colors[0] === keyword, `colors after the push: ${colors.join(" → ")}`);
+  } finally {
+    // (A check that failed midway leaves its wrappers: put the page back.)
+    await page.evaluate("window.__raf && cancelAnimationFrame(window.__raf), window.__fetch && (window.fetch = window.__fetch)").catch(() => {});
+    await setState("push113=false&fileDelayMs=0");
+  }
+});
+await check("a page read mid-push doesn't color a file from a head file that isn't the diff's", async () => {
+  try {
+    await setState("midPush113=true");
+    await open("#/pr/113");
+    await detailReady();
+    const report = page.locator("[data-path='scripts/report.py']");
+    await report.scrollIntoViewIfNeeded();
+    const sample = () => {
+      const row = [...document.querySelectorAll("[data-path='scripts/report.py'] td.code")].filter((td) => td.textContent === "def average(rows):").pop();
+      return row ? row.querySelector("span")?.style.getPropertyValue("--shiki-dark") || "plain" : "none";
+    };
+    await page.waitForFunction(`!["plain", "none"].includes((${sample})())`, null, { timeout: 5000 });
+    await page.waitForTimeout(1000);
+    // The file read isn't file.sha's blob: hunk by hunk (the hunk's quotes open a string),
+    // not the old head's file (where they close one, so `def` is a keyword).
+    const quotes = await report.evaluate((el) => [...el.querySelectorAll("span")].find((s) => s.textContent?.trim() === '"""')?.style.getPropertyValue("--shiki-dark"));
+    const color = await page.evaluate(`(${sample})()`);
+    expect(color === quotes, `def average colored ${color} (the string's ${quotes})`);
+    // Nor reveal context from it.
+    await report.getByRole("button", { name: /Show \d+ more lines?/ }).first().click();
+    await toast(/changed since this page was read/);
+    expect(!(await report.evaluate((el) => [...el.querySelectorAll("td.code")].some((td) => td.textContent === "def total(rows):"))), "no context from the other file");
+  } finally {
+    await setState("midPush113=false");
+  }
+});
+await check("a page read mid-push whose head file can't be read doesn't color removed lines from an unchecked base", async () => {
+  try {
+    await setState("midPush113=true&headUnread113=true");
+    await open("#/pr/113");
+    await detailReady();
+    const report = page.locator("[data-path='scripts/report.py']");
+    await report.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1500);
+    // The removed line, hunk by hunk (after the hunk's quotes, which open a string on their
+    // own), not from the base file read at a merge base that may not be the diff's.
+    const { removed, quotes } = await report.evaluate((el) => {
+      const td = [...el.querySelectorAll("td.code")].find((td) => td.textContent === "    return sum(r.amount for r in rows)");
+      return { removed: [...(td?.querySelectorAll("span") ?? [])].find((s) => s.textContent.trim())?.style.getPropertyValue("--shiki-dark"), quotes: [...el.querySelectorAll("span")].find((s) => s.textContent?.trim() === '"""')?.style.getPropertyValue("--shiki-dark") };
+    });
+    expect(removed && removed === quotes, `removed line colored ${removed} (the string's ${quotes})`);
+  } finally {
+    await setState("midPush113=false&headUnread113=false");
+  }
+});
 await check("PR with nothing filled in", async () => {
   await page.goto(`${server.url}/#/pr/110`);
   await detailReady();
@@ -1032,7 +1209,7 @@ await check("local branch: banner, local stack, commits, no review button", asyn
   await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
   await detailReady();
   const content = (await text("[data-page=detail]")).replace(/\s+/g, " ");
-  expect(content.includes("Local branch") && content.includes("Commits") && content.includes("Better parser errors"), content.slice(0, 300));
+  expect(content.includes("Local branch") && content.includes("Discussion") && content.includes("Better parser errors"), content.slice(0, 300));
   expect((await count("nav button[data-tip='Submit a review']")) === 0, "no review button");
   await shot("local branch");
 });
@@ -1040,6 +1217,240 @@ await check("local branch without changes", async () => {
   await page.goto(`${server.url}/#/branch/wip`);
   await detailReady();
   await page.getByText("No changes in this branch.").waitFor();
+});
+// A 1x1 PNG: the preview must really load what the draft keeps.
+const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+await check("draft: a local branch gets a description editor; a PR doesn't", async () => {
+  await setState("reset=1");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await detailReady();
+  await page.waitForSelector("[data-draft-editor]");
+  expect((await text("[data-page=detail]")).includes("Description"), "Description section");
+  expect((await page.locator("[data-draft-title]").getAttribute("placeholder")) === "Better parser errors", "title placeholder is the branch's title");
+  await shot("draft empty");
+  await page.goto(`${server.url}/#/pr/101`);
+  await detailReady();
+  expect((await count("[data-draft-editor]")) === 0, "a PR has no draft editor");
+});
+await check("draft: typing autosaves, preview renders the markdown", async () => {
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await page.waitForSelector("[data-draft-editor]");
+  await page.fill("[data-draft-title]", "Explain parse failures");
+  await page.fill("[data-draft-body]", "Parser errors now say **why** it failed.\n\n- one\n- two");
+  await page.waitForSelector("[data-draft-state=unsaved], [data-draft-state=saving], [data-draft-state=saved]");
+  await page.waitForSelector("[data-draft-state=saved]");
+  const saved = (await calls()).filter((c) => c.type === "draft").at(-1);
+  expect(saved?.title === "Explain parse failures" && saved.body.includes("**why**") && saved.branch === "spike/parser-errors", JSON.stringify(saved));
+  await page.click("[data-draft-preview-toggle]");
+  await page.waitForSelector("[data-draft-preview]");
+  expect((await text("[data-draft-preview] h3")) === "Explain parse failures", "title in preview");
+  expect((await text("[data-draft-preview] strong")) === "why", "bold rendered");
+  expect((await count("[data-draft-preview] li")) === 2, "list rendered");
+  expect((await count("[data-draft-body]")) === 0, "editor hidden while previewing");
+  await shot("draft preview");
+  await page.click("[data-draft-preview-toggle]");
+  await page.waitForSelector("[data-draft-body]");
+});
+await check("draft: attach a file (button, then paste), see it in the preview, and refuse what gh can't attach", async () => {
+  const editor = page.locator("[data-draft-editor]");
+  await editor.locator("[data-attach-input]").setInputFiles([{ name: "error shot.png", mimeType: "image/png", buffer: PIXEL }]);
+  await editor.locator("[data-attachment]").waitFor();
+  const body = await page.locator("[data-draft-body]").inputValue();
+  expect(/!\[error shot\]\(\.\/error-shot-1\.png\)/.test(body), body);
+  // Pasting a file attaches it too.
+  await page.locator("[data-draft-body]").focus();
+  await page.evaluate((b64) => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "pasted.png", { type: "image/png" }));
+    document.querySelector("[data-draft-body]").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, PIXEL.toString("base64"));
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 2);
+  expect((await page.locator("[data-draft-body]").inputValue()).includes("(./pasted-2.png)"), "pasted file referenced");
+  // Two files pasted at once go in in order, and typing carries on after both.
+  await page.locator("[data-draft-body]").focus();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.evaluate((b64) => {
+    const data = new DataTransfer();
+    for (const name of ["one.png", "two.png"]) data.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name, { type: "image/png" }));
+    document.querySelector("[data-draft-body]").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, PIXEL.toString("base64"));
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 4);
+  await page.keyboard.type("after both");
+  const both = await page.locator("[data-draft-body]").inputValue();
+  expect(/one-3\.png\)\n?[\s\S]*two-4\.png\)\n?after both$/.test(both), JSON.stringify(both.slice(-80)));
+  // (Back to two files for the checks after this one.)
+  for (const name of ["one-3.png", "two-4.png"]) {
+    const chip = page.locator(`[data-attachment='${name}']`);
+    await chip.hover();
+    await chip.getByRole("button", { name: /Remove/ }).click();
+  }
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 2);
+  await page.locator("[data-draft-body]").fill((await page.locator("[data-draft-body]").inputValue()).replace(/after both$/, ""));
+  await editor.locator("[data-attach-input]").setInputFiles([{ name: "notes.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(8) }]);
+  await toast("can't be attached");
+  await page.waitForSelector("[data-draft-state=saved]");
+  await page.click("[data-draft-preview-toggle]");
+  await page.waitForSelector("[data-draft-preview] img");
+  await page.waitForFunction(() => [...document.querySelectorAll("[data-draft-preview] img")].length === 2 && [...document.querySelectorAll("[data-draft-preview] img")].every((i) => i.complete && i.naturalWidth > 0));
+  await shot("draft attachments in preview");
+  await page.click("[data-draft-preview-toggle]");
+});
+await check("draft: survives a reload, with its files; removing a file takes its reference out", async () => {
+  await page.waitForSelector("[data-draft-state=saved]");
+  await page.reload();
+  await detailReady();
+  await page.waitForSelector("[data-draft-editor]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "Explain parse failures", "title persisted");
+  const body = await page.locator("[data-draft-body]").inputValue();
+  expect(body.includes("**why**") && body.includes("(./error-shot-1.png)"), body);
+  expect((await count("[data-draft-editor] [data-attachment]")) === 2, "files persisted");
+  await shot("draft after reload");
+  const chip = page.locator("[data-attachment='error-shot-1.png']");
+  await chip.hover();
+  await chip.getByRole("button", { name: /Remove/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll("[data-draft-editor] [data-attachment]").length === 1);
+  expect(!(await page.locator("[data-draft-body]").inputValue()).includes("error-shot-1"), "reference removed");
+  await page.waitForSelector("[data-draft-state=saved]");
+  const last = (await calls()).filter((c) => c.type === "draft").at(-1);
+  expect(!last.body.includes("error-shot-1") && last.body.includes("pasted-2"), last.body);
+});
+await check("draft: two tabs on one draft: a tab coming back shows the other's text, and neither overwrites the other unseen", async () => {
+  await page.waitForSelector("[data-draft-state=saved]");
+  const other = await page.context().newPage();
+  await other.goto(`${server.url}/#token=${TOKEN}`);
+  await other.goto(page.url());
+  await other.waitForSelector("[data-draft-editor]");
+  // The second tab edits and saves.
+  await other.fill("[data-draft-title]", "Explain parse failures (from tab 2)");
+  await other.waitForSelector("[data-draft-state=saved]");
+  // The first comes back to the front, with no edits of its own: it shows tab 2's version.
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => document.querySelector("[data-draft-title]").value.endsWith("(from tab 2)"));
+  // Both edit without seeing each other: the second save is refused, and its text stays on screen.
+  await other.fill("[data-draft-title]", "Title from tab 2, again");
+  await other.waitForSelector("[data-draft-state=saved]");
+  await page.fill("[data-draft-title]", "Title from tab 1");
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-state]").getAttribute("data-draft-state")) === "conflict", "conflict state");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "Title from tab 1", "typed text kept");
+  const saves = (await calls()).filter((c) => c.type === "draft" || c.type === "draft-conflict");
+  expect(saves.at(-1).type === "draft-conflict" && saves.at(-2).title === "Title from tab 2, again", "tab 2's save not overwritten");
+  await shot("draft conflict");
+  // Closing now would lose this tab's text: the browser asks first. Once saved, it doesn't.
+  const asks = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  expect(await asks(), "asks before closing with a refused save");
+  // Opening another branch and coming back: this tab's text is still there, still asking.
+  await page.goto(`${server.url}/#/branch/spike%2Fparser`);
+  await page.waitForSelector("[data-draft-editor]");
+  // (Meanwhile the other tab saves again: that doesn't drop what this one kept.)
+  await other.fill("[data-draft-title]", "Title from tab 2, third");
+  await other.waitForSelector("[data-draft-state=saved]");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "Title from tab 1", "kept across branches");
+  // Typed on before deciding (the kept text and this tab's now differ).
+  await page.locator("[data-draft-title]").press("Meta+ArrowRight");
+  await page.keyboard.type(", more");
+  // Keeping this tab's version saves it over the other, on purpose.
+  await page.click("[data-draft-keep-mine]");
+  await page.waitForSelector("[data-draft-state=saved]");
+  { const t = (await calls()).filter((c) => c.type === "draft").at(-1).title; expect(t === "Title from tab 1, more", `kept mine: ${t} / ${await page.locator("[data-draft-title]").inputValue()}`); }
+  expect(!(await asks()), "doesn't ask once saved");
+  // Settled: what was kept for this tab is gone, so a reload brings no conflict back.
+  await page.reload();
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(300);
+  expect((await count("[data-draft-conflict]")) === 0, "no stale conflict after settling");
+  // The other tab, coming back, loads it.
+  await other.bringToFront();
+  await other.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await other.waitForFunction(() => document.querySelector("[data-draft-title]").value === "Title from tab 1, more");
+  await other.close();
+  await page.bringToFront();
+  // Text kept on the way out whose keepalive save landed after all isn't offered again.
+  await page.evaluate(async (token) => {
+    const branch = "spike/parser-errors";
+    const now = await (await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { headers: { "x-pile-token": token } })).json();
+    await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { method: "PUT", headers: { "x-pile-token": token, "content-type": "application/json" }, body: JSON.stringify({ title: "Landed on the way out", body: now.body, base: now.rev, id: "landed-1" }) });
+    // Then another tab saved over it (it had loaded it first).
+    const after = await (await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { headers: { "x-pile-token": token } })).json();
+    await fetch(`/api/draft?branch=${encodeURIComponent(branch)}`, { method: "PUT", headers: { "x-pile-token": token, "content-type": "application/json" }, body: JSON.stringify({ title: "Later, from another tab", body: after.body, base: after.rev, id: "other-1" }) });
+    localStorage.setItem(`pile-draft-unsaved:${branch}:landed-1`, JSON.stringify({ title: "Landed on the way out", body: now.body, why: "unsaved" }));
+  }, TOKEN);
+  await page.reload();
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(300);
+  expect((await count("[data-draft-conflict]")) === 0 && (await page.locator("[data-draft-title]").inputValue()) === "Later, from another tab", "a landed save isn't brought back");
+  // And any tab hearing the draft drops it at once (not left until its id ages out of the list).
+  await page.evaluate(() => localStorage.setItem("pile-draft-unsaved:spike/parser-errors:landed-1", JSON.stringify({ title: "Landed on the way out", body: "", why: "unsaved" })));
+  await page.fill("[data-draft-title]", "One more save");
+  await page.waitForSelector("[data-draft-state=saved]");
+  expect((await page.evaluate(() => localStorage.getItem("pile-draft-unsaved:spike/parser-errors:landed-1"))) === null, "landed text dropped on the next save");
+  // Two tabs that each left text unsaved: neither overwrote the other; each is offered in turn.
+  await page.evaluate(() => {
+    localStorage.setItem("pile-draft-unsaved:spike/parser-errors:a-1", JSON.stringify({ title: "From tab A", body: "", why: "changed" }));
+    localStorage.setItem("pile-draft-unsaved:spike/parser-errors:b-2", JSON.stringify({ title: "From tab B", body: "", why: "changed" }));
+  });
+  await page.reload();
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "From tab A", "first kept text offered");
+  await page.click("[data-draft-load-theirs]");
+  await page.waitForSelector("[data-draft-conflict]", { state: "detached" });
+  await page.reload();
+  await page.waitForSelector("[data-draft-conflict]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "From tab B", `the other tab's kept text offered next (${await page.locator("[data-draft-title]").inputValue()})`);
+  await page.click("[data-draft-load-theirs]");
+  await page.waitForSelector("[data-draft-conflict]", { state: "detached" });
+  await page.reload();
+  await page.waitForSelector("[data-draft-editor] [data-draft-title]");
+  await page.waitForTimeout(300);
+  expect((await count("[data-draft-conflict]")) === 0, "nothing left to offer");
+  // Brought back, typed on, left again unsettled: one entry, with the newer text.
+  await page.evaluate(() => localStorage.setItem("pile-draft-unsaved:spike/parser-errors:k-1", JSON.stringify({ title: "Kept K", body: "", why: "unsaved" })));
+  await page.reload();
+  await page.waitForSelector("[data-draft-conflict]");
+  await page.locator("[data-draft-title]").press("Meta+ArrowRight");
+  await page.keyboard.type(", and more");
+  await page.goto(`${server.url}/#/branch/spike%2Fparser`);
+  await page.waitForSelector("[data-draft-editor]");
+  const entries = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("pile-draft-unsaved:spike/parser-errors:")).map((k) => JSON.parse(localStorage.getItem(k)).title));
+  expect(entries.length === 1 && entries[0] === "Kept K, and more", JSON.stringify(entries));
+  await page.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await page.waitForSelector("[data-draft-conflict]");
+  await page.click("[data-draft-load-theirs]");
+  await page.waitForSelector("[data-draft-conflict]", { state: "detached" });
+
+  await page.bringToFront();
+});
+await check("draft: text typed while a save was in flight, then the tab closed, comes back", async () => {
+  await setState("draftSaveDelayMs=2500");
+  const tab = await page.context().newPage();
+  await tab.goto(`${server.url}/#token=${TOKEN}`);
+  await tab.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await tab.waitForSelector("[data-draft-editor] [data-draft-body]");
+  await tab.fill("[data-draft-body]", "First part.");
+  await tab.waitForSelector("[data-draft-state=saving]");
+  // More typed while that save is out; the tab closes before its answer.
+  await tab.locator("[data-draft-body]").press("Meta+ArrowDown");
+  await tab.keyboard.type(" Second part.");
+  await tab.close();
+  await setState("draftSaveDelayMs=0");
+  const again = await page.context().newPage();
+  await again.goto(`${server.url}/#token=${TOKEN}`);
+  await again.goto(`${server.url}/#/branch/spike%2Fparser-errors`);
+  await again.waitForSelector("[data-draft-conflict]");
+  expect((await again.locator("[data-draft-body]").inputValue()) === "First part. Second part.", await again.locator("[data-draft-body]").inputValue());
+  await again.click("[data-draft-keep-mine]");
+  await again.waitForSelector("[data-draft-state=saved]");
+  await again.close();
+});
+await check("draft: another branch has its own", async () => {
+  await page.goto(`${server.url}/#/branch/spike%2Fparser`);
+  await detailReady();
+  await page.waitForSelector("[data-draft-editor]");
+  expect((await page.locator("[data-draft-title]").inputValue()) === "" && (await page.locator("[data-draft-body]").inputValue()) === "", "empty draft");
+  await setState("reset=1");
 });
 await check("missing PR shows an error and a way back", async () => {
   await page.goto(`${server.url}/#/pr/999`);
@@ -1184,6 +1595,235 @@ await check("draft → ready for review, and back", async () => {
   expect((await lastCall("update")).draft === true, "draft true sent");
   await rail().getByRole("button", { name: "Ready for review" }).waitFor();
 });
+await check("a change whose answer is lost on the way stays shown until GitHub's state is read", async () => {
+  await open("#/pr/112");
+  await detailReady();
+  await rail().getByRole("button", { name: "Ready for review" }).waitFor();
+  // The change reaches the server (and GitHub), but its answer never reaches the page.
+  answerLost = true;
+  await page.route(/\/api\/pr\/112$/, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    await route.fetch();
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  // Every label the status card shows from here on.
+  await page.evaluate(() => {
+    const seen = (window.__seen = []);
+    const read = () => {
+      const label = [...document.querySelectorAll("[data-status-card] span[data-tip]")].map((s) => s.textContent.trim())[0];
+      if (label && seen[seen.length - 1] !== label) seen.push(label);
+    };
+    read();
+    window.__watch = setInterval(read, 10);
+  });
+  await rail().getByRole("button", { name: "Ready for review" }).click();
+  await rail().getByRole("button", { name: "Ready for review" }).waitFor({ state: "detached" });
+  await page.waitForTimeout(1500);
+  const seen = await page.evaluate(() => (clearInterval(window.__watch), window.__seen));
+  answerLost = false;
+  expect(seen[0] === "Draft" && !seen.slice(1).includes("Draft"), `shown: ${seen.join(" → ")}`);
+  expect(!(await rail().getByRole("button", { name: "Ready for review" }).count()), "still ready after the re-read");
+  // (Back to a draft for the checks below.)
+  await rail().getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Convert to draft" }).click();
+  await toast("#112 is a draft again");
+});
+await check("a PR turned draft shows as draft on its stack's other pages at once", async () => {
+  // #143 sits on #141; both pages seen (and cached, client and server) before the change.
+  const entry141 = () => page.locator("[data-stack-entry='search/api']");
+  await open("#/pr/143");
+  await detailReady();
+  await entry141().waitFor();
+  expect(!(await entry141().innerText()).includes("Draft"), "#141 not a draft yet");
+  await entry141().click();
+  await page.waitForFunction(() => location.hash.startsWith("#/pr/141"));
+  await rail().getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Convert to draft" }).click();
+  await toast("#141 is a draft again");
+  // Straight back to the page above (cached) and to one never opened: both say Draft.
+  await page.locator("[data-stack-entry='search/api-tests']").click();
+  await page.waitForFunction(() => location.hash.startsWith("#/pr/143"));
+  expect((await entry141().innerText()).includes("Draft"), "cached page above shows Draft at once");
+  await shot("stack entry follows a draft change");
+  // Its next read goes past the server's cache, so it stays Draft after refetching too.
+  await page.waitForTimeout(400);
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.waitForTimeout(600);
+  expect((await entry141().innerText()).includes("Draft"), "still Draft after refetch");
+  await page.locator("[data-stack-entry='search/ui-empty']").click();
+  await page.waitForFunction(() => location.hash.startsWith("#/pr/145"));
+  await entry141().waitFor();
+  expect((await entry141().innerText()).includes("Draft"), "page opened after the change shows Draft");
+  // Back to ready, and the page above follows again.
+  await entry141().click();
+  await page.waitForFunction(() => location.hash.startsWith("#/pr/141"));
+  await rail().getByRole("button", { name: "Ready for review" }).click();
+  await toast("#141 is ready for review");
+  await page.locator("[data-stack-entry='search/api-tests']").click();
+  await page.waitForFunction(() => location.hash.startsWith("#/pr/143"));
+  expect(!(await entry141().innerText()).includes("Draft"), "ready again on the page above");
+});
+await check("a change made elsewhere shows within seconds once the server has re-read it", async () => {
+  // #143's page is cached; #141 becomes a draft from somewhere else (another client).
+  const entry141 = () => page.locator("[data-stack-entry='search/api']");
+  await open("#/pr/143");
+  await detailReady();
+  await entry141().waitFor();
+  expect(!(await entry141().innerText()).includes("Draft"), "#141 not a draft yet");
+  await fetch(`${server.url}/api/pr/141`, { method: "PATCH", headers: { "x-pile-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ draft: true }) });
+  await setState("refreshing=143&inboxLag=141");
+  // Opened again (a new tab): the server's cached copy comes first, marked as being
+  // refreshed, still without the change; the app asks again and shows it.
+  await open("#/pr/143");
+  await detailReady();
+  await entry141().waitFor();
+  expect(!(await entry141().innerText()).includes("Draft"), "cached copy first");
+  await page.waitForFunction(() => document.querySelector("[data-stack-entry='search/api']")?.textContent?.includes("Draft"), null, { timeout: 4000 });
+  await fetch(`${server.url}/api/pr/141`, { method: "PATCH", headers: { "x-pile-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ draft: false }) });
+  await setState("inboxLag=0");
+});
+await check("a video in the description keeps playing across refetches (new signatures each time)", async () => {
+  try {
+  await setState("video=300");
+  await open("#/pr/103");
+  await detailReady();
+  const video = page.locator("[data-test-video]");
+  await video.waitFor();
+  await video.evaluate((v) => {
+    v.dataset.mark = "first";
+    return v.play();
+  });
+  await page.waitForTimeout(2500);
+  const before = await video.evaluate((v) => v.currentTime);
+  // Two refreshes: two new signatures in the description.
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press("Shift+R");
+    await page.waitForTimeout(800);
+  }
+  const after = await video.evaluate((v) => ({ mark: v.dataset.mark, time: v.currentTime, paused: v.paused }));
+  expect(after.mark === "first", "same video element (not rebuilt)");
+  expect(after.time > before && !after.paused, `kept playing (${before.toFixed(1)}s → ${after.time.toFixed(1)}s)`);
+  } finally {
+    await setState("video=0");
+  }
+});
+await check("links in a description take each new signature in place", async () => {
+  try {
+  await setState("video=300");
+  await open("#/pr/103");
+  await detailReady();
+  const link = page.locator("[data-test-link]");
+  await link.waitFor();
+  const before = await link.getAttribute("href");
+  await page.keyboard.press("Shift+R");
+  await page.waitForFunction((old) => document.querySelector("[data-test-link]")?.getAttribute("href") !== old, before, { timeout: 4000 });
+  expect((await link.getAttribute("href")).split("?")[0] === before.split("?")[0], "same file, new signature");
+  } finally {
+    await setState("video=0");
+  }
+});
+await check("an image whose signature ran out asks for a current one and loads", async () => {
+  mediaForbidden = true;
+  try {
+    // The page's first read comes with signatures that have already run out.
+    const before = await fetch(`${server.url}/__media`).then((r) => r.json());
+    await setState("video=300&expireNext=true");
+    await open("#/pr/103");
+    await detailReady();
+    // No refresh: the stuck image asks for a re-read itself. (One in a <picture> too: its
+    // <source> is the URL the browser chose.)
+    await page.waitForFunction(() => document.querySelector("[data-test-image]")?.naturalWidth > 0, null, { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector("[data-test-picture]")?.naturalWidth > 0, null, { timeout: 5000 });
+    // (It did fail first: recovery can be quicker than any look at the broken image.)
+    const after = await fetch(`${server.url}/__media`).then((r) => r.json());
+    expect(after.picRejected > before.picRejected, "the expired signature was refused first");
+  } finally {
+    await setState("video=0");
+    // Away from the page, so nothing loads with a revoked signature any more; errors
+    // from requests on their way may still arrive.
+    await open("#/pr/101");
+    await page.waitForTimeout(300);
+    mediaForbidden = false;
+  }
+});
+await check("an image that loads after its tries ran out isn't loaded again by the next read", async () => {
+  mediaForbidden = true;
+  try {
+    await setState("video=300&picDown=true");
+    await open("#/pr/103");
+    await detailReady();
+    const image = page.locator("[data-test-image]");
+    await image.waitFor({ state: "attached" });
+    // GitHub's down: each read's new signature is tried, three times, then it rests.
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press("Shift+R");
+      await page.waitForTimeout(700);
+    }
+    // Back up; the browser loads it after all (another candidate, a retry of its own).
+    await setState("picDown=false");
+    await image.evaluate((img) => {
+      const src = img.getAttribute("src");
+      img.removeAttribute("src");
+      img.setAttribute("src", src);
+    });
+    await page.waitForFunction(() => document.querySelector("[data-test-image]")?.naturalWidth > 0, null, { timeout: 5000 });
+    const loadedWith = await image.getAttribute("src");
+    const before = await fetch(`${server.url}/__media`).then((r) => r.json());
+    await page.keyboard.press("Shift+R");
+    await page.waitForTimeout(1500);
+    const after = await fetch(`${server.url}/__media`).then((r) => r.json());
+    expect((await image.getAttribute("src")) === loadedWith, "kept the signature it loaded with");
+    // (The <picture>'s image rests too and is loaded by the read: only ours is counted.)
+    expect(after.picRequests - before.picRequests <= 1, `loaded again: ${after.picRequests - before.picRequests} requests`);
+  } finally {
+    await setState("video=0&picDown=false");
+    await open("#/pr/101");
+    await page.waitForTimeout(300);
+    mediaForbidden = false;
+  }
+});
+await check("a video whose signature runs out mid-play carries on with the current one", async () => {
+  mediaForbidden = true;
+  try {
+  await setState("video=300&revokedUpTo=0");
+  await open("#/pr/103");
+  await detailReady();
+  const video = page.locator("[data-test-video]");
+  await video.waitFor();
+  const start = await fetch(`${server.url}/__media`).then((r) => r.json());
+  await video.evaluate((v) => v.play());
+  await page.waitForTimeout(1500);
+  // Every signature so far runs out mid-play; the page's next read brings a current one.
+  await setState("revoke=true");
+  await page.waitForTimeout(800);
+  await page.keyboard.press("Shift+R");
+  await page.waitForFunction(() => {
+    const v = document.querySelector("[data-test-video]");
+    return v && v.ended;
+  }, null, { timeout: 20000 }).catch(() => {});
+  const end = await fetch(`${server.url}/__media`).then((r) => r.json());
+  expect(end.rejected > start.rejected, "a signature did run out mid-play");
+  expect(await video.evaluate((v) => v.ended), `played to the end (at ${(await video.evaluate((v) => v.currentTime)).toFixed(1)}s)`);
+  } finally {
+    await setState("video=0");
+    // Away from the page, so nothing loads with a revoked signature any more; errors
+    // from requests on their way may still arrive.
+    await open("#/pr/101");
+    await page.waitForTimeout(300);
+    mediaForbidden = false;
+  }
+});
+await check("optional checks failing don't block a merge: badge, merge button, required tags", async () => {
+  await open("#/pr/117");
+  await detailReady();
+  expect((await text("[data-page=detail] header")).includes("Ready to merge"), "badge says Ready to merge");
+  expect((await count("[data-required-check]")) === 2, "build and unit tests marked required");
+  const warnings = page.locator("[data-merge-warnings]");
+  await warnings.waitFor();
+  expect((await warnings.innerText()).includes("1 optional check failing (not required to merge)"), "warning shown");
+  expect(await rail().getByRole("button", { name: /Squash and merge|Merge #117/ }).first().isEnabled(), "merge button enabled");
+  await shot("optional check failing, mergeable");
+});
 await check("someone else's PR can't be turned into a draft", async () => {
   await open("#/pr/101");
   await detailReady();
@@ -1212,6 +1852,123 @@ await check("merge: one PR, after confirming", async () => {
   await card.getByRole("group", { name: "Confirm merge" }).getByRole("button", { name: "Merge" }).click();
   await toast("Merged #120");
   expect(JSON.stringify(await lastCall("merge")) === JSON.stringify({ type: "merge", pr: 120, stack: false }), JSON.stringify(await lastCall("merge")));
+  await setState("reset=1");
+});
+await check("merge when ready: offered on a blocked PR, then on, then cancelled", async () => {
+  await open("#/pr/101");
+  await detailReady();
+  const card = page.locator("[data-status-card]");
+  await card.getByRole("button", { name: "Merge when ready" }).waitFor();
+  expect((await card.locator("[data-auto-merge-on]").count()) === 0, "not on yet");
+  await shot("merge when ready offered");
+  await card.getByRole("button", { name: "Merge when ready" }).click();
+  await toast("Auto-merge on for #101");
+  const on = card.locator("[data-auto-merge-on]");
+  await on.waitFor();
+  const line = (await on.innerText()).replace(/\s+/g, " ");
+  expect(line.startsWith("Auto-merge on: will squash when checks and reviews pass (by @you)"), line);
+  expect((await card.getByRole("button", { name: "Merge when ready" }).count()) === 0, "the offer gives way to the on-state");
+  expect(JSON.stringify(await lastCall("auto-merge")) === JSON.stringify({ type: "auto-merge", pr: 101, enabled: true }), JSON.stringify(await lastCall("auto-merge")));
+  await shot("merge when ready on");
+  // Still there after the page reads GitHub again.
+  await page.reload();
+  await detailReady();
+  await page.locator("[data-status-card] [data-auto-merge-on]").waitFor();
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await toast("Auto-merge off for #101");
+  await card.getByRole("button", { name: "Merge when ready" }).waitFor();
+  expect((await card.locator("[data-auto-merge-on]").count()) === 0, "back to the offer");
+  expect((await lastCall("auto-merge")).enabled === false, "cancel turns it off");
+  await setState("reset=1");
+});
+await check("merge when ready: not offered on a PR that can merge now", async () => {
+  await open("#/pr/120");
+  await detailReady();
+  const card = page.locator("[data-status-card]");
+  await card.getByRole("button", { name: "Merge #120" }).waitFor();
+  expect((await card.getByRole("button", { name: "Merge when ready" }).count()) === 0, "nothing to wait for");
+});
+await check("merge when ready: GitHub's refusal shows as a message, and nothing turns on", async () => {
+  await setState("autoMergeRefused=true");
+  await open("#/pr/101");
+  await detailReady();
+  const card = page.locator("[data-status-card]");
+  // (Settled either way, so a failure before it's awaited can't end the run.)
+  const reread = page.waitForResponse((r) => r.request().method() === "GET" && /\/api\/pr\/101(\?|$)/.test(r.url()), { timeout: 5000 }).then(() => true, () => false);
+  await card.getByRole("button", { name: "Merge when ready" }).click();
+  await toast("Merge when ready is off for this repository");
+  expect((await card.locator("[data-auto-merge-on]").count()) === 0, "still off");
+  // The page was behind GitHub: it's read again at once, not at the next poll.
+  expect(await reread, "the page is read again after the refusal");
+  await setState("reset=1");
+});
+await check("merge when ready: says so when the repository has it turned off", async () => {
+  await setState("autoMergeOff=101");
+  await open("#/pr/101");
+  await detailReady();
+  const card = page.locator("[data-status-card]");
+  const note = card.locator("[data-auto-merge-off]");
+  await note.waitFor();
+  expect((await note.innerText()).includes("Merge when ready is off for this repository"), await note.innerText());
+  expect((await card.getByRole("button", { name: "Merge when ready" }).count()) === 0, "not offered");
+  await shot("merge when ready off for the repository");
+  // Not where it's on (set before the setting went off): that shows, and cancels.
+  await fetch(`${server.url}/__auto-merge?pr=101`);
+  await page.reload();
+  await detailReady();
+  await card.locator("[data-auto-merge-on]").waitFor();
+  expect((await note.count()) === 0, "no note while it's on");
+  await setState("reset=1");
+});
+await check("merge when ready: on a PR with conflicts, says it waits for them", async () => {
+  await setState("dirty=101");
+  await fetch(`${server.url}/__auto-merge?pr=101`);
+  await open("#/pr/101");
+  await detailReady();
+  const on = page.locator("[data-status-card] [data-auto-merge-on]");
+  await on.waitFor();
+  const line = (await on.innerText()).replace(/\s+/g, " ");
+  expect(line.startsWith("Auto-merge on: will squash when the conflicts are resolved and checks and reviews pass (by @alice)"), line);
+  await setState("reset=1");
+});
+await check("merge when ready: the inbox marks PRs with it on", async () => {
+  await open();
+  await page.locator('[data-row="pr-101"]').waitFor();
+  expect((await page.locator("[data-auto-merge]").count()) === 0, "no badge yet");
+  await page.click('[data-row="pr-101"]');
+  await detailReady();
+  await page.locator("[data-status-card]").getByRole("button", { name: "Merge when ready" }).click();
+  await page.locator("[data-status-card] [data-auto-merge-on]").waitFor();
+  await page.goBack();
+  await page.waitForSelector("[data-page=inbox]");
+  const badge = page.locator('[data-row="pr-101"] [data-auto-merge]');
+  await badge.waitFor();
+  expect((await badge.innerText()) === "Auto-merge", await badge.innerText());
+  const rows = await page.locator("[data-row]:has([data-auto-merge])").evaluateAll((els) => els.map((e) => e.getAttribute("data-row")));
+  expect(rows.length > 0 && rows.every((r) => r === "pr-101"), `badge on ${rows.join(", ")}`);
+  await shot("inbox auto-merge badge");
+  await setState("reset=1");
+});
+await check("merge when ready: shown, and can be cancelled, where the card has no merge option", async () => {
+  // #122 is built on other open PRs (only the stack could be merged); #112 is your draft (it shows "Ready for review").
+  // (Neither is offered "Merge when ready": not into main, a draft. But if it's on, it shows and cancels.)
+  for (const [number, offered] of [[122, "Merge stack (3)"], [112, "Ready for review"]]) {
+    await setState("reset=1");
+    await fetch(`${server.url}/__auto-merge?pr=${number}`);
+    await open(`#/pr/${number}`);
+    await detailReady();
+    const card = page.locator("[data-status-card]");
+    const on = card.locator("[data-auto-merge-on]");
+    await on.waitFor();
+    expect((await on.innerText()).replace(/\s+/g, " ").startsWith("Auto-merge on: will squash when checks and reviews pass (by @alice)"), await on.innerText());
+    expect((await card.getByRole("button", { name: offered }).count()) === 1, `${offered} still offered`);
+    expect((await card.getByRole("button", { name: "Merge when ready" }).count()) === 0, "no second offer while on");
+    if (number === 112) await shot("auto-merge on a draft");
+    await on.getByRole("button", { name: "Cancel" }).click();
+    await toast(`Auto-merge off for #${number}`);
+    await on.waitFor({ state: "detached" });
+    expect((await lastCall("auto-merge")).enabled === false, "cancel sent");
+  }
   await setState("reset=1");
 });
 await check("merge: the stack up to a PR, offered when the PR isn't on main", async () => {
@@ -1285,6 +2042,8 @@ await check("notes: on your own PR, comments go to your agent by default", async
   const call = (await calls()).filter((c) => c.type === "note").at(-1);
   expect(call.ref.number === 110 && call.side === "RIGHT" && call.body === "Use the shared validator here.", JSON.stringify(call));
   await file.locator("[data-note]").waitFor();
+  // One Reply under a note on its own, the note's.
+  expect((await file.locator("tr.thread").getByRole("button", { name: "Reply…" }).count()) === 1, "one Reply under a note");
   // The section lists it with where it is and how the agent gets it.
   const section = page.locator("[data-notes-section]");
   const text = (await section.innerText()).replace(/\s+/g, " ");
@@ -1346,16 +2105,29 @@ await check("notes: on someone else's PR, a review comment by default; switch to
   expect(text.includes("(old)") && text.includes("pile notes --branch api/rate-limit"), text);
   expect((await calls()).every((c) => c.type !== "review"), "nothing sent to GitHub");
 });
+// A note about the whole PR or branch: written in the discussion, switched to "Note for agent".
+const noteInput = () => page.locator("textarea[placeholder^='Note for your agent about']");
+async function writeGeneralNote(text) {
+  // (The switch shows once the composer is open.)
+  if (!(await noteInput().count())) {
+    await page.locator("textarea[placeholder='Add to the discussion…']").click();
+    await page.getByRole("radio", { name: "Note for agent" }).click();
+  }
+  await noteInput().click();
+  await page.keyboard.type(text);
+  await page.keyboard.press("Meta+Enter");
+}
 await check("notes: on a local branch, every comment is a note, and the branch takes general notes", async () => {
   await open("#/branch/spike%2Fparser-errors");
   await detailReady();
-  const section = page.locator("[data-notes-section]");
-  expect((await section.innerText()).includes("Comment on lines in the diff"), "explains itself when empty");
-  await section.locator("textarea").click();
-  await page.keyboard.type("Add a test for the empty input.");
-  await page.keyboard.press("Meta+Enter");
+  const top = page.locator("[data-pr-notes]");
+  // Not on GitHub: the discussion's composer writes notes only, with no switch.
+  expect((await noteInput().count()) === 1 && (await page.getByRole("radio", { name: "Review comment" }).count()) === 0, "notes only");
+  await writeGeneralNote("Add a test for the empty input.");
   await toast("Note saved for your agent");
-  await section.getByText("whole branch").waitFor();
+  await top.locator("[data-note]", { hasText: "Add a test for the empty input." }).waitFor();
+  // (The diff renders once it's near the screen; the draft editor above it pushes it further down.)
+  await filesSection.scrollIntoViewIfNeeded();
   const file = page.locator(".file").first();
   const row = file.locator("tr", { has: page.locator("td.code") }).first();
   await row.locator("td.code").last().hover();
@@ -1364,7 +2136,100 @@ await check("notes: on a local branch, every comment is a note, and the branch t
   expect((await composer.getByRole("radio").count()) === 0 && (await composer.innerText()).includes("Note for your agent"), "no GitHub option on a local branch");
   await page.keyboard.type("Split this function.");
   await page.keyboard.press("Meta+Enter");
-  await page.waitForFunction(() => document.querySelectorAll("[data-notes-section] [data-note]").length === 2);
+  await page.waitForFunction(() => document.querySelectorAll("[data-notes-section] [data-note]").length === 1 && document.querySelectorAll("[data-pr-notes] [data-note]").length === 1);
+  await setState("reset=1");
+});
+await check("notes: a PR-level note in the discussion: switch, add, list, edit, delete", async () => {
+  await open("#/pr/110");
+  await detailReady();
+  const top = page.locator("[data-pr-notes]");
+  // No panel of its own at the top: the discussion's composer has the switch, as inline.
+  expect((await count("[data-pr-notes]")) === 0, "nothing listed yet, nothing shown");
+  // Your own PR: notes first, as inline; the switch turns it into a comment on GitHub.
+  await noteInput().click();
+  await page.getByRole("radio", { name: "Review comment" }).click();
+  expect((await count("textarea[placeholder='Add to the discussion…']")) === 1, "comment mode");
+  await shot("discussion composer with the switch");
+  await page.getByRole("radio", { name: "Note for agent" }).click();
+  await writeGeneralNote("Check the migration order.");
+  await toast("Note saved for your agent");
+  const call = (await calls()).filter((c) => c.type === "note").at(-1);
+  expect(call.ref.number === 110 && !call.path && call.body === "Check the migration order.", JSON.stringify(call));
+  await top.locator("[data-note]", { hasText: "Check the migration order." }).waitFor();
+  expect((await count("[data-notes-section]")) === 0, "no line notes, so no section below");
+  // Listed in the discussion, below the description.
+  const order = await page.evaluate(() => ({
+    notes: document.querySelector("[data-pr-notes]")?.getBoundingClientRect().top ?? -1,
+    description: [...document.querySelectorAll("h2, h3, button")].find((h) => h.textContent.trim() === "Description")?.getBoundingClientRect().top ?? Infinity,
+  }));
+  expect(order.notes > order.description, JSON.stringify(order));
+  expect((await calls()).every((c) => c.type !== "comment" || !String(c.body ?? "").includes("migration")), "nothing sent to GitHub");
+  await shot("pr note listed in the discussion");
+  // Edit.
+  await top.getByRole("button", { name: "Edit note" }).click();
+  expect((await top.locator("textarea").inputValue()) === "Check the migration order.", "starts with the note's text");
+  await top.locator("textarea").fill("Check the migration order, and the rollback.");
+  await page.keyboard.press("Meta+Enter");
+  await top.locator("textarea").waitFor({ state: "detached" });
+  await top.locator("[data-note]", { hasText: "and the rollback." }).waitFor();
+  expect((await calls()).some((c) => c.type === "note-edit" && c.body === "Check the migration order, and the rollback."), "edit sent");
+  // Esc leaves an edit without saving.
+  await top.getByRole("button", { name: "Edit note" }).click();
+  await top.locator("textarea").fill("Lost");
+  await page.keyboard.press("Escape");
+  expect(!(await top.innerText()).includes("Lost"), "cancelled edit not shown");
+  // Line notes stay with the diff and its section, not in the discussion.
+  const file = page.locator(".file").first();
+  await file.scrollIntoViewIfNeeded();
+  const row = file.locator("tr", { has: page.locator("td.code") }).first();
+  await row.locator("td.code").last().hover();
+  await row.locator("button.add-comment:visible").click();
+  await page.keyboard.type("A line note.");
+  await file.locator("tr.thread").getByRole("button", { name: /Save note/ }).click();
+  await file.locator("[data-note]").waitFor();
+  expect((await top.locator("[data-note]").count()) === 1, "line notes are not listed in the discussion");
+  // Delete.
+  await top.scrollIntoViewIfNeeded();
+  await top.getByRole("button", { name: "Delete note" }).click();
+  await page.waitForFunction(() => document.querySelectorAll("[data-pr-notes] [data-note]").length === 0);
+  await setState("reset=1");
+});
+await check("notes: a read already on its way when you save can't bring back what was there", async () => {
+  await open("#/pr/110");
+  await detailReady();
+  const top = page.locator("[data-pr-notes]");
+  await writeGeneralNote("First take.");
+  await top.locator("[data-note]", { hasText: "First take." }).waitFor();
+  // Reads of the notes now answer 2.5s late, with the file as it was when they arrived.
+  await setState("notesReadDelay=2500");
+  const reads = () => fetch(`${server.url}/__notes-reads`).then((r) => r.json()).then((r) => r.started);
+  // Waits for the app's next poll to arrive (one comes every 4s).
+  const readStarted = async () => {
+    const before = await reads();
+    for (const end = Date.now() + 8_000; (await reads()) === before; await page.waitForTimeout(50)) expect(Date.now() < end, "no poll of the notes");
+  };
+  // A reply saved while a poll is on its way stays.
+  await readStarted();
+  await top.getByRole("button", { name: "Reply…" }).click();
+  await page.keyboard.type("Also the rollback.");
+  await page.keyboard.press("Meta+Enter");
+  await top.locator("[data-reply=reviewer]", { hasText: "Also the rollback." }).waitFor();
+  await page.waitForTimeout(3_000);
+  expect((await top.locator("[data-reply=reviewer]", { hasText: "Also the rollback." }).count()) === 1, "reply still shown after the late read");
+  // So does an edit.
+  await readStarted();
+  await top.getByRole("button", { name: "Edit note" }).click();
+  await top.locator("textarea").fill("Second take.");
+  await page.keyboard.press("Meta+Enter");
+  await top.locator("[data-note]", { hasText: "Second take." }).waitFor();
+  await page.waitForTimeout(3_000);
+  expect((await top.innerText()).includes("Second take.") && !(await top.innerText()).includes("First take."), "edited text stays");
+  // And a new note.
+  await readStarted();
+  await writeGeneralNote("Another note.");
+  await top.locator("[data-note]", { hasText: "Another note." }).waitFor();
+  await page.waitForTimeout(3_000);
+  expect((await top.locator("[data-note]", { hasText: "Another note." }).count()) === 1, "new note stays");
   await setState("reset=1");
 });
 await check("local branches have nothing to edit", async () => {
@@ -1373,6 +2238,121 @@ await check("local branches have nothing to edit", async () => {
   expect((await count("aside button[aria-label^='Edit'], aside button[aria-label='Request reviewers'], aside button:has-text('To draft')")) === 0, "no edit controls");
   await setState("reset=1");
 });
+
+// =============================================================================
+// The inbox designs being tried (src/components/inbox-variants). Each is reached with
+// ?inbox=<name>; the current inbox stays the default. Delete a design's name here
+// when you delete its folder.
+section = "inbox variant";
+log("\nInbox variants");
+const VARIANTS = ["table", "focus", "kanban", "chains", "feed", "split", "composite"];
+const variantUrl = (name, hash = "#/") => `${server.url}/?inbox=${name}${hash}`;
+const variantReady = async (name) => {
+  await page.goto(variantUrl(name));
+  await page.waitForSelector(`[data-page=inbox][data-variant=${name}]:not([data-partial])`, { timeout: 10_000 });
+  await page.waitForSelector(`[data-variant=${name}] [data-row]`);
+  await page.waitForLoadState("networkidle");
+};
+await setState("reset=1");
+await page.evaluate(() => localStorage.clear());
+await page.emulateMedia({ colorScheme: "dark" });
+await check("default: the current inbox, no switcher", async () => {
+  await page.goto(`${server.url}/#/`);
+  await page.waitForSelector("[data-page=inbox]:not([data-partial])");
+  expect((await count("[data-variant]")) === 0 && (await count("[data-inbox-switcher]")) === 0, "variant or switcher shown by default");
+});
+await check("the server's flag picks a design, the URL overrides it, an unknown name falls back", async () => {
+  await setState("inboxVariant=table");
+  await load("#/");
+  await page.waitForSelector("[data-variant=table]");
+  expect((await count("[data-inbox-switcher]")) === 1, "switcher shows while the flag is set");
+  await page.goto(`${server.url}/?inbox=kanban#/`);
+  await page.waitForSelector("[data-variant=kanban]");
+  await page.goto(`${server.url}/?inbox=default#/`);
+  await page.waitForSelector("[data-page=inbox]:not([data-variant])");
+  await page.goto(`${server.url}/?inbox=no-such-design#/`);
+  await page.waitForSelector("[data-variant=table]");
+  await setState("inboxVariant=nope");
+  await load("#/");
+  await page.waitForSelector("[data-page=inbox]:not([data-variant])");
+  await setState("reset=1");
+});
+await check("the switcher flips between designs and the current inbox", async () => {
+  await variantReady("table");
+  await page.click("[data-variant-option=kanban]");
+  await page.waitForSelector("[data-variant=kanban]");
+  expect(page.url().includes("inbox=kanban"), page.url());
+  await page.click("[data-variant-option=default]");
+  await page.waitForSelector("[data-page=inbox]:not([data-variant])");
+  await page.click("[data-variant-option=feed]");
+  await page.waitForSelector("[data-variant=feed]");
+});
+for (const name of VARIANTS) {
+  await check(`${name}: rows for the PRs, click or Enter opens one, screenshots`, async () => {
+    await page.evaluate(() => localStorage.clear());
+    await variantReady(name);
+    // The fixture's three review requests are in every design, wherever it puts them.
+    for (const id of ["pr-101", "pr-102", "pr-103"]) expect((await count(`[data-variant=${name}] [data-row="${id}"]`)) === 1, `${id} missing or twice`);
+    expect(await noHorizontalScroll(), "scrolls sideways");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot(`${name} light`);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await shot(name);
+    // Clicking: opens the PR (the split designs select it for the preview first).
+    const row = page.locator(`[data-variant=${name}] [data-row="pr-101"]`);
+    await row.click();
+    if (name === "split" || name === "composite") {
+      await page.waitForSelector('[data-preview="pr-101"]');
+      expect(!page.url().includes("/pr/101"), "a click only selects in the split designs");
+      await page.keyboard.press("Enter");
+    }
+    await page.waitForURL(/#\/pr\/101$/);
+    await detailReady();
+    // Keyboard: j moves, Enter opens whatever is under the cursor.
+    await variantReady(name);
+    await page.keyboard.press("j");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/#\/(pr|branch)\//);
+    await detailReady();
+  });
+}
+await check("split: the preview follows j / k and shows the PR's checks", async () => {
+  await variantReady("split");
+  const before = await page.locator("[data-preview]").getAttribute("data-preview");
+  await page.keyboard.press("j");
+  await page.waitForFunction((b) => document.querySelector("[data-preview]")?.getAttribute("data-preview") !== b, before);
+  await page.locator("[data-preview] h3", { hasText: "Checks" }).first().waitFor({ timeout: 5000 });
+});
+await check("table: a header sorts, and again flips it", async () => {
+  await variantReady("table");
+  const first = () => page.locator("[data-variant=table] [data-row]").first().getAttribute("data-row");
+  const initial = await first();
+  await page.click("[role=columnheader]:has-text('Updated')");
+  await page.waitForSelector("[aria-sort=descending]");
+  const newest = await first();
+  await page.click("[role=columnheader]:has-text('Updated')");
+  await page.waitForSelector("[aria-sort=ascending]");
+  expect((await first()) !== newest, "flipping the sort changes the first row");
+  expect(typeof initial === "string", "rows before sorting");
+});
+await check("kanban: each PR sits in the column of who has the move", async () => {
+  await variantReady("kanban");
+  expect((await count('[data-column=review] [data-row="pr-101"]')) === 1, "#101 waits for your review");
+  expect((await count('[data-column=draft] [data-row="pr-112"]')) === 1, "#112 is a draft");
+});
+await check("chains: a stack is drawn as one chain, in order", async () => {
+  await variantReady("chains");
+  expect((await count("[data-stack]")) >= 2, "stacks listed");
+  const longest = page.locator("[data-stack='8']");
+  expect((await longest.locator("[data-row]").count()) === 8, "all eight PRs of the billing stack");
+});
+await check("focus: cards for what needs you, the rest folded away", async () => {
+  await variantReady("focus");
+  expect((await count('[data-row="pr-112"]')) === 0, "a draft isn't a card");
+  await page.click("[data-more]");
+  await page.waitForSelector('[data-row="pr-112"]');
+});
+await page.evaluate(() => localStorage.clear());
 
 // =============================================================================
 section = "layout";

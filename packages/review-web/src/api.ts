@@ -70,6 +70,16 @@ export interface ChecksSummary {
   passed: number;
   failed: number;
   pending: number;
+  /**
+   * The trunk's required checks among them (GitHub merges once these pass): failing, and
+   * running or not reported yet. Absent when not known: then every check counts.
+   */
+  required?: { failing: string[]; waiting: string[]; unreported?: string[]; optionalFailing?: number } | null;
+  /**
+   * Not every check could be read while the rules require some: whether the required
+   * ones passed isn't known (GitHub may be waiting for one). Never "ready" then.
+   */
+  unread?: boolean;
 }
 
 export interface StackPosition {
@@ -108,6 +118,8 @@ export interface InboxItem {
   local: LocalState | null;
   url: string | null;
   comments: number;
+  /** Merges by itself once checks and reviews pass. */
+  autoMerge?: boolean;
 }
 
 export interface InboxGroup {
@@ -123,6 +135,8 @@ export interface Inbox {
   quota?: { remaining: number; limit: number; resetAt: string | null } | null;
   groups: InboxGroup[];
   fetchedAt: string;
+  /** Served from the server's cache while it reads a fresh copy: ask again shortly. */
+  refreshing?: boolean;
   /** Checks, reviews and sizes are still loading; ask again shortly. */
   partial?: boolean;
 }
@@ -143,6 +157,8 @@ export interface StackEntry {
   checks?: ChecksSummary | null;
   /** Why pile wouldn't merge this entry now (empty when nothing blocks it). */
   blockers?: string[];
+  /** Worth knowing before a merge, without blocking it (optional checks failing). */
+  warnings?: string[];
   isCurrent: boolean;
 }
 
@@ -154,6 +170,12 @@ export interface CheckRun {
   durationSeconds: number | null;
   /** GitHub Actions job behind this check, when it can be re-run from here. */
   jobId: number | null;
+  /** The app that reported it (check runs): the rules may require a check from one app. */
+  app?: number;
+  /** The trunk requires it to pass before merging (absent when that isn't known). */
+  required?: boolean;
+  /** Required, but not reported (GitHub's "Expected"): listed so the page shows what it waits for. */
+  expected?: boolean;
 }
 
 export interface ReviewerState {
@@ -209,6 +231,8 @@ export interface DiffFile {
 
 export interface Detail {
   ref: ItemRef;
+  /** Served from the server's cache while it reads a fresh copy: ask again shortly. */
+  refreshing?: boolean;
   title: string;
   number: number | null;
   url: string | null;
@@ -247,14 +271,28 @@ export interface Detail {
   filesUnavailable?: string;
   /** What merging from here would do; null for local branches and finished PRs. */
   merge: MergeInfo | null;
+  /** Set when GitHub will merge the PR by itself once checks and reviews pass. */
+  autoMerge: AutoMerge | null;
+}
+
+export interface AutoMerge {
+  method: "merge" | "squash" | "rebase";
+  enabledBy: string | null;
+  enabledAt: string | null;
 }
 
 export interface MergeInfo {
   method: "merge" | "squash" | "rebase";
   /** Merging only this PR: possible when it's based on the trunk. */
-  single: { possible: boolean; blockers: string[] };
+  single: { possible: boolean; blockers: string[]; warnings?: string[] };
   /** Merging every open PR from the bottom of the stack up to this one. */
-  stack: { count: number; blockers: string[] } | null;
+  stack: { count: number; blockers: string[]; warnings?: string[] } | null;
+  /**
+   * "Merge when ready": possible while something blocks a merge now (GitHub refuses it on a
+   * clean PR). explain: the reason is worth showing on the page (the repository doesn't
+   * allow it, or GraphQL, which turns it on, isn't answering), not one the page says already.
+   */
+  auto: { possible: boolean; reason?: string; explain?: boolean };
 }
 
 export interface MergeRequest {
@@ -319,6 +357,11 @@ export interface FileContent {
   path: string;
   ref: string;
   lines: string[];
+  /**
+   * The file's blob (what a GitHub diff's file.sha starts with), whenever the server knows
+   * it: the page checks a head file read against it before showing or coloring from it.
+   */
+  blob?: string;
 }
 
 /** An image or video waiting to be uploaded with a description or comment. */
@@ -330,3 +373,23 @@ export interface Attachment {
   size: number;
 }
 
+
+/** A file in a branch's draft (an image or video its description shows). */
+export interface DraftAsset {
+  /** What the markdown refers to, as `./name`. */
+  name: string;
+  kind: "image" | "video";
+  size: number;
+}
+
+/** A pull request prepared before it exists, kept in `.pile/drafts` and used by `pile submit`. */
+export interface Draft {
+  title: string;
+  body: string;
+  assets: DraftAsset[];
+  updatedAt: string | null;
+  /** Which save this is ("" before the first): a save names the rev it follows (\`base\`) and is refused if another tab saved since. */
+  rev: string;
+  /** The ids the editor gave the last saves (newest last). */
+  saveIds?: string[];
+}

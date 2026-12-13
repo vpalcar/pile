@@ -1,6 +1,7 @@
+import { pipeline } from "node:stream";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ItemRef, MergeRequest, NewNoteRequest, Preferences, PRUpdate, RerunRequest, ReviewRequest } from "@pile/review-web/api";
@@ -15,6 +16,19 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".json": "application/json",
   ".map": "application/json",
+};
+
+/** What draft files are served as (the types `gh` can attach). */
+const ASSET_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
 };
 
 /** The built web app ships next to the CLI bundle in dist/review-web. */
@@ -45,6 +59,8 @@ export async function startReviewServer(options: {
   token?: string;
   /** Directory of the built web app (tests); found next to the bundle otherwise. */
   webRoot?: string;
+  /** Which experimental inbox to show (tests); PILE_INBOX_VARIANT otherwise. */
+  inboxVariant?: string;
 }): Promise<ReviewServer> {
   const { service, initial } = options;
   const host = options.host ?? "127.0.0.1";
@@ -56,8 +72,13 @@ export async function startReviewServer(options: {
   const allowedHost = (value: string | undefined) =>
     !!value && [`127.0.0.1:${port}`, `localhost:${port}`].includes(value);
 
-  const authorized = (req: IncomingMessage) => {
-    const given = Buffer.from(String(req.headers["x-pile-token"] ?? ""));
+  /**
+   * The token comes in a header, except for a draft's files: <img> and <video> can't send
+   * one, so those (and only those, read-only) may carry it in the query.
+   */
+  const authorized = (req: IncomingMessage, url: URL) => {
+    const fromQuery = req.method === "GET" && url.pathname.startsWith("/api/draft/assets/");
+    const given = Buffer.from(String(req.headers["x-pile-token"] ?? (fromQuery ? url.searchParams.get("token") : "") ?? ""));
     const expected = Buffer.from(token);
     return given.length === expected.length && timingSafeEqual(given, expected);
   };
@@ -88,38 +109,104 @@ export async function startReviewServer(options: {
       });
     });
 
+  /** Streams a file; a read error or a client that goes away ends both sides and closes the file. */
+  const pipe = (file: string, res: ServerResponse, range?: { start: number; end: number }) => {
+    pipeline(createReadStream(file, range), res, () => {
+      if (!res.writableEnded) res.destroy();
+    });
+  };
+
+  /** A draft's image or video, with byte ranges so a video can seek. Sandboxed: an SVG's scripts don't run. */
+  const sendAsset = (req: IncomingMessage, res: ServerResponse, file: string) => {
+    const size = statSync(file).size;
+    const headers = {
+      "content-type": ASSET_MIME[extname(file).toLowerCase()] ?? "application/octet-stream",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox; default-src 'none'",
+      "accept-ranges": "bytes",
+    };
+    const range = String(req.headers.range ?? "").match(/^bytes=(\d*)-(\d*)$/);
+    if (range && (range[1] || range[2])) {
+      const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+      if (start > end || start >= size) {
+        res.writeHead(416, { ...headers, "content-range": `bytes */${size}` }).end();
+        return;
+      }
+      res.writeHead(206, { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
+      pipe(file, res, { start, end });
+      return;
+    }
+    res.writeHead(200, { ...headers, "content-length": size });
+    pipe(file, res);
+  };
+
   const api = async (req: IncomingMessage, res: ServerResponse, url: URL) => {
-    if (!authorized(req)) return send(res, 401, { error: "Missing or wrong token", code: "UNAUTHORIZED" });
+    if (!authorized(req, url)) return send(res, 401, { error: "Missing or wrong token", code: "UNAUTHORIZED" });
     const path = url.pathname.slice("/api".length);
     const method = req.method ?? "GET";
     let match: RegExpMatchArray | null;
 
     if (method === "GET" && path === "/session") return send(res, 200, await service.session(initial));
+    // An explicit refresh: everything read from GitHub is read again (the page and inbox follow).
+    if (method === "POST" && path === "/refresh") {
+      service.refreshAll();
+      return send(res, 200, { ok: true });
+    }
     if (method === "GET" && path === "/inbox") {
       return send(res, 200, await service.inbox({ fresh: url.searchParams.has("fresh") }));
     }
     if (method === "GET" && (match = path.match(/^\/pr\/(\d+)$/))) {
       const ref = { kind: "pr" as const, number: Number(match[1]) };
-      if (url.searchParams.has("fresh")) service.invalidate(ref);
+      if (url.searchParams.has("fresh")) service.reread(ref);
       return send(res, 200, await service.detail(ref));
     }
     if (method === "GET" && path === "/branch") {
       const name = url.searchParams.get("name");
       if (!name) return send(res, 400, { error: "Missing branch name", code: "BAD_REQUEST" });
-      if (url.searchParams.has("fresh")) service.invalidate({ kind: "branch", name });
+      if (url.searchParams.has("fresh")) service.reread({ kind: "branch", name });
       return send(res, 200, await service.detail({ kind: "branch", name }));
     }
     if (method === "GET" && path === "/file") {
       const ref = url.searchParams.get("ref");
       const file = url.searchParams.get("path");
       if (!ref || !file) return send(res, 400, { error: "Missing ref or path", code: "BAD_REQUEST" });
-      return send(res, 200, await service.file(ref, file));
+      // (Given to git as revisions: never as options.)
+      if ([ref, url.searchParams.get("mergeBaseWith") ?? ""].some((v) => v.startsWith("-"))) return send(res, 400, { error: "Bad ref", code: "BAD_REQUEST" });
+      // (?maxBytes=N[&mergeBaseWith=SHA]: for highlighting; see service.file.)
+      const maxBytes = Number(url.searchParams.get("maxBytes"));
+      const forHighlight = Number.isFinite(maxBytes) && maxBytes > 0 ? { maxBytes, mergeBaseWith: url.searchParams.get("mergeBaseWith") ?? undefined } : undefined;
+      return send(res, 200, await service.file(ref, file, forHighlight));
     }
     // An image or video for a description or comment: the raw file, its name in a header.
     if (method === "POST" && path === "/attachments") {
       const name = decodeURIComponent(String(req.headers["x-file-name"] ?? ""));
       if (!name) return send(res, 400, { error: "Missing file name", code: "BAD_REQUEST" });
       return send(res, 201, await service.addAttachment(name, req));
+    }
+    // A branch's draft PR: title and description, and the files it shows (.pile/drafts).
+    if (path === "/draft" || path.startsWith("/draft/assets")) {
+      const branch = url.searchParams.get("branch") ?? "";
+      if (!branch) return send(res, 400, { error: "Missing branch name", code: "BAD_REQUEST" });
+      if (method === "GET" && path === "/draft") return send(res, 200, await service.draft(branch));
+      if (method === "PUT" && path === "/draft") return send(res, 200, await service.saveDraft(branch, (await readBody(req)) as { title?: unknown; body?: unknown; base?: unknown; id?: unknown }));
+      if (method === "POST" && path === "/draft/assets") {
+        const name = decodeURIComponent(String(req.headers["x-file-name"] ?? ""));
+        if (!name) return send(res, 400, { error: "Missing file name", code: "BAD_REQUEST" });
+        return send(res, 201, await service.addDraftAsset(branch, name, req));
+      }
+      if ((match = path.match(/^\/draft\/assets\/([^/]+)$/))) {
+        const name = (() => {
+          try {
+            return decodeURIComponent(match[1]);
+          } catch {
+            return ""; // a bad escape names no file
+          }
+        })();
+        if (method === "GET") return sendAsset(req, res, await service.draftAssetPath(branch, name));
+        if (method === "DELETE") return send(res, 200, await service.removeDraftAsset(branch, name));
+      }
     }
     if (method === "POST" && (match = path.match(/^\/pr\/(\d+)\/comments$/))) {
       const body = (await readBody(req)) as { body?: string; attachments?: string[] };
@@ -153,6 +240,11 @@ export async function startReviewServer(options: {
     if (method === "POST" && (match = path.match(/^\/pr\/(\d+)\/merge$/))) {
       return send(res, 200, await service.merge(Number(match[1]), (await readBody(req)) as MergeRequest));
     }
+    if (method === "POST" && (match = path.match(/^\/pr\/(\d+)\/auto-merge$/))) {
+      const body = (await readBody(req)) as { enabled?: unknown } | null;
+      if (typeof body?.enabled !== "boolean") return send(res, 400, { error: "Missing enabled (true or false)", code: "BAD_REQUEST" });
+      return send(res, 200, await service.setAutoMerge(Number(match[1]), body.enabled));
+    }
     if (method === "POST" && (match = path.match(/^\/pr\/(\d+)\/checks\/rerun$/))) {
       return send(res, 200, await service.rerun(Number(match[1]), (await readBody(req)) as RerunRequest));
     }
@@ -182,8 +274,14 @@ export async function startReviewServer(options: {
     if (file.endsWith("index.html")) {
       // The saved theme goes straight into the page, so it never flashes the other one.
       const theme = preferences.read().theme;
+      // So does the inbox design under trial (PILE_INBOX_VARIANT); the page checks the name.
+      const variant = (options.inboxVariant ?? process.env.PILE_INBOX_VARIANT ?? "").trim();
+      const attributes = [
+        theme === "light" || theme === "dark" ? `data-theme="${theme}"` : "",
+        /^[\w-]{1,32}$/.test(variant) ? `data-inbox-variant="${variant}"` : "",
+      ].filter(Boolean);
       const html = readFileSync(file, "utf8");
-      res.end(theme === "light" || theme === "dark" ? html.replace("<html", `<html data-theme="${theme}"`) : html);
+      res.end(attributes.length ? html.replace("<html", `<html ${attributes.join(" ")}`) : html);
       return;
     }
     res.end(readFileSync(file));

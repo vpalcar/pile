@@ -21,14 +21,44 @@ export interface FakePR {
   decision?: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
   /** Branch protection still wants an approving review (no conflicts, though). */
   reviewRequired?: boolean;
-  checks: Array<{ name: string; status: "completed" | "in_progress"; conclusion: string | null }>;
+  draft?: boolean;
+  /** GitHub's merge state when it isn't the one derived from reviews and required checks. */
+  mergeState?: "BLOCKED" | "BEHIND" | "CLEAN" | "UNSTABLE" | "HAS_HOOKS" | "DIRTY" | "DRAFT" | "UNKNOWN";
+  /** GitHub won't take auto-merge from the viewer (no permission, say), whatever the state. */
+  autoMergeDenied?: boolean;
+  /** Merged (on github.com, say): GraphQL says MERGED for it. */
+  merged?: boolean;
+  /** Set once someone turns on auto-merge (merge when ready). */
+  autoMerge?: { method: "MERGE" | "SQUASH" | "REBASE"; by: string; at: string } | null;
+  checks: Array<{ name: string; status: "completed" | "in_progress"; conclusion: string | null; /** The reporting app's id. */ app?: number }>;
 }
 
-export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: string; graphql?: boolean; searchBroken?: boolean; teams?: string[]; nativeStacks?: number[][] }) {
+export function fakeGitHub(options: {
+  prs: number;
+  viewer?: string;
+  trunk?: string;
+  graphql?: boolean;
+  searchBroken?: boolean;
+  teams?: string[];
+  nativeStacks?: number[][];
+  /** The trunk's required checks (branch protection); null: hidden from this token. Default: unprotected. */
+  required?: string[] | null;
+  /** The app that must report a required check, by name (branch protection's `checks[].app_id`). */
+  requiredApps?: Record<string, number>;
+  /** The repository's "Allow auto-merge" setting (default: allowed). */
+  allowAutoMerge?: boolean;
+  /** GraphQL down (a 502) rather than blocked (a 403). */
+  graphqlOutage?: boolean;
+}) {
   const graphqlEnabled = options.graphql ?? true;
   const viewer = options.viewer ?? "me";
   const trunk = options.trunk ?? "main";
-  const prs: FakePR[] = Array.from({ length: options.prs }, (_, i) => {
+  /** The repository's "Allow auto-merge" setting. */
+  let allowAutoMerge = options.allowAutoMerge ?? true;
+  const setAllowAutoMerge = (allowed: boolean) => {
+    allowAutoMerge = allowed;
+  };
+  const live: FakePR[] = Array.from({ length: options.prs }, (_, i) => {
     const number = i + 1;
     // Every fifth PR starts a stack of three.
     const stacked = i % 5 === 1 || i % 5 === 2;
@@ -47,12 +77,15 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     };
   });
 
+  const prs = live;
   const user = (login: string) => ({ login, avatar_url: `https://avatars/${login}` });
   const pr = (p: FakePR, full = false) => ({
     number: p.number,
+    node_id: `PR_${p.number}`,
+    auto_merge: p.autoMerge ? { enabled_by: user(p.autoMerge.by), merge_method: p.autoMerge.method.toLowerCase(), commit_title: null, commit_message: null } : null,
     title: `PR ${p.number}`,
     state: "open",
-    draft: false,
+    draft: !!p.draft,
     merged_at: null,
     user: user(p.author),
     head: { ref: p.head, sha: p.sha },
@@ -64,18 +97,46 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     updated_at: p.updatedAt,
     created_at: p.updatedAt,
     html_url: `https://github.com/o/r/pull/${p.number}`,
-    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: true, mergeable_state: "clean", stack: null } : {}),
+    ...(full ? { additions: 10, deletions: 2, comments: 0, review_comments: 0, body_html: "", mergeable: mergeState(p) !== "DIRTY", mergeable_state: mergeState(p).toLowerCase(), stack: stackOf(p.number) } : {}),
   });
 
+  /** GitHub's search index trails writes: while set, searches answer from this snapshot. */
+  let searchIndex: FakePR[] | null = null;
+  /** Reads by number (and GitHub's stack listing) trail too, a replica a second behind, while set. */
+  let readsLag = false;
+  const stackView = () => (readsLag && searchIndex ? searchIndex : live);
   const stacks = () =>
     (options.nativeStacks ?? []).map((numbers, i) => ({
       number: 100 + i,
       open: true,
       base: { ref: trunk },
-      pull_requests: numbers.map((n) => ({ number: n, title: `PR ${n}`, state: "open", draft: false, merged_at: null, head: { ref: prs[n - 1].head } })),
+      pull_requests: numbers.map((n) => ({ number: n, title: `PR ${n}`, state: "open", draft: !!stackView()[n - 1].draft, merged_at: null, head: { ref: prs[n - 1].head } })),
     }));
+  /** The native stack a PR is in, as REST's PR read gives it. */
+  const stackOf = (number: number) => {
+    const i = (options.nativeStacks ?? []).findIndex((numbers) => numbers.includes(number));
+    if (i < 0) return null;
+    const numbers = options.nativeStacks![i];
+    return { number: 100 + i, position: numbers.indexOf(number) + 1, size: numbers.length, base: { ref: trunk } };
+  };
+  const failures = new Map<string, { status: number; times: number }>();
+  const failOnce = (path: string, status: number, times = 1) => failures.set(path, { status, times });
   const routes: Array<[RegExp, (m: RegExpMatchArray, url: URL) => unknown]> = [
     [/^\/user$/, () => user(viewer)],
+    // The trunk's protection, as a collaborator sees it.
+    [/^\/repos\/o\/r\/branches\/([^/]+)$/, () =>
+      options.required === undefined
+        ? { protected: false }
+        : options.required === null
+          ? { protected: true }
+          : { protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: "non_admins", contexts: options.required, checks: options.required.map((context) => ({ context, app_id: options.requiredApps?.[context] ?? null })) } } }],
+    [/^\/repos\/o\/r\/rules\/branches\/([^/]+)$/, () => []],
+    [/^\/repos\/o\/r$/, () => ({ allow_auto_merge: allowAutoMerge, default_branch: trunk })],
+    // A file at a commit that isn't local (JSON: with its blob sha).
+    // (As the "object" media type answers for a directory, and for a symlink to a file.)
+    [/^\/repos\/o\/r\/contents\/remote-dir$/, () => ({ type: "dir", path: "remote-dir", sha: "d".repeat(40), entries: [{ type: "file", path: "remote-dir/a.py" }] })],
+    [/^\/repos\/o\/r\/contents\/remote-link$/, () => ({ type: "file", encoding: "base64", content: Buffer.from("x\n").toString("base64"), sha: "e".repeat(40), path: "remote.py" })],
+    [/^\/repos\/o\/r\/contents\/remote\.py$/, () => ({ type: "file", encoding: "base64", content: Buffer.from("def f():\n    return 1\n").toString("base64"), sha: "b".repeat(40), path: "remote.py" })],
     [/^\/user\/teams$/, () => (options.teams ?? []).map((slug) => ({ slug, name: slug, organization: { login: "o" } }))],
     [/^\/repos\/o\/r\/pulls$/, (_m, url) => {
       const page = Number(url.searchParams.get("page") ?? 1);
@@ -87,7 +148,7 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     [/^\/repos\/o\/r\/issues\/(\d+)\/comments$/, () => []],
     [/^\/repos\/o\/r\/commits\/([^/]+)\/check-runs$/, (m) => {
       const p = prs.find((x) => x.sha === m[1]);
-      return { total_count: p?.checks.length ?? 0, check_runs: (p?.checks ?? []).map((c, i) => ({ id: i + 1, name: c.name, status: c.status, conclusion: c.conclusion, started_at: null, completed_at: null, output: { title: null }, html_url: null, details_url: null, app: { slug: "github-actions" } })) };
+      return { total_count: p?.checks.length ?? 0, check_runs: (p?.checks ?? []).map((c, i) => ({ id: i + 1, name: c.name, status: c.status, conclusion: c.conclusion, started_at: null, completed_at: null, output: { title: null }, html_url: null, details_url: null, app: { slug: "github-actions", ...(c.app && { id: c.app }) } })) };
     }],
     [/^\/repos\/o\/r\/commits\/([^/]+)\/status$/, () => ({ state: "success", statuses: [] })],
     // Native GitHub stacks (numbered 100, 101, …), bottom first.
@@ -110,25 +171,64 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
     number: p.number,
     title: `PR ${p.number}`,
     url: `https://github.com/o/r/pull/${p.number}`,
-    isDraft: false,
+    isDraft: !!p.draft,
+    state: p.merged ? "MERGED" : "OPEN",
+    mergedAt: p.merged ? p.updatedAt : null,
     createdAt: p.updatedAt,
     updatedAt: p.updatedAt,
     additions: 10,
     deletions: 2,
     totalCommentsCount: 0,
-    reviewDecision: p.decision ?? null,
+    reviewDecision: p.reviewRequired ? "REVIEW_REQUIRED" : (p.decision ?? null),
+    mergeStateStatus: mergeState(p),
     headRefName: p.head,
     headRefOid: p.sha,
     baseRefName: p.base,
     baseRefOid: "base".padEnd(40, "0"),
+    autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge.at } : null,
     author: gqlUser(p.author),
     reviewRequests: { nodes: p.requested.map((l) => ({ requestedReviewer: { __typename: "User", ...gqlUser(l) } })) },
     latestReviews: { nodes: [] },
     latestOpinionatedReviews: { nodes: [] },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { checkRunCountsByState: counts(p), statusContextCountsByState: [] } } } }] },
   });
+
+  /**
+   * GitHub's mergeStateStatus: blocked while an approval is wanted or a required check (of a PR into
+   * the trunk or in a GitHub stack, the only ones it applies to) is missing, running or failing; unstable when only an optional check fails; otherwise clean
+   * (what a test sets wins).
+   */
+  const mergeState = (p: FakePR): NonNullable<FakePR["mergeState"]> =>
+    p.mergeState ??
+    (p.draft
+      ? "DRAFT"
+      : p.reviewRequired || ((p.base === trunk || stackOf(p.number)) && (options.required ?? []).some((name) => !p.checks.some((c) => c.name.startsWith(name) && c.status === "completed" && c.conclusion === "success")))
+      ? "BLOCKED"
+      : p.checks.some((c) => c.conclusion === "failure")
+        ? "UNSTABLE"
+        : "CLEAN");
+  /** GitHub refuses auto-merge for these: nothing is left to wait for. */
+  const mergeableNow = (p: FakePR) => ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(mergeState(p));
+
   const graphql = (query: string, variables: Record<string, unknown>) => {
     points--;
+    if (query.includes("enablePullRequestAutoMerge") || query.includes("disablePullRequestAutoMerge")) {
+      const p = live.find((x) => `PR_${x.number}` === variables.id);
+      const fail = (message: string) => ({ data: null, errors: [{ type: "UNPROCESSABLE", message }] });
+      if (!p) return fail("Could not resolve to a node with the global id");
+      if (query.includes("disablePullRequestAutoMerge")) {
+        p.autoMerge = null;
+      } else {
+        if (!allowAutoMerge) return fail("Pull request Auto merge is not allowed for this repository");
+        if (p.draft) return fail("Pull request Pull request is a draft");
+        if (p.autoMergeDenied) return fail("Viewer does not have permission to enable auto-merge");
+        if (mergeableNow(p)) return fail(`Pull request is in ${mergeState(p).toLowerCase()} status`);
+        p.autoMerge = { method: String(variables.mergeMethod) as "MERGE", by: viewer, at: new Date().toISOString() };
+      }
+      // (Not an update of the PR: GitHub leaves its updatedAt alone.)
+      return { data: { rateLimit: { cost: 1, remaining: points, limit: 5000, resetAt: "2033-05-18T03:33:20Z" }, [query.includes("disable") ? "disablePullRequestAutoMerge" : "enablePullRequestAutoMerge"]: { pullRequest: { autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge.at, mergeMethod: p.autoMerge.method, enabledBy: { login: p.autoMerge.by } } : null } } } };
+    }
+    const prs = searchIndex && (readsLag || query.includes("query PileInbox") || query.includes("query PileSearch")) ? searchIndex : live;
     const rateLimit = { cost: 1, remaining: points, limit: 5000, resetAt: "2033-05-18T03:33:20Z" };
     if (query.includes("query PileInbox")) {
       // Two searches (yours, and review requests); the full pass adds sizes and checks.
@@ -181,14 +281,18 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
         rateLimit,
         repository: {
           defaultBranchRef: { name: trunk },
+          autoMergeAllowed: allowAutoMerge,
           pullRequest: {
             ...node(p),
+            id: `PR_${p.number}`,
+            autoMergeRequest: p.autoMerge ? { enabledAt: p.autoMerge.at, mergeMethod: p.autoMerge.method, enabledBy: { login: p.autoMerge.by } } : null,
             state: "OPEN",
             merged: false,
             mergedAt: null,
             bodyHTML: "",
-            mergeable: "MERGEABLE",
-            mergeStateStatus: p.reviewRequired ? "BLOCKED" : "CLEAN",
+            mergeable: mergeState(p) === "DIRTY" ? "CONFLICTING" : "MERGEABLE",
+            // As GitHub answers it: false while it's on, as well as where it would refuse.
+            viewerCanEnableAutoMerge: allowAutoMerge && !p.draft && !p.autoMerge && !p.autoMergeDenied && !mergeableNow(p),
             reviewDecision: p.reviewRequired ? "REVIEW_REQUIRED" : (p.decision ?? null),
             labels: { nodes: [] },
             assignees: { nodes: [] },
@@ -197,7 +301,7 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
             commits: { nodes: [] },
             reviewThreads: { nodes: [] },
             lastCommit: {
-              nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: p.checks.map((c, i) => ({ __typename: "CheckRun", databaseId: i + 1, name: c.name, status: c.status.toUpperCase(), conclusion: c.conclusion?.toUpperCase() ?? null, startedAt: null, completedAt: null, detailsUrl: null, url: null, title: null, checkSuite: { app: { slug: "github-actions" } } })) } } } }],
+              nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: p.checks.map((c, i) => ({ __typename: "CheckRun", databaseId: i + 1, name: c.name, status: c.status.toUpperCase(), conclusion: c.conclusion?.toUpperCase() ?? null, startedAt: null, completedAt: null, detailsUrl: null, url: null, title: null, checkSuite: { app: { slug: "github-actions", ...(c.app && { databaseId: c.app }) } } })) } } } }],
             },
           },
         },
@@ -208,12 +312,20 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
   let remaining = 5000;
   const fetch = async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    if (url.pathname === "/graphql") {
-      if (!graphqlEnabled) return new Response(JSON.stringify({ message: "GraphQL is blocked here" }), { status: 403, headers: { "content-type": "application/json" } });
+    if (url.pathname === "/graphql" && !failures.has("/graphql")) {
+      if (!graphqlEnabled) return new Response(JSON.stringify({ message: options.graphqlOutage ? "Bad gateway" : "GraphQL is blocked here" }), { status: options.graphqlOutage ? 502 : 403, headers: { "content-type": "application/json" } });
       const { query, variables } = JSON.parse(String(init?.body));
       return new Response(JSON.stringify(graphql(query, variables)), { status: 200, headers: { "content-type": "application/json" } });
     }
     const route = routes.find(([re]) => re.test(url.pathname));
+    // failOnce(path, status, times): the next requests for that path fail (an outage, say).
+    const failing = failures.get(url.pathname);
+    if (failing) {
+      if (--failing.times <= 0) failures.delete(url.pathname);
+      // (A 429 is the quota used up, as GitHub says it.)
+      const quota = failing.status === 429 ? { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "2000000000" } : {};
+      return new Response(JSON.stringify({ message: failing.status === 429 ? "API rate limit exceeded" : "Server error" }), { status: failing.status, headers: { "content-type": "application/json", ...quota } });
+    }
     if (!route) return new Response(JSON.stringify({ message: `Not faked: ${url.pathname}` }), { status: 404 });
     const body = JSON.stringify(route[1](url.pathname.match(route[0])!, url));
     const etag = `"${createHash("sha1").update(body).digest("hex")}"`;
@@ -241,8 +353,29 @@ export function fakeGitHub(options: { prs: number; viewer?: string; trunk?: stri
   /** A fresh client on the same repo, like a new `pile review` process. */
   const client = () => {
     const octokit = new Octokit({ request: { fetch } });
-    return { client: { api: octokit, repoOwner: "o", repoName: "r" }, prs: {} } as unknown as GitHubInstance;
+    const prOps = { convertToDraft: (n: number) => setDraft(n, true), markReadyForReview: (n: number) => setDraft(n, false) };
+    return { client: { api: octokit, repoOwner: "o", repoName: "r" }, prs: prOps } as unknown as GitHubInstance;
+  };
+  /** Marking ready / converting to draft, as the GraphQL mutations do: bumps updatedAt. */
+  const setDraft = async (number: number, draft: boolean) => {
+    const p = live[number - 1];
+    p.draft = draft;
+    // A draft can't merge by itself: GitHub turns auto-merge off.
+    if (draft) p.autoMerge = null;
+    p.updatedAt = new Date(Date.parse(p.updatedAt) + 60_000).toISOString();
+    return { draft, updatedAt: p.updatedAt };
   };
   const github = client();
-  return { github, client, prs, tick };
+  /** Search stops seeing changes (a lagging index) until `catchUp`. */
+  const freezeSearch = (options: { reads?: boolean } = {}) => {
+    readsLag = !!options.reads;
+    searchIndex = live.map((p) => ({ ...p, checks: p.checks.map((c) => ({ ...c })) }));
+  };
+  const catchUp = () => {
+    searchIndex = null;
+    readsLag = false;
+  };
+  /** The outage is over: every path answers again. */
+  const recover = () => failures.clear();
+  return { github, client, prs, tick, setDraft, setAllowAutoMerge, freezeSearch, catchUp, failOnce, recover };
 }
