@@ -23,6 +23,23 @@
   so they show inline on GitHub, videos with its player.
 - **Checks**: re-run one GitHub Actions check or every failed one; running checks update live.
 - **Merging** one PR, or a stack up to a PR, with the same rules as `pile merge`.
+- **Merge when ready**: turn on GitHub's auto-merge from the PR page (shown in the inbox too),
+  following GitHub's own answer on whether it can, and saying why when it can't.
+- **Required checks**: a PR is ready when the trunk's required checks pass, as GitHub decides;
+  optional failing checks are shown but don't block. Required checks that haven't reported show
+  as expected, and checks that couldn't be read never show as ready.
+- **One review verdict everywhere**: the inbox, the PR page and the stack all use GitHub's
+  verdict, so a PR no longer shows Approved in one place and In review in the next. A stack
+  merge waits for every PR below it, review included.
+- **Statuses stay right** across a stack after a change, catch up with changes made elsewhere,
+  and never step back to an older state.
+- **Prepare a PR locally**: write the description, add images and videos, preview it, and
+  `pile submit` opens the PR from it. Drafts are kept until the PR has their text and every file.
+- **Descriptions render GitHub's markdown as GitHub does** (`<details>` included), and videos
+  play through instead of restarting when the page refreshes.
+- **Syntax highlighting** in diffs knows what's open above each hunk, so code isn't colored as
+  a comment or string.
+- **Inbox designs**: seven alternative layouts to try, behind `PILE_INBOX_VARIANT` or `?inbox=`.
 - Fast: the inbox answers in about 150 ms and PRs open from a warm cache; statuses never flash
   back to "Open" while data refreshes.
 - Light and dark themes; preferences saved in `~/.config/pile/review.json`.
@@ -32,9 +49,9 @@
 
 Review an agent's work like a colleague's (see [docs/agent-notes.md](docs/agent-notes.md)).
 
-- Leave **notes for your agent** on any line of a diff (old or new code) or on a whole branch.
-  On local branches every comment is a note; on PRs the comment box switches between a GitHub
-  review comment and a note.
+- Leave **notes for your agent** on any line of a diff (old or new code) or on a whole branch,
+  in the discussion. On local branches every comment is a note; on PRs the comment boxes switch
+  between a GitHub comment and a note. Notes can be edited.
 - **`pile notes`** hands them over as instructions with the code around each line
   (`claude "$(pile notes)"`); `--json` for structured output.
 - The agent answers: `pile notes done <id> -m "what changed"` resolves a note with a summary,
@@ -78,8 +95,8 @@ Review an agent's work like a colleague's (see [docs/agent-notes.md](docs/agent-
 
 ### Performance and robustness
 
-- GitHub reads use REST only, in parallel, with timeouts (GraphQL is used only to switch a PR
-  between draft and ready).
+- GitHub reads run in parallel with timeouts; the review app reads over GraphQL where it can and
+  falls back to REST when GraphQL is unavailable.
 - pile state is read with one `git config` call and git runs without a shell; `pile log` is
   about 25x faster on large repos and `pile status` about 3x faster.
 
