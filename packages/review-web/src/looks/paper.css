@@ -1,0 +1,155 @@
+/* ----------------------------------------------------------------------------
+   Look: Paper. Editorial: warm paper and ink, serif display type from the system,
+   deep printed colours (forest, brick, ochre, plum), hairline rules and square
+   corners. Its dark side is "ink": the same page at night. Delete this file (and
+   its import) to remove it. */
+
+/* Dark (the default). */
+:root[data-look="paper"] {
+  --bg: #15130f;
+  --surface: #1c1915;
+  --surface-2: #23201a;
+  --surface-3: #2c2820;
+  --hover: rgba(236, 226, 206, 0.045);
+  --active: rgba(236, 226, 206, 0.075);
+  --border: rgba(236, 226, 206, 0.1);
+  --border-2: rgba(236, 226, 206, 0.16);
+  --border-3: rgba(236, 226, 206, 0.26);
+  --rail: rgba(236, 226, 206, 0.22);
+  --text: #efe7d7;
+  --text-2: #bfb39d;
+  --text-3: #8b806d;
+  --text-4: #5e5648;
+  --accent: #a3b8ee;
+  --accent-soft: rgba(163, 184, 238, 0.13);
+  --accent-ring: rgba(163, 184, 238, 0.45);
+  --green: #7cc48f;
+  --green-soft: rgba(124, 196, 143, 0.13);
+  --red: #ec8468;
+  --red-soft: rgba(236, 132, 104, 0.13);
+  --amber: #e2b04f;
+  --amber-soft: rgba(226, 176, 79, 0.13);
+  --purple: #d59bd0;
+  --purple-soft: rgba(213, 155, 208, 0.13);
+  --add-bg: rgba(124, 196, 143, 0.08);
+  --add-gutter: rgba(124, 196, 143, 0.14);
+  --add-word: rgba(124, 196, 143, 0.28);
+  --del-bg: rgba(236, 132, 104, 0.08);
+  --del-gutter: rgba(236, 132, 104, 0.14);
+  --del-word: rgba(236, 132, 104, 0.28);
+  --hunk-bg: rgba(236, 226, 206, 0.04);
+  --hunk-text: #a99f8a;
+  --primary-bg: #efe7d7;
+  --primary-text: #15130f;
+  --ok-text: #0e1a11;
+  --scrim: rgba(0, 0, 0, 0.55);
+  --pop: 0 0 0 1px var(--border-2), 0 18px 40px -16px rgba(0, 0, 0, 0.7);
+}
+
+/* Light: from the system, unless the toggle says dark; or from the toggle. */
+@media (prefers-color-scheme: light) {
+  :root[data-look="paper"]:not([data-theme="dark"]) {
+    --bg: #f3eee3;
+    --surface: #fbf8f1;
+    --surface-2: #ece6d8;
+    --surface-3: #e2dbc9;
+    --hover: rgba(60, 40, 15, 0.045);
+    --active: rgba(60, 40, 15, 0.075);
+    --border: rgba(60, 40, 15, 0.14);
+    --border-2: rgba(60, 40, 15, 0.21);
+    --border-3: rgba(60, 40, 15, 0.32);
+    --rail: rgba(60, 40, 15, 0.28);
+    --text: #1c1913;
+    --text-2: #4b4438;
+    --text-3: #7b7263;
+    --text-4: #ada38f;
+    --accent: #24449a;
+    --accent-soft: rgba(36, 68, 154, 0.09);
+    --accent-ring: rgba(36, 68, 154, 0.35);
+    --green: #2e6b3f;
+    --green-soft: rgba(46, 107, 63, 0.1);
+    --red: #a63a26;
+    --red-soft: rgba(166, 58, 38, 0.09);
+    --amber: #986806;
+    --amber-soft: rgba(152, 104, 6, 0.1);
+    --purple: #74305f;
+    --purple-soft: rgba(116, 48, 95, 0.09);
+    --add-bg: rgba(46, 107, 63, 0.09);
+    --add-gutter: rgba(46, 107, 63, 0.16);
+    --add-word: rgba(46, 107, 63, 0.22);
+    --del-bg: rgba(166, 58, 38, 0.08);
+    --del-gutter: rgba(166, 58, 38, 0.14);
+    --del-word: rgba(166, 58, 38, 0.2);
+    --hunk-bg: rgba(60, 40, 15, 0.045);
+    --hunk-text: #6b6250;
+    --primary-bg: #1c1913;
+    --primary-text: #fbf8f1;
+    --ok-text: #ffffff;
+    --scrim: rgba(40, 30, 15, 0.25);
+    --pop: 0 0 0 1px var(--border-2), 0 14px 30px -16px rgba(60, 40, 15, 0.3);
+  }
+}
+:root[data-look="paper"][data-theme="light"] {
+  --bg: #f3eee3;
+  --surface: #fbf8f1;
+  --surface-2: #ece6d8;
+  --surface-3: #e2dbc9;
+  --hover: rgba(60, 40, 15, 0.045);
+  --active: rgba(60, 40, 15, 0.075);
+  --border: rgba(60, 40, 15, 0.14);
+  --border-2: rgba(60, 40, 15, 0.21);
+  --border-3: rgba(60, 40, 15, 0.32);
+  --rail: rgba(60, 40, 15, 0.28);
+  --text: #1c1913;
+  --text-2: #4b4438;
+  --text-3: #7b7263;
+  --text-4: #ada38f;
+  --accent: #24449a;
+  --accent-soft: rgba(36, 68, 154, 0.09);
+  --accent-ring: rgba(36, 68, 154, 0.35);
+  --green: #2e6b3f;
+  --green-soft: rgba(46, 107, 63, 0.1);
+  --red: #a63a26;
+  --red-soft: rgba(166, 58, 38, 0.09);
+  --amber: #986806;
+  --amber-soft: rgba(152, 104, 6, 0.1);
+  --purple: #74305f;
+  --purple-soft: rgba(116, 48, 95, 0.09);
+  --add-bg: rgba(46, 107, 63, 0.09);
+  --add-gutter: rgba(46, 107, 63, 0.16);
+  --add-word: rgba(46, 107, 63, 0.22);
+  --del-bg: rgba(166, 58, 38, 0.08);
+  --del-gutter: rgba(166, 58, 38, 0.14);
+  --del-word: rgba(166, 58, 38, 0.2);
+  --hunk-bg: rgba(60, 40, 15, 0.045);
+  --hunk-text: #6b6250;
+  --primary-bg: #1c1913;
+  --primary-text: #fbf8f1;
+  --ok-text: #ffffff;
+  --scrim: rgba(40, 30, 15, 0.25);
+  --pop: 0 0 0 1px var(--border-2), 0 14px 30px -16px rgba(60, 40, 15, 0.3);
+}
+
+[data-look="paper"] { --serif: "Iowan Old Style", "Charter", "Georgia", serif; }
+[data-look="paper"] .glow { display: none; }
+
+/* Serif display type: titles, section heads, and prose (descriptions, comments). */
+[data-look="paper"] h1, [data-look="paper"] [aria-label="Pull request title"] { font-family: var(--serif); font-weight: 600; letter-spacing: -0.012em; }
+[data-look="paper"] [data-page="detail"] h1, [data-look="paper"] [aria-label="Pull request title"] { font-size: 38px; line-height: 44px; }
+[data-look="paper"] [data-page="inbox"] h1 { font-size: 42px; line-height: 48px; }
+[data-look="paper"] [data-page="inbox"] h2, [data-look="paper"] [data-section-head] { font-family: var(--serif); font-size: 16px; font-weight: 600; font-style: italic; color: var(--text); letter-spacing: 0; }
+[data-look="paper"] h4 { font-family: var(--serif); font-style: italic; font-size: 14px; font-weight: 500; color: var(--text-2); }
+[data-look="paper"] [data-section-head] { height: auto; padding-bottom: 8px; border-bottom: 1px solid var(--border-2); margin-bottom: 14px; }
+[data-look="paper"] .markdown { font-family: var(--serif); font-size: 15px; line-height: 1.62; }
+[data-look="paper"] .markdown :is(h1, h2, h3, h4, h5, h6) { font-family: var(--serif); letter-spacing: 0; }
+[data-look="paper"] .markdown :is(code, pre, kbd, table) { font-size: 12.5px; }
+[data-look="paper"] .markdown table { font-family: var(--font-sans); }
+
+/* Printed corners: square, ruled, no floating cards. */
+[data-look="paper"] :is(.rounded-xl, .rounded-2xl, .rounded-lg, .rounded-\[14px\], .rounded-\[10px\]) { border-radius: 3px; }
+
+/* Statuses are small capitals in a ruled box, in deep ink colours. */
+[data-look="paper"] [data-status], [data-look="paper"] [data-pill] { background: transparent; border: 1px solid currentColor; border-radius: 2px; text-transform: uppercase; letter-spacing: 0.08em; font-size: 10px; font-weight: 650; }
+[data-look="paper"] [data-status="gray"] { color: var(--text-2); }
+[data-look="paper"] [data-status] > i { display: none; }
+[data-look="paper"] [data-pill="gray"] { border-color: var(--border-3); }
