@@ -22,7 +22,8 @@
   drop images and videos into the description and discussion; the GitHub CLI (2.99+) uploads them
   so they show inline on GitHub, videos with its player.
 - **Checks**: re-run one GitHub Actions check or every failed one; running checks update live.
-- **Merging** one PR, or a stack up to a PR, with the same rules as `pile merge`.
+- **Merging** one PR, or a stack up to a PR, with the same rules as `pile merge`. When a stack
+  merge is blocked it says why once per reason, with the PRs it's about, not once per PR.
 - **Merge when ready**: turn on GitHub's auto-merge from the PR page (shown in the inbox too),
   following GitHub's own answer on whether it can, and saying why when it can't.
 - **Required checks**: a PR is ready when the trunk's required checks pass, as GitHub decides;
