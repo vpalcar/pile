@@ -663,6 +663,34 @@ describe("PR pages over GraphQL", () => {
     expect(detail.merge!.stack!.blockers).toContain("#2: Needs an approving review");
   });
 
+  it("judge reviews by GitHub's verdict on the page, in the stack and in the inbox alike", async () => {
+    // As seen live: the bottom PR (into main) needs a review; the ones above are approved
+    // by GitHub (a bot's approval) while the same reviewers are still requested on each.
+    const fake = fakeGitHub({ prs: 12 });
+    fake.prs[0].reviewRequired = true;
+    fake.prs[0].requested = ["dev7"];
+    for (const p of [fake.prs[0], fake.prs[1], fake.prs[2]]) p.author = "me"; // (all in the inbox)
+    for (const p of [fake.prs[1], fake.prs[2]]) {
+      p.decision = "APPROVED";
+      p.requested = ["dev7"];
+    }
+    const service = new ReviewService(await createPile(createCliRepo().dir), fake.github);
+    const inbox = await service.inbox({ fresh: true });
+    // (Then GitHub's GraphQL fails for a while, as it does on a big repo: pages are read over
+    // REST, which carries no review verdict.)
+    fake.failOnce("/graphql", 502, 1000);
+    const row = (n: number) => inbox.groups.flatMap((g) => g.items).find((i) => i.ref.kind === "pr" && i.ref.number === n)?.reviewDecision;
+    for (const n of [2, 3]) {
+      const detail = await service.detail({ kind: "pr", number: n });
+      expect(detail.reviewDecision).toBe("approved");
+      expect(detail.reviewDecision).toBe(row(n) ?? "approved");
+      expect(detail.stack.find((e) => e.ref.kind === "pr" && e.ref.number === n)?.reviewDecision).toBe("approved");
+      // (Merging the stack merges #1 first, which GitHub blocks for want of a review.)
+      expect(detail.stack.find((e) => e.ref.kind === "pr" && e.ref.number === 1)?.blockers).toContain("Needs an approving review");
+      expect(detail.merge!.stack!.blockers.some((b) => b.startsWith("#1: "))).toBe(true);
+    }
+  });
+
   it("show every entry of a GitHub stack the same on each of its pages, inbox or not", async () => {
     // GitHub stack 1 → 2 → 3: #1 is yours; #2 and #3 are others', not asking for your
     // review (#3 already approved), so the inbox doesn't have them.
