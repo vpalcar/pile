@@ -262,35 +262,39 @@ function AccountMenu({ viewer, theme, onTheme, onShortcuts }: { viewer: Person |
   ];
   return (
     <div className="relative ml-1" ref={ref}>
-      <button className="flex size-7 items-center justify-center rounded-full hover:ring-2 hover:ring-line-2" onClick={() => setOpen((o) => !o)} aria-label="Account and settings" aria-expanded={open}>
+      <button className="flex size-7 items-center justify-center rounded-full transition-opacity hover:opacity-80" onClick={() => setOpen((o) => !o)} aria-label="Account and settings" aria-expanded={open}>
         {viewer ? <Avatar person={viewer} size="lg" /> : <Settings size={15} className="text-fg-2" />}
       </button>
       {open && (
-        <div role="menu" className="popover absolute right-0 top-[calc(100%+10px)] z-50 w-[272px] origin-top-right animate-pop-in rounded-xl bg-panel p-2 shadow-pop">
+        <div role="menu" className="popover absolute right-0 top-[calc(100%+10px)] z-50 w-[248px] origin-top-right animate-pop-in rounded-xl bg-panel p-1.5 shadow-pop">
           {viewer && (
-            <div className="mb-1 flex items-center gap-2.5 border-b border-line px-2 pb-2.5 pt-1">
-              <Avatar person={viewer} />
-              <span className="min-w-0 truncate text-[13px] font-medium">{viewer.login}</span>
-            </div>
+            <>
+              <div className="flex h-9 items-center gap-2.5 px-2">
+                <Avatar person={viewer} />
+                <span className="min-w-0 truncate text-[13px] font-medium">{viewer.login}</span>
+              </div>
+              <div className="-mx-1.5 my-1.5 h-px bg-line" />
+            </>
           )}
-          <div className="px-2 pb-1.5 pt-2 text-[11.5px] font-medium text-fg-3">Theme</div>
-          <div className="mx-1 mb-2 grid grid-cols-3 gap-1 rounded-[10px] border border-line bg-bg p-1" role="radiogroup" aria-label="Theme">
+          <div className="px-2 pb-1.5 pt-1 text-[11.5px] text-fg-3">Theme</div>
+          <div className="mx-1 grid grid-cols-3 gap-0.5 rounded-lg bg-hover p-0.5" role="radiogroup" aria-label="Theme">
             {themes.map(([value, label, icon]) => (
               <button
                 key={value}
                 role="radio"
                 aria-checked={theme === value}
                 onClick={() => onTheme(value)}
-                className={cx("flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[12.5px]", theme === value ? "bg-panel-3 text-fg shadow-sm" : "text-fg-3 hover:bg-hover hover:text-fg-2")}
+                className={cx("flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-[12.5px] transition-colors", theme === value ? "bg-panel text-fg shadow-[0_0_0_1px_var(--border-2)]" : "text-fg-3 hover:text-fg-2")}
               >
                 {icon}
                 {label}
               </button>
             ))}
           </div>
+          <div className="-mx-1.5 my-1.5 h-px bg-line" />
           <button
             role="menuitem"
-            className="flex h-9 w-full items-center gap-2 rounded-md border-t border-line px-2 pt-0.5 text-[13px] text-fg-2 hover:bg-hover hover:text-fg"
+            className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-[13px] text-fg-2 hover:bg-hover hover:text-fg"
             onClick={() => {
               setOpen(false);
               onShortcuts();
