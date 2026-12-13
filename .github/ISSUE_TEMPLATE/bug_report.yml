@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in pile doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what happened instead.
+      placeholder: |
+        I ran `pile submit --stack` on a stack of three branches.
+        I expected three PRs, but the third one…
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The commands, from a fresh state if you can.
+      render: shell
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: What pile printed. `--json` or `--verbose` often says more.
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `pile --version`, `node --version` and `git --version`, and your OS.
+      placeholder: pile 1.0.0, Node 24.13.0, git 2.50.1, macOS 26
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - The CLI
+        - The review app (pile review)
+        - Notes for your agent (pile notes)
+        - Not sure

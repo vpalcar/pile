@@ -2,47 +2,62 @@
 
 **The AI-native stacked PR CLI for humans.**
 
+[![npm](https://img.shields.io/npm/v/pile-cli?color=cb3837&label=npm)](https://www.npmjs.com/package/pile-cli)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-339933)](https://nodejs.org)
+
+Big pull requests are slow to review and painful to land. Stacking fixes that: you split a change
+into small PRs that build on each other, and keep working on the next one while the first is in
+review. Git doesn't make that easy. Every fix to the bottom branch means rebasing everything above
+it, and every PR needs the right base.
+
+Pile does that bookkeeping for you. You create branches with `pile create`, open or update every PR
+in the stack with `pile submit --stack`, and `pile sync` keeps the whole stack rebased on your
+trunk. When it's time to review, `pile review` opens a local review app with an inbox, diffs,
+comments and merging, for your own stacks and everyone else's.
+
+Pile is built for working with AI agents as much as with people. You review an agent's work like a
+colleague's, leaving notes on the lines that need changing, and `pile notes` hands them back as
+instructions. Every command also runs non-interactively with JSON output, so agents can drive pile
+themselves.
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#the-review-app">Review app</a> ·
+  <a href="#notes-for-your-agent">Notes for your agent</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#scripting-and-ai-agents">Scripting</a>
+</p>
+
 https://github.com/user-attachments/assets/5361df7b-2b36-41d7-ac35-524da4ac6597
-
-Pile is a command-line tool for managing stacked pull requests on GitHub. It helps you break down large changes into small, reviewable PRs that stack on top of each other.
-
-```
-        ┌───┐
-        │ 3 │  ← feature-c
-        └─┬─┘
-        ┌─┴─┐
-        │ 2 │  ← feature-b
-        └─┬─┘
-        ┌─┴─┐
-        │ 1 │  ← feature-a
-        └─┬─┘
-        ──┴──  ← main
-```
 
 ## Features
 
-- **Stacked branches** - Create branches that build on each other, in a line or branching
-- **Automatic rebasing** - Keep your stack in sync with `pile sync`
-- **GitHub integration** - Create and update PRs with `pile submit`, merge stacks with `pile merge`
-- **A review app** - `pile review` opens an inbox and diff viewer for every open PR and local branch
-- **Notes for your agent** - Review an agent's work in the app, hand it over with `pile notes`
-- **Offline support** - Queue operations when offline, sync when back online
-- **AI-friendly** - JSON output and non-interactive mode for every command
+- **Stacked branches**: create branches that build on each other, in a line or branching.
+- **Automatic rebasing**: `pile sync` fetches, updates the trunk, restacks every branch and cleans
+  up what merged.
+- **GitHub stacks**: `pile submit` opens and updates the PRs and registers them as a native
+  [GitHub stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs).
+  `pile merge` lands a whole stack in order.
+- **A review app**: `pile review` opens an inbox and a diff viewer for every open PR and local
+  branch. You can comment, approve, re-run checks and merge without leaving it.
+- **Notes for your agent**: review an agent's work line by line and hand the notes over with
+  `pile notes`.
+- **Scriptable**: every command has `--json` output and a non-interactive mode.
+- **Offline support**: operations are queued while you're offline and run when you're back.
 
-## Installation
+## Install
 
 ```bash
 npm install -g pile-cli
 ```
 
-Or with other package managers:
+Or with `pnpm add -g pile-cli` or `yarn global add pile-cli`. Pile needs Node.js 20+, Git, and a
+GitHub login through `gh auth login` or `GITHUB_TOKEN`.
 
-```bash
-pnpm add -g pile-cli
-yarn global add pile-cli
-```
-
-### From source
+<details>
+<summary>From source</summary>
 
 ```bash
 git clone https://github.com/vpalcar/pile.git
@@ -52,179 +67,148 @@ pnpm build
 pnpm -C packages/cli link --global
 ```
 
-## Quick Start
+</details>
+
+## Quick start
 
 ```bash
-# Initialize pile in your repo
-pile init
+pile init                                # once per repository
 
-# Create your first stacked branch
-pile create -m "Add user authentication"
+pile create -am "Add database schema"    # a branch with a commit, on top of the current one
+pile create -am "Add API endpoints"      # and another on top of that
+pile log                                 # see the stack
 
-# Make changes and create another branch on top
-pile create -m "Add login form"
+pile submit --stack                      # push and open a PR for every branch
+pile review                              # review in the browser
 
-# View your stack
-pile log
-
-# Submit PRs for your stack
-pile submit --stack
-
-# Switch branches
-pile checkout            # Interactive selector
-pile checkout main       # Go to trunk
-pile checkout my-branch  # Go to specific branch
+pile sync                                # after merging: update the trunk and restack
 ```
 
-## Reviewing
+`pile log` draws the stack, with the branch you're on marked:
 
-`pile review` opens a local review app: an inbox of everything open, grouped by what it needs from
-you, and a page per pull request with its stack, discussion, checks and diff. Comment on any line,
-submit reviews, request reviewers, re-run checks and merge a PR or a whole stack, all from the
-browser. Local branches show up too, so you can look over work before opening a PR.
-
-![pile review](https://raw.githubusercontent.com/vpalcar/pile/main/docs/images/review-pr.png)
-
-See [docs/review.md](docs/review.md) for the full guide and keyboard shortcuts.
-
-Reviewing work an agent wrote? Leave **notes for your agent** on any line instead of GitHub
-comments, then hand them over with `pile notes` (`claude "$(pile notes)"`). The agent resolves
-each one with a reply, which shows up live in the app. See
-[docs/agent-notes.md](docs/agent-notes.md).
-
-## Commands
-
-### Stack Management
-
-| Command | Alias | Description |
-|---------|-------|-------------|
-| `pile create -m "message"` | `c` | Create a new stacked branch with a commit (`-a` stages everything, untracked files included; `-u` only tracked files; `--no-verify` skips the commit hooks; if a hook fails, pile names the failed step, shows its last lines and saves the full log to `.git/pile/last-hook.log`, or prints it all with `--verbose`) |
-| `pile log` | `l` | View the branch stack tree |
-| `pile checkout [branch]` | `co` | Checkout a branch (interactive if no branch given) |
-| `pile up [steps]` / `pile down [steps]` | `u` / `dn` | Move to the child / parent branch |
-| `pile top` / `pile bottom` | `t` / `b` | Move to the top / bottom of the stack |
-| `pile track [branch] [--parent <branch>]` | | Start tracking an existing branch |
-| `pile untrack [branch]` | | Stop tracking a branch (children move to its parent) |
-| `pile delete [branch]` | `del` | Delete a branch, close its PR, reparent its children |
-| `pile modify` | `m` | Amend or squash commits (`--no-verify` skips the commit hooks) |
-| `pile rename` | `rn` | Rename the current branch |
-| `pile move` | `mv` | Move branch to a different parent |
-| `pile restack` | `rs` | Rebase all branches onto their parents |
-| `pile sync` | | Fetch, update trunk, restack, cleanup merged |
-
-### PR Operations
-
-| Command | Alias | Description |
-|---------|-------|-------------|
-| `pile submit` | `s` | Push and create/update PR (`-b <text>` or `-b -` for stdin sets the body; new PRs otherwise start from the repo's PR template) |
-| `pile submit --stack` | `s -s` | Submit all PRs in the stack |
-| `pile add` | `a` | Stage files for commit |
-| `pile status [target]` | `st` | A PR's state: draft or ready, base branch, CI checks, reviews, mergeability; `--body` and `--comments` add its description and comments (both in `--json` too) |
-| `pile diff [target]` | `d` | Files changed compared to the parent branch |
-| `pile merge [target]` | | Merge the PR (squash by default) |
-| `pile close [target]` | | Close PR without merging |
-| `pile edit [target]` | | Edit PR title, body, labels, etc. |
-
-`target` is a branch name, a PR number (`42` or `#42`) or a PR URL, and defaults to the current branch.
-
-### Review Operations
-
-| Command | Description |
-|---------|-------------|
-| `pile review [target]` | Open the review app (on a PR or branch, or the inbox) |
-| `pile review --approve` | Approve the current branch's PR from the terminal |
-| `pile review --request-changes -m "message"` | Request changes |
-| `pile review -m "comment"` | Add a comment |
-| `pile request user1 user2 [--pr <target>]` | Request review from users |
-
-## Examples
-
-### Creating a Stack
-
-```bash
-# Start from main
-git checkout main
-
-# Create first feature branch
-pile create -m "Add database schema"
-
-# Make more changes, create next branch. Commit hooks (lefthook, husky, …) run as
-# with git commit, and pile shows what they print; --no-verify skips them.
-pile create -m "Add API endpoints"
-
-# And another
-pile create -m "Add frontend components"
-
-# View the stack
-pile log
-```
-
-Output:
 ```
   main
   │
   ○ 03-22-add-database-schema
   │
-  ○ 03-22-add-api-endpoints
-  │
-  ● 03-22-add-frontend-components  ← you are here
+  ● 03-22-add-api-endpoints  ← you are here
 ```
 
-### Submitting PRs
+Use `pile up`, `pile down`, `pile top` and `pile bottom` to move around the stack, and
+`pile checkout` (`pile co`) to pick a branch.
 
-```bash
-# Submit just the current branch
-pile submit
+## How stacks work
 
-# Submit the entire stack
-pile submit --stack
+Each branch's parent is the branch below it, and each PR targets its parent's branch, so a PR only
+shows its own changes:
 
-# Submit as draft
-pile submit --draft
-
-# Open PR in browser after creating
-pile submit --open
+```
+        ┌───┐
+        │ 3 │  ← add-frontend-components
+        └─┬─┘
+        ┌─┴─┐
+        │ 2 │  ← add-api-endpoints
+        └─┬─┘
+        ┌─┴─┐
+        │ 1 │  ← add-database-schema
+        └─┬─┘
+        ──┴──  ← main
 ```
 
 GitHub's [stacked pull requests](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs)
-are the source of truth: `pile submit` registers the chain from the trunk up to your branch as a
+are the source of truth. `pile submit` registers the chain from the trunk up to your branch as a
 GitHub stack, adds new PRs on top of it, and rebuilds it if branches moved. GitHub stacks can't
-branch, so when a stack diverges the branch that got there first keeps the GitHub stack and pile
+branch, so when a stack diverges, the branch that got there first keeps the GitHub stack and pile
 says which PRs stay outside it.
 
-### Syncing Your Stack
+When you change a branch in the middle, `pile restack` rebases everything above it. `pile merge`
+lands a stack bottom to top, one commit per PR, each on the trunk.
+
+## The review app
+
+`pile review` opens a local web app for reviewing. The inbox shows everything open, grouped by what
+it needs from you. Each pull request gets a page with its stack, description, discussion, checks
+and diff.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/vpalcar/pile/main/docs/images/review-pr-light.png">
+  <img alt="A pull request in pile review" src="https://raw.githubusercontent.com/vpalcar/pile/main/docs/images/review-pr.png">
+</picture>
+
+- **Comment on any line** of the old or new code, reply in discussions, and submit reviews: comment,
+  approve or request changes.
+- **Merge** one PR or a whole stack, or turn on merge when ready.
+- **Re-run checks**, request reviewers, and set labels and assignees.
+- **Edit titles and descriptions**, and paste in images and videos.
+- **Review local branches** too, so you can look over work before it's a PR.
+- **Your machine only**: the app listens on 127.0.0.1 behind a per-run access token.
+
+See [docs/review.md](docs/review.md) for the full guide and keyboard shortcuts.
+
+## Notes for your agent
+
+When an agent wrote the code, leave **notes for your agent** instead of GitHub comments. Notes go
+on any line of the diff or on the whole branch, and they stay on your machine. Then hand them over:
 
 ```bash
-# Fetch latest, rebase stack, cleanup merged branches
-pile sync
+claude "$(pile notes)"
 ```
 
-### Reviewing PRs
+The agent gets each note with the code around it. It resolves a note with
+`pile notes done <id> -m "what changed"`, or answers with `pile notes reply`, and its replies show
+up live in the review app. See [docs/agent-notes.md](docs/agent-notes.md).
 
-```bash
-# Open the review app on the inbox, or on one PR
-pile review
-pile review 42
+## Commands
 
-# Or review from the terminal: check out a branch and approve its PR
-pile co feature-branch
-pile review --approve -m "LGTM!"
-pile review --request-changes -m "Please add tests"
-```
+`target` is a branch name, a PR number (`42` or `#42`) or a PR URL, and defaults to the current
+branch.
 
-## Configuration
+### Stacks
 
-Pile stores its configuration and branch relationships in the repository's local git config,
-so nothing is added to your working tree:
+| Command | Alias | Description |
+|---------|-------|-------------|
+| `pile create -m "message"` | `c` | Create a stacked branch with a commit (`-a` stages everything, `-u` only tracked files) |
+| `pile log` | `l` | Show the stack |
+| `pile checkout [branch]` | `co` | Check out a branch (pick one if none is given) |
+| `pile up [n]` / `pile down [n]` | `u` / `dn` | Move to the child or parent branch |
+| `pile top` / `pile bottom` | `t` / `b` | Move to the top or bottom of the stack |
+| `pile modify` | `m` | Amend or squash commits |
+| `pile rename` | `rn` | Rename the current branch |
+| `pile move` | `mv` | Move a branch onto a different parent |
+| `pile restack` | `rs` | Rebase every branch onto its parent |
+| `pile sync` | | Fetch, update the trunk, restack, clean up merged branches |
+| `pile track [branch]` / `pile untrack [branch]` | | Start or stop tracking an existing branch |
+| `pile delete [branch]` | `del` | Delete a branch, close its PR, reparent its children |
 
-```bash
-git config --get-regexp '^pile\.'          # trunk, remote, mergeMethod, autoOpenPR
-git config --get-regexp 'branch\..*\.pile-' # parent, base commit, title and PR of each branch
-```
+`create` and `modify` run your commit hooks like `git commit` does, and `--no-verify` skips them.
+When a hook fails, pile names the failed step and shows its last lines. The full log is saved to
+`.git/pile/last-hook.log`, or printed with `--verbose`.
 
-Set them with `pile init --trunk main --remote origin --merge-method squash`. Pile's caches and
-offline queue live in `.git/pile/`. The review app's personal preferences (theme, diff layout)
-live in `~/.config/pile/review.json`.
+### Pull requests
+
+| Command | Alias | Description |
+|---------|-------|-------------|
+| `pile submit` | `s` | Push and create or update the PR (`--stack` for every PR in the stack, `--draft`, `--open`) |
+| `pile status [target]` | `st` | Draft or ready, base, checks, reviews and mergeability (`--body`, `--comments`) |
+| `pile diff [target]` | `d` | Files changed compared to the parent branch |
+| `pile merge [target]` | | Merge the PR, or the stack up to it (squash by default) |
+| `pile edit [target]` | | Edit the title, body, labels and more |
+| `pile close [target]` | | Close the PR without merging |
+| `pile add` | `a` | Stage files |
+
+New PRs start from the repository's pull request template. `submit -b <text>` sets the body
+instead, or `-b -` reads it from stdin.
+
+### Reviews
+
+| Command | Description |
+|---------|-------------|
+| `pile review [target]` | Open the review app on the inbox, a PR or a branch |
+| `pile review --approve [-m "message"]` | Approve the PR from the terminal |
+| `pile review --request-changes -m "message"` | Request changes |
+| `pile review -m "comment"` | Comment |
+| `pile request user1 user2 [--pr <target>]` | Request reviews |
+| `pile notes` | Hand your notes to an agent (`--json`, `done`, `reply`) |
 
 ## Scripting and AI agents
 
@@ -236,8 +220,8 @@ Every command works without a terminal. Three global flags control this:
 | `--no-interactive` | Never prompt, even in a terminal (also implied by `--json`, `CI`, or no TTY) |
 | `-y, --yes` | Confirm destructive actions, such as deleting merged branches in `pile sync` |
 
-When a command needs input it can't prompt for, it exits with code `2` and names what is
-missing, including the valid choices when they are known:
+When a command needs input it can't prompt for, it exits with code `2` and names what is missing,
+including the valid choices when they are known:
 
 ```bash
 $ pile checkout --json
@@ -250,19 +234,33 @@ $ pile checkout --json
 }
 ```
 
-Exit codes: `0` success, `1` error, `2` needs input. `pile commands --json` describes every
-command, argument and option, so agents can discover the CLI.
+Exit codes are `0` for success, `1` for an error and `2` when input is needed. `pile commands --json`
+describes every command, argument and option, so agents can discover the CLI.
 
-Pile talks to GitHub through the REST API. The one exception is switching a PR between draft and
-ready for review, which GitHub only offers through GraphQL; where GraphQL is blocked (for example
-in Claude Code cloud sessions) those operations fail with `GRAPHQL_UNAVAILABLE`.
+Pile mostly talks to GitHub through the REST API. Switching a PR between draft and ready for review
+is the exception: GitHub only offers it through GraphQL. Where GraphQL is blocked, for example in
+Claude Code cloud sessions, those operations fail with `GRAPHQL_UNAVAILABLE`.
 
-## Requirements
+## Configuration
 
-- Node.js 20+
-- Git
-- GitHub account with authentication (`gh auth login` or `GITHUB_TOKEN`)
+Pile keeps its settings and branch relationships in the repository's local git config, so nothing
+is added to your working tree:
+
+```bash
+git config --get-regexp '^pile\.'           # trunk, remote, mergeMethod, autoOpenPR
+git config --get-regexp 'branch\..*\.pile-' # each branch's parent, base commit, title and PR
+```
+
+Set them with `pile init --trunk main --remote origin --merge-method squash`. Caches and the
+offline queue live in `.git/pile/`. The review app's preferences, such as theme and diff layout,
+live in `~/.config/pile/review.json`.
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and
+test pile locally. Everyone taking part is expected to follow the
+[Code of Conduct](CODE_OF_CONDUCT.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT
+[MIT](LICENSE)
