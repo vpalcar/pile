@@ -104,25 +104,15 @@ const MERGE_METHODS = [
   { value: "rebase", label: "Rebase", desc: "Rebase commits onto base" },
 ] as const;
 
-const WELCOME_ART = `
-       ██████╗ ██╗██╗     ███████╗
-       ██╔══██╗██║██║     ██╔════╝
-       ██████╔╝██║██║     █████╗
-       ██╔═══╝ ██║██║     ██╔══╝
-       ██║     ██║███████╗███████╗
-       ╚═╝     ╚═╝╚══════╝╚══════╝
-
-     ┌─────────────────────────────┐
-     │  The AI-native stacked PR   │
-     │      CLI for humans         │
-     └─────────────────────────────┘
-`;
-
-const SUCCESS_ART = `
-     ╔═══════════════════════════════╗
-     ║   ✨ Pile is ready to go! ✨  ║
-     ╚═══════════════════════════════╝
-`;
+/** The header on each step of the wizard: the name and what it is, on one line. */
+function Wordmark() {
+  return (
+    <Box marginTop={1} marginBottom={1}>
+      <Text bold>pile</Text>
+      <Text color="gray">  The AI-native stacked PR CLI for humans</Text>
+    </Box>
+  );
+}
 
 const STACK_ART = `
         ┌───┐
@@ -887,7 +877,7 @@ export function InitCommand({
     case "welcome":
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Text color="gray" dimColor>{STACK_ART}</Text>
           <Box marginTop={1}>
             <Text>Press </Text>
@@ -903,7 +893,7 @@ export function InitCommand({
     case "init_git_prompt":
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <WarningMessage>This directory is not a git repository.</WarningMessage>
           <Box marginTop={1}>
             <Text>Initialize a new git repository? </Text>
@@ -923,7 +913,7 @@ export function InitCommand({
 
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Box marginBottom={1}>
             <Text bold>Select trunk branch</Text>
             <Text color="gray"> (your main branch)</Text>
@@ -977,7 +967,7 @@ export function InitCommand({
 
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Box marginBottom={1}>
             <Text bold>GitHub remote</Text>
           </Box>
@@ -1013,7 +1003,7 @@ export function InitCommand({
     case "add_remote_input":
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Box flexDirection="column">
             <Text bold>Add GitHub remote</Text>
             <Box marginTop={1}>
@@ -1034,7 +1024,7 @@ export function InitCommand({
     case "loading_user_info":
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Spinner label="Loading GitHub account info..." />
         </Box>
       );
@@ -1042,7 +1032,7 @@ export function InitCommand({
     case "create_repo_name":
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Box flexDirection="column">
             <Text bold>Create GitHub repository</Text>
             <Box marginTop={1}>
@@ -1068,7 +1058,7 @@ export function InitCommand({
 
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Box flexDirection="column">
             <Text bold>Repository visibility</Text>
             <Text color="gray" dimColor>
@@ -1100,7 +1090,7 @@ export function InitCommand({
     case "create_repo_owner": {
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Box flexDirection="column">
             <Text bold>Where to create the repository?</Text>
             <Text color="gray" dimColor>
@@ -1140,7 +1130,7 @@ export function InitCommand({
       const repoPath = owner ? `${owner.login}/${wizardState.repoName}` : wizardState.repoName;
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Spinner label={`Creating ${repoPath}...`} />
         </Box>
       );
@@ -1149,7 +1139,7 @@ export function InitCommand({
     case "adding_remote":
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Spinner label="Adding remote and pushing..." />
         </Box>
       );
@@ -1160,7 +1150,7 @@ export function InitCommand({
     case "auth_help":
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <WarningMessage>GitHub authentication not found.</WarningMessage>
           <Box marginTop={1} flexDirection="column">
             <Text>To authenticate with GitHub, you can:</Text>
@@ -1184,7 +1174,7 @@ export function InitCommand({
     case "select_merge_method":
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Box marginBottom={1}>
             <Text bold>Select merge method</Text>
             <Text color="gray"> (how PRs get merged)</Text>
@@ -1220,7 +1210,7 @@ export function InitCommand({
     case "auto_open_prompt":
       return (
         <Box flexDirection="column">
-          <Text color="cyan">{WELCOME_ART}</Text>
+          <Wordmark />
           <Box flexDirection="column">
             <Text bold>Auto-open PRs in browser?</Text>
             <Text color="gray">After running `pile submit`, automatically open the PR in your browser.</Text>
@@ -1238,7 +1228,10 @@ export function InitCommand({
     case "summary":
       return (
         <Box flexDirection="column">
-          <Text color="green">{SUCCESS_ART}</Text>
+          <Box marginTop={1} marginBottom={1}>
+            <Text color="green">✓ </Text>
+            <Text bold>pile is ready</Text>
+          </Box>
           <Box flexDirection="column">
             <Text color="gray">Configuration:</Text>
             <Text>

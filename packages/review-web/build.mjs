@@ -39,7 +39,9 @@ const writeIndex = () =>
     <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/app.css?v=${version("app.css")}">
     <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#111"/><rect x="9" y="19" width="14" height="4" rx="2" fill="#fff"/><rect x="9" y="13" width="14" height="4" rx="2" fill="#fff" opacity=".7"/><rect x="9" y="7" width="14" height="4" rx="2" fill="#fff" opacity=".4"/></svg>',
+      // A pile: three slabs, each set a little off the one below. No tile behind it, and it
+      // takes the tab bar's theme (near-black on light, near-white on dark).
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><style>rect{fill:#161616}@media (prefers-color-scheme:dark){rect{fill:#ededed}}</style><rect x="4" y="20" width="20" height="6" rx="2"/><rect x="6" y="12.5" width="20" height="6" rx="2"/><rect x="8" y="5" width="20" height="6" rx="2"/></svg>',
     )}">
   </head>
   <body>
