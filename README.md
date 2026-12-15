@@ -18,7 +18,7 @@ I used Graphite every day at work and liked it a lot, but its per-seat pricing i
   <a href="#status-and-limits">Limits</a>
 </p>
 
-https://github.com/user-attachments/assets/5361df7b-2b36-41d7-ac35-524da4ac6597
+https://github.com/user-attachments/assets/c828a6e9-58fe-438a-a2d3-99c2cc04cdb0
 
 ## Features
 
