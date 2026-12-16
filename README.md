@@ -202,7 +202,7 @@ Pile mostly talks to GitHub through the REST API. Switching a PR between draft a
 Pile keeps its settings and branch relationships in the repository's local git config, so nothing is added to your working tree:
 
 ```bash
-git config --get-regexp '^pile\.'           # trunk, remote, mergeMethod, autoOpenPR
+git config --get-regexp '^pile\.'           # trunk, remote, mergeMethod
 git config --get-regexp 'branch\..*\.pile-' # each branch's parent, base commit, title and PR
 ```
 

@@ -150,6 +150,28 @@ describe("pile init", () => {
     expect(repo.git("config", "pile.trunk")).toBe("main");
   });
 
+  it("without a terminal, doesn't ask to press enter, and says when the remote is missing", () => {
+    const repo = createCliRepo({ init: false });
+    for (const remote of repo.git("remote").split("\n").filter(Boolean)) repo.git("remote", "remove", remote);
+
+    const result = repo.pile(["init"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).not.toMatch(/Press enter/);
+    expect(result.stdout).toMatch(/git remote add origin/);
+    expect(result.stdout).toMatch(/pile review/);
+
+    const again = repo.pile(["init"]);
+    expect(again.stdout).not.toMatch(/--force|coming soon/);
+  });
+
+  it("has no option to open PRs in the browser", () => {
+    const repo = createCliRepo({ init: false });
+    const init = repo.pile(["init", "--json"]);
+    expect(init.json.data).not.toHaveProperty("autoOpenPR");
+    expect(repo.pile(["init", "--open-pr"]).stderr).toMatch(/unknown option/);
+    expect(repo.pile(["submit", "--open"]).stderr).toMatch(/unknown option/);
+  });
+
   it("rejects an invalid merge method and unknown remote", () => {
     const repo = createCliRepo({ init: false });
     const badMethod = repo.pile(["init", "--merge-method", "octopus", "--json"]);

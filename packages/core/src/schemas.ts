@@ -39,7 +39,6 @@ export const RepoConfigSchema = z.object({
   trunk: z.string(),
   remote: z.string().default("origin"),
   initialized: z.boolean().default(false),
-  autoOpenPR: z.boolean().default(false),
   mergeMethod: z.enum(["squash", "merge", "rebase"]).default("squash"),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;

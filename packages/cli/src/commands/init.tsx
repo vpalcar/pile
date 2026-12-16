@@ -35,7 +35,6 @@ function ensureGitignore(repoRoot: string) {
 
 export interface InitCommandProps {
   trunk?: string;
-  openPr?: boolean;
   mergeMethod?: string;
   remote?: string;
   options: OutputOptions;
@@ -67,7 +66,6 @@ type WizardStep =
   | "checking_auth"
   | "auth_help"
   | "select_merge_method"
-  | "auto_open_prompt"
   | "initializing"
   | "summary"
   | "already_initialized"
@@ -88,7 +86,6 @@ interface WizardState {
   mergeMethod: "squash" | "merge" | "rebase";
   mergeMethodIndex: number;
   remoteOptionIndex: number;
-  autoOpenPR: boolean;
   // Repo creation
   repoName: string;
   repoIsPrivate: boolean;
@@ -129,7 +126,6 @@ const STACK_ART = `
 
 export function InitCommand({
   trunk,
-  openPr,
   mergeMethod,
   remote,
   options,
@@ -137,7 +133,8 @@ export function InitCommand({
   // Any setup flag (or no terminal) means: configure from flags and defaults, never prompt.
   const nonInteractive = !options.interactive || !!trunk || !!mergeMethod || !!remote;
   const { exit } = useApp();
-  const [step, setStep] = useState<WizardStep>("welcome");
+  // Without prompts there's no welcome screen to confirm, so start straight away.
+  const [step, setStep] = useState<WizardStep>(nonInteractive ? "initializing" : "welcome");
   const [pile, setPile] = useState<PileInstance | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [wizardState, setWizardState] = useState<WizardState>({
@@ -155,7 +152,6 @@ export function InitCommand({
     mergeMethod: "squash",
     mergeMethodIndex: 0,
     remoteOptionIndex: 0,
-    autoOpenPR: openPr ?? false,
     // Repo creation
     repoName: process.cwd().split("/").pop() || "my-repo",
     repoIsPrivate: false,
@@ -221,7 +217,7 @@ export function InitCommand({
       if (pileInstance.state.isInitialized()) {
         let config = pileInstance.state.getConfig()!;
         // Flags on an initialized repo update just those settings.
-        const updated = !!(trunk || mergeMethod || remote || openPr !== undefined);
+        const updated = !!(trunk || mergeMethod || remote);
         if (trunk && !(await pileInstance.git.branchExists(trunk))) {
           fail("INVALID_ARGUMENT", `Branch "${trunk}" does not exist`, "Pass an existing branch with --trunk.");
         }
@@ -231,7 +227,6 @@ export function InitCommand({
             trunk: trunk ?? config.trunk,
             remote: remote ?? config.remote,
             mergeMethod: (mergeMethod as MergeMethod | undefined) ?? config.mergeMethod,
-            autoOpenPR: openPr ?? config.autoOpenPR,
           };
           pileInstance.state.saveConfig(config);
         }
@@ -242,7 +237,6 @@ export function InitCommand({
                 true,
                 {
                   trunk: config.trunk,
-                  autoOpenPR: config.autoOpenPR,
                   mergeMethod: config.mergeMethod,
                   remote: config.remote,
                   alreadyInitialized: true,
@@ -290,7 +284,6 @@ export function InitCommand({
         trunk: defaultTrunk,
         remote: remote ?? "origin",
         initialized: true,
-        autoOpenPR: openPr ?? false,
         mergeMethod: (mergeMethod as MergeMethod | undefined) ?? "squash",
       });
 
@@ -304,7 +297,6 @@ export function InitCommand({
               true,
               {
                 trunk: defaultTrunk,
-                autoOpenPR: openPr ?? false,
                 mergeMethod: mergeMethod ?? "squash",
                 remote: remote ?? "origin",
               },
@@ -316,7 +308,30 @@ export function InitCommand({
         process.exit(0);
       }
 
-      setWizardState((s) => ({ ...s, selectedTrunk: defaultTrunk }));
+      // Say what's still missing for GitHub, so `pile submit` isn't the first to tell.
+      const remoteName = remote ?? "origin";
+      let remoteUrl: string | null = null;
+      try {
+        remoteUrl = gitHere("remote", "get-url", remoteName);
+      } catch {
+        // No remote yet
+      }
+      let token: string | null = null;
+      try {
+        token = getGitHubToken();
+      } catch {
+        // Not logged in
+      }
+      setWizardState((s) => ({
+        ...s,
+        selectedTrunk: defaultTrunk,
+        mergeMethod: (mergeMethod as MergeMethod | undefined) ?? s.mergeMethod,
+        hasRemote: !!remoteUrl,
+        remoteUrl,
+        isGitHubRemote: !!remoteUrl?.includes("github.com"),
+        hasGitHubAuth: !!token,
+        authMethod: token ? (process.env.GITHUB_TOKEN ? "GITHUB_TOKEN" : process.env.GH_TOKEN ? "GH_TOKEN" : "gh CLI") : null,
+      }));
       setStep("summary");
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -650,7 +665,6 @@ export function InitCommand({
         trunk: wizardState.selectedTrunk,
         remote: "origin",
         initialized: true,
-        autoOpenPR: wizardState.autoOpenPR,
         mergeMethod: wizardState.mergeMethod,
       });
 
@@ -829,16 +843,6 @@ export function InitCommand({
             mergeMethod: MERGE_METHODS[newIndex].value,
           }));
         } else if (key.return) {
-          setStep("auto_open_prompt");
-        } else if (key.escape) {
-          exit();
-        }
-      } else if (step === "auto_open_prompt") {
-        if (input === "y" || input === "Y") {
-          setWizardState((s) => ({ ...s, autoOpenPR: true }));
-          finishSetup();
-        } else if (input === "n" || input === "N" || key.return) {
-          setWizardState((s) => ({ ...s, autoOpenPR: false }));
           finishSetup();
         } else if (key.escape) {
           exit();
@@ -861,7 +865,6 @@ export function InitCommand({
         "create_repo_owner",
         "auth_help",
         "select_merge_method",
-        "auto_open_prompt",
         "summary",
         "already_initialized",
       ].includes(step),
@@ -1207,21 +1210,6 @@ export function InitCommand({
         </Box>
       );
 
-    case "auto_open_prompt":
-      return (
-        <Box flexDirection="column">
-          <Wordmark />
-          <Box flexDirection="column">
-            <Text bold>Auto-open PRs in browser?</Text>
-            <Text color="gray">After running `pile submit`, automatically open the PR in your browser.</Text>
-            <Box marginTop={1}>
-              <Text>Enable? </Text>
-              <Text color="cyan">[y/N]</Text>
-            </Box>
-          </Box>
-        </Box>
-      );
-
     case "initializing":
       return <Spinner label="Initializing pile..." />;
 
@@ -1240,12 +1228,6 @@ export function InitCommand({
             <Text>
               {"  "}Merge method: <Text color="cyan">{wizardState.mergeMethod}</Text>
             </Text>
-            <Text>
-              {"  "}Auto-open PRs:{" "}
-              <Text color={wizardState.autoOpenPR ? "green" : "gray"}>
-                {wizardState.autoOpenPR ? "yes" : "no"}
-              </Text>
-            </Text>
             {wizardState.hasGitHubAuth && (
               <Text>
                 {"  "}GitHub auth: <Text color="green">✓ {wizardState.authMethod}</Text>
@@ -1254,18 +1236,32 @@ export function InitCommand({
           </Box>
           <Box marginTop={1} flexDirection="column">
             <Text bold>Next steps:</Text>
-            <Text color="gray">  1. Create your first stacked branch:</Text>
-            <Text color="cyan">     pile create -m "Your commit message"</Text>
-            <Text color="gray">  2. Submit a PR:</Text>
-            <Text color="cyan">     pile submit</Text>
-            <Text color="gray">  3. View your stack:</Text>
-            <Text color="cyan">     pile log</Text>
+            {nonInteractive && !wizardState.hasRemote && (
+              <>
+                <Text color="gray">  Add the GitHub repository as a remote:</Text>
+                <Text color="cyan">     git remote add origin https://github.com/you/repo.git</Text>
+              </>
+            )}
+            {nonInteractive && !wizardState.hasGitHubAuth && (
+              <>
+                <Text color="gray">  Log in to GitHub:</Text>
+                <Text color="cyan">     gh auth login</Text>
+              </>
+            )}
+            <Text color="gray">  1. Create your first stacked branch, with a commit of your changes:</Text>
+            <Text color="cyan">     pile create -am "Your commit message"</Text>
+            <Text color="gray">  2. Open a PR for every branch in the stack:</Text>
+            <Text color="cyan">     pile submit --stack</Text>
+            <Text color="gray">  3. Review it in the browser:</Text>
+            <Text color="cyan">     pile review</Text>
           </Box>
-          <Box marginTop={1}>
-            <Text color="gray" dimColor>
-              Press enter to exit
-            </Text>
-          </Box>
+          {!nonInteractive && (
+            <Box marginTop={1}>
+              <Text color="gray" dimColor>
+                Press enter to exit
+              </Text>
+            </Box>
+          )}
         </Box>
       );
 
@@ -1280,7 +1276,7 @@ export function InitCommand({
           </Box>
           <Box marginTop={1}>
             <Text color="gray" dimColor>
-              Run `pile init --force` to reinitialize (coming soon)
+              Change settings with `pile init --trunk`, `--merge-method` or `--remote`.
             </Text>
           </Box>
         </Box>

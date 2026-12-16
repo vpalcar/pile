@@ -49,9 +49,8 @@ describe("StateManager", () => {
 
   it("reads mixed-case config keys written by older versions", () => {
     const repo = createTestRepo();
-    repo.git("config", "pile.autoOpenPR", "true");
     repo.git("config", "pile.mergeMethod", "rebase");
-    expect(createStateManager(repo.dir).getConfig()).toMatchObject({ autoOpenPR: true, mergeMethod: "rebase" });
+    expect(createStateManager(repo.dir).getConfig()).toMatchObject({ mergeMethod: "rebase" });
   });
 
   it("orders branches naturally", () => {
