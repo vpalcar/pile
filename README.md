@@ -48,6 +48,7 @@ And the rest of what you'd expect:
 
 - **GitHub stacks**: `pile submit` opens and updates the PRs and registers them as a native GitHub stack. `pile merge` lands a whole stack in order.
 - **Automatic rebasing**: `pile sync` fetches, updates the trunk, restacks every branch and cleans up what merged.
+- **Reordering**: `pile move --onto <branch>` puts a branch, and everything above it, on another parent, so you can reorder a stack or start a new line of a tree.
 - **Scriptable**: every command has `--json` output and a non-interactive mode.
 - **Offline support**: operations are queued while you're offline and run when you're back.
 
@@ -124,11 +125,6 @@ When you change a branch in the middle, `pile restack` rebases everything above 
 
 `pile review` opens a local web app for reviewing. The inbox shows everything open, grouped by what it needs from you. Each pull request gets a page with its stack, description, discussion, checks and diff.
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/vpalcar/pile/main/docs/images/review-pr-light.png">
-  <img alt="A pull request in pile review" src="https://raw.githubusercontent.com/vpalcar/pile/main/docs/images/review-pr.png">
-</picture>
-
 - **Comment on any line** of the old or new code, reply in discussions, and submit reviews: comment, approve or request changes.
 - **Merge** one PR or a whole stack, or turn on merge when ready.
 - **Re-run checks**, request reviewers, and set labels and assignees.
@@ -152,51 +148,7 @@ The agent gets each note with the code around it. It resolves a note with `pile 
 
 ## Commands
 
-`target` is a branch name, a PR number (`42` or `#42`) or a PR URL, and defaults to the current branch.
-
-### Stacks
-
-| Command | Alias | Description |
-|---------|-------|-------------|
-| `pile create -m "message"` | `c` | Create a stacked branch with a commit (`-a` stages everything, `-u` only tracked files) |
-| `pile log` | `l` | Show the stack |
-| `pile checkout [branch]` | `co` | Check out a branch (pick one if none is given) |
-| `pile up [n]` / `pile down [n]` | `u` / `dn` | Move to the child or parent branch |
-| `pile top` / `pile bottom` | `t` / `b` | Move to the top or bottom of the stack |
-| `pile modify` | `m` | Amend or squash commits |
-| `pile rename` | `rn` | Rename the current branch |
-| `pile move` | `mv` | Move a branch onto a different parent |
-| `pile restack` | `rs` | Rebase every branch onto its parent |
-| `pile sync` | | Fetch, update the trunk, restack, clean up merged branches |
-| `pile track [branch]` / `pile untrack [branch]` | | Start or stop tracking an existing branch |
-| `pile delete [branch]` | `del` | Delete a branch, close its PR, reparent its children |
-
-`create` and `modify` run your commit hooks like `git commit` does, and `--no-verify` skips them. When a hook fails, pile names the failed step and shows its last lines. The full log is saved to `.git/pile/last-hook.log`, or printed with `--verbose`.
-
-### Pull requests
-
-| Command | Alias | Description |
-|---------|-------|-------------|
-| `pile submit` | `s` | Push and create or update the PR (`--stack` for every PR in the stack, `--draft`, `--open`) |
-| `pile status [target]` | `st` | Draft or ready, base, checks, reviews and mergeability (`--body`, `--comments`) |
-| `pile diff [target]` | `d` | Files changed compared to the parent branch |
-| `pile merge [target]` | | Merge the PR, or the stack up to it (squash by default) |
-| `pile edit [target]` | | Edit the title, body, labels and more |
-| `pile close [target]` | | Close the PR without merging |
-| `pile add` | `a` | Stage files |
-
-New PRs start from the repository's pull request template. `submit -b <text>` sets the body instead, or `-b -` reads it from stdin.
-
-### Reviews
-
-| Command | Description |
-|---------|-------------|
-| `pile review [target]` | Open the review app on the inbox, a PR or a branch |
-| `pile review --approve [-m "message"]` | Approve the PR from the terminal |
-| `pile review --request-changes -m "message"` | Request changes |
-| `pile review -m "comment"` | Comment |
-| `pile request user1 user2 [--pr <target>]` | Request reviews |
-| `pile notes` | Hand your notes to an agent (`--json`, `done`, `reply`) |
+`pile --help` lists every command, and `pile <command> --help` shows its options. A `target` is a branch name, a PR number (`42` or `#42`) or a PR URL, and defaults to the current branch.
 
 ## Scripting and AI agents
 
