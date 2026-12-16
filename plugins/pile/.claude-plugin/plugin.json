@@ -1,0 +1,16 @@
+{
+  "name": "pile",
+  "version": "1.0.0",
+  "description": "Teaches Claude the pile CLI: building, submitting, syncing and merging stacked PRs, and answering your review notes from pile review.",
+  "author": {
+    "name": "Vid Palcar"
+  },
+  "homepage": "https://github.com/vpalcar/pile",
+  "repository": "https://github.com/vpalcar/pile",
+  "license": "MIT",
+  "keywords": [
+    "pile",
+    "code-review",
+    "stacked-prs"
+  ]
+}

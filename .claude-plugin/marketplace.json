@@ -1,0 +1,14 @@
+{
+  "name": "pile",
+  "description": "Claude Code plugins for pile, the stacked PR CLI with a local review app.",
+  "owner": {
+    "name": "Vid Palcar"
+  },
+  "plugins": [
+    {
+      "name": "pile",
+      "source": "./plugins/pile",
+      "description": "Teaches Claude the pile CLI: building, submitting, syncing and merging stacked PRs, and answering your review notes from pile review."
+    }
+  ]
+}
