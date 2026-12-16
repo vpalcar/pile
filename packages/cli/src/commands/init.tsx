@@ -137,7 +137,8 @@ export function InitCommand({
   // Any setup flag (or no terminal) means: configure from flags and defaults, never prompt.
   const nonInteractive = !options.interactive || !!trunk || !!mergeMethod || !!remote;
   const { exit } = useApp();
-  const [step, setStep] = useState<WizardStep>("welcome");
+  // Without prompts there's no welcome screen to confirm, so start straight away.
+  const [step, setStep] = useState<WizardStep>(nonInteractive ? "initializing" : "welcome");
   const [pile, setPile] = useState<PileInstance | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [wizardState, setWizardState] = useState<WizardState>({
@@ -316,7 +317,31 @@ export function InitCommand({
         process.exit(0);
       }
 
-      setWizardState((s) => ({ ...s, selectedTrunk: defaultTrunk }));
+      // Say what's still missing for GitHub, so `pile submit` isn't the first to tell.
+      const remoteName = remote ?? "origin";
+      let remoteUrl: string | null = null;
+      try {
+        remoteUrl = gitHere("remote", "get-url", remoteName);
+      } catch {
+        // No remote yet
+      }
+      let token: string | null = null;
+      try {
+        token = getGitHubToken();
+      } catch {
+        // Not logged in
+      }
+      setWizardState((s) => ({
+        ...s,
+        selectedTrunk: defaultTrunk,
+        mergeMethod: (mergeMethod as MergeMethod | undefined) ?? s.mergeMethod,
+        autoOpenPR: openPr ?? s.autoOpenPR,
+        hasRemote: !!remoteUrl,
+        remoteUrl,
+        isGitHubRemote: !!remoteUrl?.includes("github.com"),
+        hasGitHubAuth: !!token,
+        authMethod: token ? (process.env.GITHUB_TOKEN ? "GITHUB_TOKEN" : process.env.GH_TOKEN ? "GH_TOKEN" : "gh CLI") : null,
+      }));
       setStep("summary");
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1254,18 +1279,32 @@ export function InitCommand({
           </Box>
           <Box marginTop={1} flexDirection="column">
             <Text bold>Next steps:</Text>
-            <Text color="gray">  1. Create your first stacked branch:</Text>
-            <Text color="cyan">     pile create -m "Your commit message"</Text>
-            <Text color="gray">  2. Submit a PR:</Text>
-            <Text color="cyan">     pile submit</Text>
-            <Text color="gray">  3. View your stack:</Text>
-            <Text color="cyan">     pile log</Text>
+            {nonInteractive && !wizardState.hasRemote && (
+              <>
+                <Text color="gray">  Add the GitHub repository as a remote:</Text>
+                <Text color="cyan">     git remote add origin https://github.com/you/repo.git</Text>
+              </>
+            )}
+            {nonInteractive && !wizardState.hasGitHubAuth && (
+              <>
+                <Text color="gray">  Log in to GitHub:</Text>
+                <Text color="cyan">     gh auth login</Text>
+              </>
+            )}
+            <Text color="gray">  1. Create your first stacked branch, with a commit of your changes:</Text>
+            <Text color="cyan">     pile create -am "Your commit message"</Text>
+            <Text color="gray">  2. Open a PR for every branch in the stack:</Text>
+            <Text color="cyan">     pile submit --stack</Text>
+            <Text color="gray">  3. Review it in the browser:</Text>
+            <Text color="cyan">     pile review</Text>
           </Box>
-          <Box marginTop={1}>
-            <Text color="gray" dimColor>
-              Press enter to exit
-            </Text>
-          </Box>
+          {!nonInteractive && (
+            <Box marginTop={1}>
+              <Text color="gray" dimColor>
+                Press enter to exit
+              </Text>
+            </Box>
+          )}
         </Box>
       );
 
@@ -1280,7 +1319,7 @@ export function InitCommand({
           </Box>
           <Box marginTop={1}>
             <Text color="gray" dimColor>
-              Run `pile init --force` to reinitialize (coming soon)
+              Change settings with `pile init --trunk`, `--merge-method` or `--remote`.
             </Text>
           </Box>
         </Box>

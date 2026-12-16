@@ -158,10 +158,10 @@ export function SubmitCommand({
             exitWithError(options, {
               code: "NO_REMOTE",
               message: `No git remote "${pile.git.remoteName}" configured.`,
-              hint: "Run `pile init` to set up GitHub.",
+              hint: `Add the GitHub repository with \`git remote add ${pile.git.remoteName} <url>\`.`,
             });
           }
-          setError("No git remote configured. Run `pile init` to set up GitHub.");
+          setError(`No git remote "${pile.git.remoteName}" configured. Add the GitHub repository with \`git remote add ${pile.git.remoteName} <url>\`.`);
           setState("error");
           return;
         }
