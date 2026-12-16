@@ -159,6 +159,13 @@ https://github.com/user-attachments/assets/00b81de3-4533-49a7-9fdf-ba0378888dd0
 
 The agent gets each note with the code around it. It resolves a note with `pile notes done <id> -m "what changed"`, or answers with `pile notes reply`, and its replies show up live in the review app. See [docs/agent-notes.md](docs/agent-notes.md).
 
+For Claude Code there's a plugin that teaches Claude pile: building, submitting, syncing and merging stacks, and working through your notes, so you can just ask it to:
+
+```
+/plugin marketplace add vpalcar/pile
+/plugin install pile@pile
+```
+
 ## Commands
 
 `pile --help` lists every command, and `pile <command> --help` shows its options. A `target` is a branch name, a PR number (`42` or `#42`) or a PR URL, and defaults to the current branch.
