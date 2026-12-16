@@ -164,6 +164,14 @@ describe("pile init", () => {
     expect(again.stdout).not.toMatch(/--force|coming soon/);
   });
 
+  it("has no option to open PRs in the browser", () => {
+    const repo = createCliRepo({ init: false });
+    const init = repo.pile(["init", "--json"]);
+    expect(init.json.data).not.toHaveProperty("autoOpenPR");
+    expect(repo.pile(["init", "--open-pr"]).stderr).toMatch(/unknown option/);
+    expect(repo.pile(["submit", "--open"]).stderr).toMatch(/unknown option/);
+  });
+
   it("rejects an invalid merge method and unknown remote", () => {
     const repo = createCliRepo({ init: false });
     const badMethod = repo.pile(["init", "--merge-method", "octopus", "--json"]);

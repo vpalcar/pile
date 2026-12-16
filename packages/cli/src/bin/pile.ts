@@ -49,7 +49,6 @@ program
     "-t, --trunk <branch>",
     "Trunk branch name (default: auto-detect main/master)",
   )
-  .option("--open-pr", "Automatically open PR links in browser after submit")
   .option("--merge-method <method>", "Default merge method: squash, merge or rebase")
   .option("--remote <name>", "Git remote to push to (default: origin)")
   .action((opts) => {
@@ -57,7 +56,6 @@ program
     render(
       React.createElement(InitCommand, {
         trunk: opts.trunk,
-        openPr: opts.openPr,
         mergeMethod: opts.mergeMethod,
         remote: opts.remote,
         options: resolveOptions(globalOpts),
@@ -169,7 +167,6 @@ program
   .option("-t, --title <title>", "PR title (default: derived from branch name)")
   .option("-b, --body <body>", "PR body for this branch ('-' reads stdin); new PRs otherwise start from the repo's PR template")
   .option("-r, --reviewers <reviewers...>", "Request reviewers")
-  .option("-o, --open", "Open PR in browser after creating")
   .action(async (opts) => {
     const globalOpts = program.opts();
     let body: string | undefined = opts.body;
@@ -186,7 +183,6 @@ program
         title: opts.title,
         body,
         reviewers: opts.reviewers,
-        open: opts.open,
         options: resolveOptions(globalOpts),
       }),
     );

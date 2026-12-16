@@ -23,7 +23,6 @@ import {
   exitWithError,
   toCommandError,
 } from "../utils/output.js";
-import { openUrl } from "../utils/browser.js";
 import { getPileWisdom } from "../utils/fun.js";
 import { useFailureExitCode } from "../utils/exit-code.js";
 
@@ -34,7 +33,6 @@ export interface SubmitCommandProps {
   /** Body for the current branch's PR (created or updated). */
   body?: string;
   reviewers?: string[];
-  open?: boolean;
   options: OutputOptions;
 }
 
@@ -104,7 +102,6 @@ export function SubmitCommand({
   title,
   body,
   reviewers,
-  open,
   options,
 }: SubmitCommandProps): React.ReactElement {
   const [state, setState] = useState<State>("checking");
@@ -135,7 +132,6 @@ export function SubmitCommand({
 
         const config = pile.state.getConfig();
         const trunk = config?.trunk ?? "main";
-        const shouldOpenPR = open || config?.autoOpenPR;
         const current = await pile.git.getCurrentBranch();
 
         if (current === trunk) {
@@ -424,9 +420,6 @@ export function SubmitCommand({
                 });
               }
               github.cache.cachePR(pr);
-              if (shouldOpenPR) {
-                openUrl(pr.html_url);
-              }
               // The PR exists now: the draft has done its job, unless part of it isn't on the PR.
               const spent = saved ? await finishDraft({ drafts, branch, seen: saved, content, posted: { title: prTitle, body: createBody }, number: pr.number, repo, prs: github.prs }) : undefined;
               return { branch, prNumber: pr.number, prUrl: pr.html_url, created: true, ...(spent ? { draft: spent } : {}), ...(warning ? { warning } : {}) };
@@ -607,7 +600,7 @@ export function SubmitCommand({
     }
 
     submit();
-  }, [stack, draft, title, body, reviewers, open, options.json, options.interactive]);
+  }, [stack, draft, title, body, reviewers, options.json, options.interactive]);
 
   if (options.json) {
     return <></>;

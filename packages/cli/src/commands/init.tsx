@@ -35,7 +35,6 @@ function ensureGitignore(repoRoot: string) {
 
 export interface InitCommandProps {
   trunk?: string;
-  openPr?: boolean;
   mergeMethod?: string;
   remote?: string;
   options: OutputOptions;
@@ -67,7 +66,6 @@ type WizardStep =
   | "checking_auth"
   | "auth_help"
   | "select_merge_method"
-  | "auto_open_prompt"
   | "initializing"
   | "summary"
   | "already_initialized"
@@ -88,7 +86,6 @@ interface WizardState {
   mergeMethod: "squash" | "merge" | "rebase";
   mergeMethodIndex: number;
   remoteOptionIndex: number;
-  autoOpenPR: boolean;
   // Repo creation
   repoName: string;
   repoIsPrivate: boolean;
@@ -129,7 +126,6 @@ const STACK_ART = `
 
 export function InitCommand({
   trunk,
-  openPr,
   mergeMethod,
   remote,
   options,
@@ -156,7 +152,6 @@ export function InitCommand({
     mergeMethod: "squash",
     mergeMethodIndex: 0,
     remoteOptionIndex: 0,
-    autoOpenPR: openPr ?? false,
     // Repo creation
     repoName: process.cwd().split("/").pop() || "my-repo",
     repoIsPrivate: false,
@@ -222,7 +217,7 @@ export function InitCommand({
       if (pileInstance.state.isInitialized()) {
         let config = pileInstance.state.getConfig()!;
         // Flags on an initialized repo update just those settings.
-        const updated = !!(trunk || mergeMethod || remote || openPr !== undefined);
+        const updated = !!(trunk || mergeMethod || remote);
         if (trunk && !(await pileInstance.git.branchExists(trunk))) {
           fail("INVALID_ARGUMENT", `Branch "${trunk}" does not exist`, "Pass an existing branch with --trunk.");
         }
@@ -232,7 +227,6 @@ export function InitCommand({
             trunk: trunk ?? config.trunk,
             remote: remote ?? config.remote,
             mergeMethod: (mergeMethod as MergeMethod | undefined) ?? config.mergeMethod,
-            autoOpenPR: openPr ?? config.autoOpenPR,
           };
           pileInstance.state.saveConfig(config);
         }
@@ -243,7 +237,6 @@ export function InitCommand({
                 true,
                 {
                   trunk: config.trunk,
-                  autoOpenPR: config.autoOpenPR,
                   mergeMethod: config.mergeMethod,
                   remote: config.remote,
                   alreadyInitialized: true,
@@ -291,7 +284,6 @@ export function InitCommand({
         trunk: defaultTrunk,
         remote: remote ?? "origin",
         initialized: true,
-        autoOpenPR: openPr ?? false,
         mergeMethod: (mergeMethod as MergeMethod | undefined) ?? "squash",
       });
 
@@ -305,7 +297,6 @@ export function InitCommand({
               true,
               {
                 trunk: defaultTrunk,
-                autoOpenPR: openPr ?? false,
                 mergeMethod: mergeMethod ?? "squash",
                 remote: remote ?? "origin",
               },
@@ -335,7 +326,6 @@ export function InitCommand({
         ...s,
         selectedTrunk: defaultTrunk,
         mergeMethod: (mergeMethod as MergeMethod | undefined) ?? s.mergeMethod,
-        autoOpenPR: openPr ?? s.autoOpenPR,
         hasRemote: !!remoteUrl,
         remoteUrl,
         isGitHubRemote: !!remoteUrl?.includes("github.com"),
@@ -675,7 +665,6 @@ export function InitCommand({
         trunk: wizardState.selectedTrunk,
         remote: "origin",
         initialized: true,
-        autoOpenPR: wizardState.autoOpenPR,
         mergeMethod: wizardState.mergeMethod,
       });
 
@@ -854,16 +843,6 @@ export function InitCommand({
             mergeMethod: MERGE_METHODS[newIndex].value,
           }));
         } else if (key.return) {
-          setStep("auto_open_prompt");
-        } else if (key.escape) {
-          exit();
-        }
-      } else if (step === "auto_open_prompt") {
-        if (input === "y" || input === "Y") {
-          setWizardState((s) => ({ ...s, autoOpenPR: true }));
-          finishSetup();
-        } else if (input === "n" || input === "N" || key.return) {
-          setWizardState((s) => ({ ...s, autoOpenPR: false }));
           finishSetup();
         } else if (key.escape) {
           exit();
@@ -886,7 +865,6 @@ export function InitCommand({
         "create_repo_owner",
         "auth_help",
         "select_merge_method",
-        "auto_open_prompt",
         "summary",
         "already_initialized",
       ].includes(step),
@@ -1232,21 +1210,6 @@ export function InitCommand({
         </Box>
       );
 
-    case "auto_open_prompt":
-      return (
-        <Box flexDirection="column">
-          <Wordmark />
-          <Box flexDirection="column">
-            <Text bold>Auto-open PRs in browser?</Text>
-            <Text color="gray">After running `pile submit`, automatically open the PR in your browser.</Text>
-            <Box marginTop={1}>
-              <Text>Enable? </Text>
-              <Text color="cyan">[y/N]</Text>
-            </Box>
-          </Box>
-        </Box>
-      );
-
     case "initializing":
       return <Spinner label="Initializing pile..." />;
 
@@ -1264,12 +1227,6 @@ export function InitCommand({
             </Text>
             <Text>
               {"  "}Merge method: <Text color="cyan">{wizardState.mergeMethod}</Text>
-            </Text>
-            <Text>
-              {"  "}Auto-open PRs:{" "}
-              <Text color={wizardState.autoOpenPR ? "green" : "gray"}>
-                {wizardState.autoOpenPR ? "yes" : "no"}
-              </Text>
             </Text>
             {wizardState.hasGitHubAuth && (
               <Text>

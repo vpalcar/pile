@@ -13,7 +13,7 @@ import { GitError, runGitSync } from "./exec.js";
 /**
  * Pile state lives in the repository's local git config:
  *
- *   pile.trunk, pile.remote, pile.initialized, pile.autoOpenPR, pile.mergeMethod
+ *   pile.trunk, pile.remote, pile.initialized, pile.mergeMethod
  *   branch.<name>.pile-parent | pile-base | pile-title | pile-pr-number | pile-pr-url
  *   pile.restack.*   (restack progress, for --continue / --abort)
  *
@@ -144,7 +144,6 @@ export class StateManager {
       trunk: this.get("pile.trunk") ?? "main",
       remote: this.get("pile.remote") ?? "origin",
       initialized: true,
-      autoOpenPR: this.get("pile.autoOpenPR") === "true",
       mergeMethod,
     };
   }
@@ -153,9 +152,6 @@ export class StateManager {
     this.set("pile.trunk", config.trunk);
     this.set("pile.remote", config.remote);
     this.set("pile.initialized", config.initialized ? "true" : "false");
-    if (config.autoOpenPR !== undefined) {
-      this.set("pile.autoOpenPR", config.autoOpenPR ? "true" : "false");
-    }
     if (config.mergeMethod !== undefined) {
       this.set("pile.mergeMethod", config.mergeMethod);
     }
