@@ -52,6 +52,19 @@ And the rest of what you'd expect:
 - **Scriptable**: every command has `--json` output and a non-interactive mode.
 - **Offline support**: operations are queued while you're offline and run when you're back.
 
+## Pile, gh stack and Graphite
+
+|  | Pile | GitHub stacks (`gh stack`) | Graphite |
+|---|---|---|---|
+| Trees (two branches on one parent) | Yes, kept locally; one line of it is the GitHub stack | No, a stack is an ordered chain | Yes, in the CLI |
+| Reordering | `pile move` puts a branch on another parent | `gh stack modify` | `gt reorder`, `gt move` |
+| Reviewing a stack | In a local app: an inbox, and each PR's page shows the whole stack next to that PR's diff | On github.com: a stack map, and each PR's diff on its own page | On graphite.com: the stack next to each PR, one PR at a time |
+| Notes for your agent | `pile notes` hands your notes to the agent, which answers in the app | No | Cursor cloud agents on the PR page, for the PR's author, with a paid Cursor plan |
+| Account | Your GitHub login | Your GitHub login | A Graphite account, signed in with GitHub |
+| Price | Free and open source (MIT) | Included in every github.com plan | Free for personal repositories; $20 or $40 per seat per month for teams, billed annually |
+
+Checked against [GitHub's stacked PR docs](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests), [the `gh stack` commands](https://docs.github.com/en/pull-requests/reference/stacked-prs-cli-commands), and Graphite's docs on [stacks](https://graphite.com/docs/navigate-stack), [reviews](https://graphite.com/docs/review-pull-requests), [agents](https://graphite.com/docs/agents) and [pricing](https://graphite.com/pricing), in December 2026. Graphite also has a merge queue, insights and team features that pile doesn't.
+
 ## Install
 
 ```bash
