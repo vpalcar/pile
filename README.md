@@ -201,6 +201,17 @@ git config --get-regexp 'branch\..*\.pile-' # each branch's parent, base commit,
 
 Set them with `pile init --trunk main --remote origin --merge-method squash`. Caches and the offline queue live in `.git/pile/`. The review app's preferences, such as theme and diff layout, live in `~/.config/pile/review.json`.
 
+## How it's built
+
+AI agents, mostly Claude Code, write most of pile's code, and I review it and use pile every day. About 560 tests cover the CLI against real git, the review app in a browser, and the parts that are easy to get wrong in [Quint](https://quint-lang.org) models. How that works in practice: [palcar.io/pile](https://palcar.io/pile).
+
+## Privacy
+
+- **Local only.** The review app listens on 127.0.0.1, and every request needs the random token in the link `pile review` opens. Requests addressed to any other host name are refused.
+- **No telemetry.** Pile talks to GitHub's API and runs git, and nothing else: no analytics, crash reports or update checks.
+- **Notes stay on your machine**, in `.pile/` in your repository, which git ignores.
+- **Your GitHub token** comes from `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and only goes to GitHub. The scopes `gh auth login` gives you are enough. With your own classic token, pile needs `repo`, and `read:org` to show team review requests. Pushing uses your git credentials, not the token.
+
 ## Status and limits
 
 Pile is young (started in March 2026) and mostly built by one person, so expect rough edges. What it doesn't do yet:
