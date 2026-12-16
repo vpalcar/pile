@@ -203,14 +203,7 @@ Set them with `pile init --trunk main --remote origin --merge-method squash`. Ca
 
 ## How it's built
 
-AI agents, mostly Claude Code, write most of pile's code in small pull requests. I decide what gets built, review the changes, and use pile every day on my own work, which is where most of the bugs turned up. The tests cover:
-
-- **About 560 unit and integration tests** (Vitest) across the CLI, git, GitHub and review app packages. Most run real git in scratch repositories, against a fake GitHub.
-- **A click-through of the review app** (Playwright) that goes through every component and state against a mock server, with 158 checks and a screenshot of each state.
-- **[Quint](https://quint-lang.org) models** of the parts that are easy to get wrong: merging a stack, merge readiness, statuses, drafts and notes. They're in [docs/models](docs/models), checked by simulation and, for some, bounded proofs.
-- **Real GitHub**: stacks, merging and reviews were also run against test repositories with two accounts.
-
-The tests run before every release. There's no CI on pull requests yet.
+AI agents, mostly Claude Code, write most of pile's code, and I review it and use pile every day. About 560 tests cover the CLI against real git, the review app in a browser, and the parts that are easy to get wrong in [Quint](https://quint-lang.org) models. How that works in practice: [palcar.io/pile](https://palcar.io/pile).
 
 ## Privacy
 
