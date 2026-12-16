@@ -2,7 +2,25 @@
 
 **The AI-native stacked PR CLI for humans.**
 
+Stacked PRs on GitHub with a local review app, where your review notes go to your coding agent and not to your teammates.
+
 [![npm](https://img.shields.io/npm/v/pile-cli?color=cb3837&label=npm)](https://www.npmjs.com/package/pile-cli) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-339933)](https://nodejs.org)
+
+```bash
+npm i -g pile-cli
+```
+
+```bash
+gh auth login                    # once, if you haven't
+pile init                        # once per repository
+pile create -am "Add a schema"   # a branch with a commit, on top of the current one
+pile submit -s                   # a PR for every branch in the stack
+pile review                      # review it in the browser
+```
+
+Why I built it and how I use it: [palcar.io/pile](https://palcar.io/pile).
+
+https://github.com/user-attachments/assets/c828a6e9-58fe-438a-a2d3-99c2cc04cdb0
 
 Pile is a command-line tool for stacked pull requests on GitHub, with a review app built for a world where AI agents write a lot of the code. The agent is a first-class author; you keep the final say.
 
@@ -18,15 +36,18 @@ I used Graphite every day at work and liked it a lot, but its per-seat pricing i
   <a href="#status-and-limits">Limits</a>
 </p>
 
-https://github.com/user-attachments/assets/c828a6e9-58fe-438a-a2d3-99c2cc04cdb0
-
 ## Features
 
-- **Stacked branches**: create branches that build on each other, in a line or as a tree, and move one onto another parent with `pile move`.
+GitHub has [stacked pull requests](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) built in, and pile builds on them. What it adds:
+
+- **A review app on your machine**: `pile review` opens an inbox of every open PR and local branch, grouped by what it needs from you, and a page per PR with its stack, discussion, checks and diff. You can comment, approve, re-run checks and merge without leaving it.
+- **Notes for your agent**: review an agent's work line by line, and the notes go to the agent with `pile notes`, not to GitHub. The agent answers in the app.
+- **Trees**: a stack can branch, with two branches on the same parent. Pile keeps the whole tree and moves branches around it with `pile move`.
+
+And the rest of what you'd expect:
+
+- **GitHub stacks**: `pile submit` opens and updates the PRs and registers them as a native GitHub stack. `pile merge` lands a whole stack in order.
 - **Automatic rebasing**: `pile sync` fetches, updates the trunk, restacks every branch and cleans up what merged.
-- **GitHub stacks**: `pile submit` opens and updates the PRs and registers them as a native [GitHub stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs). `pile merge` lands a whole stack in order.
-- **A review app**: `pile review` opens an inbox and a diff viewer for every open PR and local branch. You can comment, approve, re-run checks and merge without leaving it.
-- **Notes for your agent**: review an agent's work line by line and hand the notes over with `pile notes`.
 - **Scriptable**: every command has `--json` output and a non-interactive mode.
 - **Offline support**: operations are queued while you're offline and run when you're back.
 
@@ -124,6 +145,8 @@ When an agent wrote the code, leave **notes for your agent** instead of GitHub c
 ```bash
 claude "$(pile notes)"
 ```
+
+https://github.com/user-attachments/assets/00b81de3-4533-49a7-9fdf-ba0378888dd0
 
 The agent gets each note with the code around it. It resolves a note with `pile notes done <id> -m "what changed"`, or answers with `pile notes reply`, and its replies show up live in the review app. See [docs/agent-notes.md](docs/agent-notes.md).
 
