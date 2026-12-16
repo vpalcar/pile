@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- `pile init` without a terminal no longer shows "Press enter" prompts, and says when the repository has no remote or GitHub login yet. Its next steps end with `pile submit --stack` and `pile review`.
+- **Removed: opening PRs in the browser.** `pile submit --open`, `pile init --open-pr`, and the setup question that turned it on are gone. It didn't reliably open anything. A leftover `pile.autoOpenPR` in your git config is ignored.
+- `pile init` no longer asks whether to open PRs in the browser. Without a terminal, it no longer shows "Press enter" prompts, and it says when the repository has no remote or GitHub login yet. Its next steps end with `pile submit --stack` and `pile review`.
 - `pile submit` without a remote says to add one with `git remote add`, instead of sending you back to `pile init`.
-- Opening PRs in the browser after `pile submit` is gone: the `pile submit --open` flag, `pile init --open-pr`, and the setup question that turned it on. It didn't reliably open anything. A leftover `pile.autoOpenPR` in your git config is ignored.
 
 ## 1.0.0
 
