@@ -201,6 +201,24 @@ git config --get-regexp 'branch\..*\.pile-' # each branch's parent, base commit,
 
 Set them with `pile init --trunk main --remote origin --merge-method squash`. Caches and the offline queue live in `.git/pile/`. The review app's preferences, such as theme and diff layout, live in `~/.config/pile/review.json`.
 
+## How it's built
+
+AI agents, mostly Claude Code, write most of pile's code in small pull requests. I decide what gets built, review the changes, and use pile every day on my own work, which is where most of the bugs turned up. The tests cover:
+
+- **About 560 unit and integration tests** (Vitest) across the CLI, git, GitHub and review app packages. Most run real git in scratch repositories, against a fake GitHub.
+- **A click-through of the review app** (Playwright) that goes through every component and state against a mock server, with 158 checks and a screenshot of each state.
+- **[Quint](https://quint-lang.org) models** of the parts that are easy to get wrong: merging a stack, merge readiness, statuses, drafts and notes. They're in [docs/models](docs/models), checked by simulation and, for some, bounded proofs.
+- **Real GitHub**: stacks, merging and reviews were also run against test repositories with two accounts.
+
+The tests run before every release. There's no CI on pull requests yet.
+
+## Privacy
+
+- **Local only.** The review app listens on 127.0.0.1, and every request needs the random token in the link `pile review` opens. Requests addressed to any other host name are refused.
+- **No telemetry.** Pile talks to GitHub's API and runs git, and nothing else: no analytics, crash reports or update checks.
+- **Notes stay on your machine**, in `.pile/` in your repository, which git ignores.
+- **Your GitHub token** comes from `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and only goes to GitHub. The scopes `gh auth login` gives you are enough. With your own classic token, pile needs `repo`, and `read:org` to show team review requests. Pushing uses your git credentials, not the token.
+
 ## Status and limits
 
 Pile is young (started in March 2026) and mostly built by one person, so expect rough edges. What it doesn't do yet:
